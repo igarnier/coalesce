@@ -15,12 +15,12 @@ type desired = Running | Suspended | Absent
 (** {1 Which sandbox each task wants} *)
 
 (** Which sandbox each task is in, over one pass's views:
-    {!Workstreams} (the pins first, then the tree; SPEC §10.4). Every rule
+    {!Coalesce_api.Workstreams} (the pins first, then the tree; SPEC §10.4). Every rule
     below takes it, never the views alone, so that none climbs the parent
     chain for this on its own. *)
 val root_of : Workstreams.t -> Id.t -> Id.t
 
-(** The open workstreams: each root with its members ({!Workstreams.list}). *)
+(** The open workstreams: each root with its members ({!Coalesce_api.Workstreams.list}). *)
 val workstreams : Workstreams.t -> (Id.t * Task_view.t list) list
 
 (** The desired state of a workstream's sandbox:
@@ -111,7 +111,7 @@ val condition : Control_plane.record -> [ `Live | `Stopped | `Deleting | `Left_a
     tasks are [Absent]). Nothing is created unless [can_create]. A sandbox
     being deleted is left alone; one not ours is never acted on; an
     adoptable one is brought back when wanted, never stopped or removed. *)
-(** How the plan acts on a live sandbox's problems ({!Problem_kind.handling}:
+(** How the plan acts on a live sandbox's problems ({!val:Control_plane.Problem_kind.handling}:
     [Recreate]), from the reconciler:
     - [allowed o k]: not recreated for [k] within the period (else
       {!Persists});

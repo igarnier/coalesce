@@ -72,7 +72,7 @@ type verdict = { reviewer : Handle.t; approve : bool; at : Timestamp.t }
 module Stored : sig
   (** A forced completion: the unsatisfied prerequisites it went past (at
       least one) and why (I8: a reason, not blank). Private: made only by
-      {!forced}, so both hold by construction. *)
+      {!val:forced}, so both hold by construction. *)
   type forced = private { over : Id.Set.t; reason : string }
 
   (** [None] when [over] is empty or [reason] blank. *)

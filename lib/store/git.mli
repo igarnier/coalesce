@@ -11,7 +11,7 @@
 
 (** An object id as git writes one: 40 or 64 lowercase hex digits
     (rgt4g15b). Private: read as a string freely ([(o :> string)]); made
-    only by {!oid}, which checks it, or by git's own output. So what comes
+    only by {!val:oid}, which checks it, or by git's own output. So what comes
     from outside (a push's input, a request) is checked before it reaches
     a command line, after [--end-of-options] (git 2.30 or later). *)
 type oid = private string
@@ -115,7 +115,8 @@ type diff_entry = { change : change; path : string; new_oid : oid }
 (** Blob changes between two commits (no rename detection). *)
 val diff_tree : t -> oid -> oid -> diff_entry list
 
-(** Commits in [(from, to_]], oldest first, following first parents. *)
+(** The commits after [from] up to [to_], itself included, oldest first,
+    following first parents. *)
 val rev_list : t -> from:oid option -> to_:oid -> oid list
 
 val first_parent : t -> oid -> oid option

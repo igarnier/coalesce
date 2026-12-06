@@ -283,7 +283,7 @@ type update =
           slot is then marked clean (model 1.2): stale if a turn started
           since [turn], or while the slot is being collected; on no mark,
           [turn = 0] makes a mark never compared (dirty). It carries a set:
-          compare such updates with {!Id.Set.equal}, never [=]. *)
+          compare such updates with [Id.Set.equal], never [=]. *)
   | Compared of { turn : int }
       (** a comparison that covered [turn]: stale if a turn started since,
           or while the slot is being collected; refused unless the

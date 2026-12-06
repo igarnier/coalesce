@@ -38,7 +38,7 @@ end
 
 (** A member's branch in the sandbox: its tip ([None]: no such branch),
     its commits over the base, and [copy]: the tip is reachable from the
-    ref of the task's typed work that the mirror keeps ({!copy_ref}), in a
+    ref of the task's typed work that the mirror keeps ({!val:copy_ref}), in a
     volume other than its pin's (kx0m7ttm, S1). A copy is no occupant
     ({!occupants_of}): a checkout of another task's pushed branch holds
     nothing. Its commits are all reachable from that ref, so collecting a
@@ -89,17 +89,17 @@ type slot_observed = private {
           reset. *)
   strays_unpinned : Id.Set.t;
       (** of [strays], an unpinned task's: found by a read, it keeps the
-          slot dirty ({!comparison}), so that its becoming a member by the
+          slot dirty ({!val:comparison}), so that its becoming a member by the
           mark alone (its other volume collected) is judged by a
           comparison, never by a clean slot's collection *)
   markless : markless;
       (** the other slots in the host's scope with no mark beside a
-          volume, maybe or seen ({!markless}) *)
+          volume, maybe or seen ({!val:markless}) *)
 }
 
-(** The markless slots of a host's scope ({!markless}): [maybe], a volume
+(** The markless slots of a host's scope ({!val:markless}): [maybe], a volume
     maybe (a sandbox read not known included); [seen], a volume seen.
-    [seen] is within [maybe]: private, so that only {!markless},
+    [seen] is within [maybe]: private, so that only {!val:markless},
     {!no_markless} and [Testing.markless] make one. *)
 and markless = private { maybe : Id.Set.t; seen : Id.Set.t }
 
@@ -155,7 +155,7 @@ val copy_ref : root:Id.t -> V1.Task_view.t -> copy_ref option
     pin in this volume and recorded in another, and this not its root by
     the rule: a stray ({!strays}), not a member (S2). Without a pin and
     recorded on two other marks: this slot's member only by the rule.
-    [markless]: the host's markless slots ({!markless}), this one left
+    [markless]: the host's markless slots ({!val:markless}), this one left
     out; required, so that no caller drops the guard by forgetting it. *)
 val slot_of :
   markless:markless ->
@@ -259,7 +259,7 @@ type saying =
   | Strays_more  (** on the root: more strays than [Hosted.Told.strays_max], said once *)
   | Markless of { slot : Id.t; seen : bool }
       (** a member's judgement held while that slot may be markless
-          ({!markless}): said as [Start_held markless], and only when
+          ({!val:markless}): said as [Start_held markless], and only when
           [seen] *)
   | Work_lost of head  (** the task's work at that head found nowhere (L1): refused, lost; a lift takes it back *)
 
@@ -377,13 +377,14 @@ val comparison : me:Handle.t -> slot_observed -> comparison
 
 (** What a comparison leaves to say: its [unsettled] members whose saying
     is not told yet (their told marks, read in [slot.members], a stray's
-    on [slot.root]). With {!say}, the only reads of the told marks.
+    on [slot.root]). With the [Say] needs of {!needs} and {!slot_needs},
+    the only reads of the told marks for what is said.
 
     The invariant (R1 of the review of ae05112): a verdict never reads the
     told marks, and {!releasable} holds only when every unsettled entry
     but a stray's is another owner's member (markless entries hold the
-    slot). {!comparison}'s [mark], [updates] and [unsettled],
-    {!releasable}, {!last_read} and {!sweep_again} are the same whether a
+    slot). {!val:comparison}'s [mark], [updates] and [unsettled],
+    {!releasable}, {!val:last_read} and {!sweep_again} are the same whether a
     saying was told or not; a told mark lost only makes it said again. *)
 val to_say : slot_observed -> comparison -> (Id.t * saying) list
 
@@ -412,7 +413,7 @@ val collectable : slot_observed -> bool
     caller adds what only it knows (its writes taken). *)
 val releasable : ?due:(Id.t -> bool) -> slot_observed -> comparison -> bool
 
-(** What {!comparison} and {!releasable} read of a slot to reach their
+(** What {!val:comparison} and {!releasable} read of a slot to reach their
     verdict, but the status (only a read of its running sandbox gives it,
     and it changes only in a turn, which moves the mark's turn): the
     root's mark, each member's owner, typed work, pin, round, effective
@@ -423,14 +424,14 @@ type inputs
 val inputs : slot_observed -> inputs
 
 (** The sweep's record of a read that left something waiting on others
-    (another owner's unsettled member): its {!inputs}
+    (another owner's unsettled member): its {!val:inputs}
     then; [None] when it left nothing. *)
 type last_read = inputs
 
 val last_read : slot_observed -> comparison -> last_read option
 
 (** Whether the sweep (SH-2) may make the slot's sandbox again: whether
-    {!comparison} and {!releasable} would read anything different now
+    {!val:comparison} and {!releasable} would read anything different now
     from the record (a forge branch not known now counting as unchanged).
     With no record, yes. *)
 val sweep_again : slot_observed -> last_read option -> bool

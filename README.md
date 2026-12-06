@@ -27,6 +27,11 @@ eval $(opam env --switch=. --set-switch) # enter the environment
 dune build @runtest                      # build and test
 ```
 
+`dune build @doc` builds the API documentation from the `.mli` files, with
+odoc: open `_build/default/_doc/_html/index.html`. `dune build @runtest`
+builds it too, and a reference that does not resolve fails it (where odoc is
+not installed, it says that the documentation was not checked).
+
 `test/cli` holds end-to-end tests of the CLI as dune cram tests: each `.t`
 file starts its own server on a free port and drives the `coalesce` binary.
 After an intended change of output, review the diff and run `dune promote`.

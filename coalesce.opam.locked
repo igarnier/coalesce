@@ -27,6 +27,7 @@ depends: [
   "bigstringaf" {= "0.10.0"}
   "bos" {= "0.3.0"}
   "ca-certs" {= "1.0.3"}
+  "camlp-streams" {= "5.0.1" & with-doc}
   "cmdliner" {= "2.1.1"}
   "cohttp" {= "6.3.0"}
   "cohttp-eio" {= "6.3.0"}
@@ -34,6 +35,8 @@ depends: [
   "conf-gmp-powm-sec" {= "4"}
   "conf-libargon2" {= "1"}
   "conf-pkg-config" {= "5"}
+  "cppo" {= "1.8.0" & with-doc}
+  "crunch" {= "4.1.0" & with-doc}
   "csexp" {= "1.5.2"}
   "cstruct" {= "6.3.0"}
   "digestif" {= "1.4.1"}
@@ -82,6 +85,8 @@ depends: [
   "ocaml_intrinsics_kernel" {= "v0.17.3"}
   "ocamlbuild" {= "0.16.1"}
   "ocamlfind" {= "1.9.8"}
+  "odoc" {= "3.2.2" & with-doc}
+  "odoc-parser" {= "3.2.2" & with-doc}
   "ohex" {= "0.2.0"}
   "ojs" {= "1.1.7"}
   "optint" {= "0.3.0"}
@@ -104,6 +109,7 @@ depends: [
   "tls" {= "2.1.4"}
   "tls-eio" {= "2.1.4"}
   "topkg" {= "1.1.1"}
+  "tyxml" {= "5.0.0" & with-doc}
   "uri" {= "4.4.0"}
   "uri-sexp" {= "4.4.0"}
   "uutf" {= "1.0.4"}

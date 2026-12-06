@@ -1,0 +1,27 @@
+; The documentation (dune build @doc, in _build/default/_doc/_html): a
+; warning of odoc's, a reference that does not resolve among them, is an
+; error. In the dev profile only: a release build (opam's) may have another
+; odoc, with other warnings.
+
+(env
+ (dev
+  (odoc
+   (warnings fatal))))
+
+; Checked with the tests where odoc is installed; where it is not (a sandbox
+; image built before it was locked), said.
+
+(rule
+ (alias runtest)
+ (enabled_if %{bin-available:odoc})
+ (deps
+  (alias_rec doc))
+ (action
+  (progn)))
+
+(rule
+ (alias runtest)
+ (enabled_if
+  (not %{bin-available:odoc}))
+ (action
+  (echo "docs not checked: odoc is not installed\n")))

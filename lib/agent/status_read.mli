@@ -11,7 +11,7 @@
     fetch.
 
     [copy] (kx0m7ttm, S1): the tip is reachable from the mirror's ref
-    [copy_ref] names for its task ({!Coalesce_api.Host_needs.copy_ref}),
+    [copy_ref] names for its task ({!val:Coalesce_api.Host_needs.copy_ref}),
     read after the pass's fetch: its pending ref, or its branch as fetched
     from the forge (pruned with it; the caller asks for it only after a
     fetch that answered). That ref absent or unreadable, or a

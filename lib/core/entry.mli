@@ -71,7 +71,7 @@ val mentions : string -> Handle.Set.t
     file's name without [.md] (SPEC §7), [<time>-<suffix>], e.g.
     [20261111T153700Z-4k2q]. Unique within its log, not across the
     project; in log order (the suffix grows within a second). Made by
-    parsing that shape, or by naming a new entry ({!fresh}): an arbitrary
+    parsing that shape, or by naming a new entry ({!Key.fresh}): an arbitrary
     string is not one. The one definition of that shape. *)
 module Key : sig
   type t

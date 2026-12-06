@@ -49,7 +49,7 @@ type recorded
 (** Recreated now ([at]), recorded before the deletion: one more within
     the window, or a new window. [told] is handed on to a new window only
     while the loop goes on: the window just ended was seen persisting
-    ({!persisted}) and this one follows it within a period of its end;
+    ({!val:persisted}) and this one follows it within a period of its end;
     otherwise cleared (the sandbox recovered). Saved at once. *)
 val recreated : t -> sandbox:string -> cause -> at:float -> recorded
 

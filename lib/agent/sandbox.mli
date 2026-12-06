@@ -104,7 +104,7 @@ type gate = {
 (** Reconcile until [sw] ends (or once, with [once]; [dry_run]: only say
     what a pass would do). [wake] (capacity 1) lets the caller ask for a
     pass; [busy] and [attached] say which tasks have a session in a turn,
-    or open (see {!desired_ws}); [code]: the project has code the host
+    or open (see {!Sandbox_rules.desired_ws}); [code]: the project has code the host
     pushes (a done task's sandbox stays until its work is exported);
     [ended]: a visit on that task given up by the host (no sandbox for it
     until something new is owed there); [push]: whose rounds a host will

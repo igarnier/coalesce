@@ -26,7 +26,7 @@ val max_artifacts : t -> int
 (** Between 1 and 100000. *)
 val check_max_artifacts : int -> (int, string) result
 
-(** Project ids follow the same rule as handles: [a-z][a-z0-9-]{1,31}. *)
+(** Project ids follow the same rule as handles: [[a-z][a-z0-9-]{1,31}]. *)
 val valid_id : string -> bool
 
 (** The repository's URL and branch checked (git's rules for a branch). *)

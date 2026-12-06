@@ -53,10 +53,10 @@ fi
 
 if [ -f coalesce.opam.locked ] && [ -z "${UNLOCKED:-}" ]; then
   echo "==> Installing locked dependencies"
-  opam install . --deps-only --with-test --locked --working-dir --yes
+  opam install . --deps-only --with-test --with-doc --locked --working-dir --yes
 else
   echo "==> Installing dependencies"
-  opam install . --deps-only --with-test --working-dir --yes
+  opam install . --deps-only --with-test --with-doc --working-dir --yes
 fi
 
 echo "==> Building and testing"

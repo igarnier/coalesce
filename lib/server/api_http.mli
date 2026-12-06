@@ -1,5 +1,5 @@
 (** The HTTP side of API v1 (SPEC §9.2), below the handlers: requests and
-    responses as values, errors as {!Api_error.t} raised by {!fail}, JSON
+    responses as values, errors as {!Coalesce_api.V1.Api_error.t} raised by {!fail}, JSON
     bodies and queries decoded, store errors mapped to answers. *)
 
 open Coalesce_core

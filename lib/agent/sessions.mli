@@ -118,8 +118,10 @@ val link_gone : link -> unit
 val make_session :
   task:Id.t -> sid:string -> link:link -> kind:kind -> tools:tools option -> transcript:string -> session
 
-(** {1 Turns}: each transition checked from the state it starts from (said
-    in the log when it is not the expected one). *)
+(** {1 Turns}
+
+    Each transition checked from the state it starts from (said in the log
+    when it is not the expected one). *)
 
 (** Idle → in a turn, delivering [acks]. *)
 val begin_turn : t -> session -> string list -> unit

@@ -106,11 +106,11 @@ val channel : t -> string option
 val send : t -> json -> unit
 
 (** The next message from the agent; [None] once the channel has ended
-    (see {!ending}). *)
+    (see {!val:ending}). *)
 val receive : t -> json option
 
 (** End the channel from this side (an attach given up): the socket
-    closed, no reattaching, {!ending} resolved and {!receive} told. *)
+    closed, no reattaching, {!val:ending} resolved and {!receive} told. *)
 val close : t -> unit
 
 (** For tests only: what cannot be timed from outside. *)

@@ -24,7 +24,7 @@ val tasks : t -> Task.t Id.Map.t
 val size : t -> int
 val find : t -> Id.t -> Task.t option
 val get : t -> Id.t -> Task.t
-(** @raise Not_found *)
+(** Raises [Not_found] without such a task. *)
 
 val mem : t -> Id.t -> bool
 
@@ -47,7 +47,7 @@ val roots : t -> Id.t list
 (** Tasks without an existing parent. *)
 
 val eff : t -> Id.t -> Eff.t
-(** Effective status. @raise Not_found *)
+(** Effective status. Raises [Not_found] without such a task. *)
 
 module Prereq : sig
   type t =

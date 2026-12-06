@@ -22,7 +22,7 @@ type ctx = {
     or its failure said once per run, as of the sweep's last look at it,
     which is at the host's start and whenever the task changes.** A
     worktree edited after a look is not looked at again until then. A worktree is committed only by
-    its session's turn end ([Agents.finished]) or by the {!sweep} while no
+    its session's turn end ([Agents.finished]) or by the {!val:sweep} while no
     session is registered on its task, never both at once: both hold the
     task's lock, which a session's registration takes too
     ([Agents.exclusive]). A commit the sweep makes says so, in its message

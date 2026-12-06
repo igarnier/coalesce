@@ -47,7 +47,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # One opam root for everyone, read-only for the agent: OCaml 5.3 and
-# coalesce's locked dependencies, test ones included. --no-depexts: the
+# coalesce's locked dependencies, the tests' and odoc included. --no-depexts: the
 # system packages are installed above (conf-libargon2 names Debian's old
 # libargon2-0, bookworm's is libargon2-1).
 # opam-repository at OPAM_REPO_COMMIT, its tarball checked against
@@ -65,7 +65,7 @@ RUN echo "$LOCK_SHA256  /tmp/coalesce/coalesce.opam.locked" | sha256sum -c - \
  && rm /tmp/opam-repository.tar.gz \
  && opam init --bare --disable-sandboxing --no-setup default /opt/opam-repository \
  && opam switch create default ocaml-base-compiler.5.3.0 \
- && cd /tmp/coalesce && opam install . --deps-only --with-test --locked --no-depexts \
+ && cd /tmp/coalesce && opam install . --deps-only --with-test --with-doc --locked --no-depexts \
  && opam clean -a -c -s --logs \
  && rm -rf /tmp/coalesce \
  && chmod -R a+rX "$OPAMROOT"

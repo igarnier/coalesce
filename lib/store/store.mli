@@ -176,7 +176,7 @@ val post :
     whom it asks. *)
 
 (** [h] leaves the project, or may no longer work on it (SPEC §1.3), in one
-    commit by [ctx.actor]: {!Op.leave}, a note on each task changed, and
+    commit by [ctx.actor]: {!Coalesce_core.Op.leave}, a note on each task changed, and
     [h] out of the project's reviewers. *)
 val leave :
   t -> ctx:Op.ctx -> ?reassign_to:Handle.t -> ?keep_tasks:bool -> Handle.t -> (revision list * revision option, error) result

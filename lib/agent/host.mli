@@ -90,7 +90,7 @@ val agent_lines : ?prefix:string -> (string -> unit) -> string -> unit
     mirror may run (default an hour, 28c7mr40). [push_retry]: the backoff
     of a push that may pass and the delay before it is said (t56b6ag3,
     {!Exporter.create}). [local_sweep]: without sandboxes, the period of
-    the integration sweep ({!Local.sweep}, default 60 s, vaz0thbc).
+    the integration sweep ({!val:Local.sweep}, default 60 s, vaz0thbc).
     [legacy_state_file]: the
     state file's name before 6wfv0g6f (after the token, not the
     principal), renamed once to [state_file], with its mirror, once the
