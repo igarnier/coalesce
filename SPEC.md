@@ -1651,7 +1651,9 @@ instruction to work on it; questions and answers go through the board
     off"), by a resume. A session whose agent showed nothing of its first
     prompt is given it again, not told to continue. An idle session whose
     agent goes (its sandbox suspended while its question waits) is not
-    resumed until something comes for it. Feedback waits in memory: a host
+    resumed until something comes for it. At least once, as all delivery: an
+    agent whose connection alone was lost for good may still be in that turn
+    when it is told the same again. Feedback waits in memory: a host
     that stops loses it, and it is on the task's log.
   - **One answer, one delivery.** A reply to the agent's question, or its
     closing, comes as `replied` or `closed` plus the entry's

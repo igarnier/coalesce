@@ -613,6 +613,33 @@ let test_host_agent_dies () =
        (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind = "replied" && List.assoc_opt "task" n.fields = Some (Id.to_string a))
        (ok (C.inbox bob_c)))
 
+(* A local agent that closes its output and goes on running (zjpf72g9): it
+   can no longer be talked to. It is stopped, and the host with it, saying
+   why: no session waits for an end that does not come. *)
+let test_host_agent_mute () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let config, _, has = fake_host ~tmp () in
+  let server, _ = !last_server in
+  let a = create admin "Paint the shed" ~owner:bob in
+  let said = ref [] in
+  let outcome =
+    Eio.Time.with_timeout_exn (clock ()) 30. @@ fun () ->
+    match
+      Eio.Switch.run @@ fun hsw ->
+      Eio.Fiber.fork ~sw:hsw (fun () ->
+          eventually "the agent's question" (fun () -> has "begin");
+          answer admin a "Close your output.");
+      Coalesce_agent.Host.run ~log:(fun l -> said := l :: !said) ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ()))
+        ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ()) ~client:bob_c ~server config
+    with
+    | () -> "returned"
+    | exception Coalesce_agent.Host.Agent_exited why -> why
+  in
+  Alcotest.(check bool) "its output closed" true (has "closing its output");
+  Alcotest.(check bool) ("stopped by a signal: " ^ outcome) true (contains outcome "signal");
+  Alcotest.(check int) "said why, once" 1 (List.length (List.filter (fun l -> contains l "can no longer be talked to") !said));
+  Alcotest.(check bool) "the message not acknowledged" true (ok (C.inbox bob_c) <> [])
+
 let test_host_resume ~resume () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   (* With both, session/resume is preferred: no replay. *)
@@ -10343,8 +10370,9 @@ let test_gone_in_continue ~restart () =
 (* One that goes in its first prompt, which delivers no notification (given
    by a resume), having shown nothing of it: the session, reopened in the
    next agent, is given its first prompt again (e9qa1d9t), not told to
-   continue what it never had. *)
-let test_gone_in_first_prompt () =
+   continue what it never had. [restart]: the prompt delivers a message too,
+   and the turn is an earlier run's by the time the agent goes. *)
+let test_gone_in_first_prompt ~restart () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let base, lines, has = fake_host ~tmp ~resume:true () in
   let goes = Filename.concat tmp "exit-on" in
@@ -10361,7 +10389,7 @@ let test_gone_in_first_prompt () =
       released admin bob
   in
   let stop = run () in
-  ignore (create admin "Paint the shed" ~owner:bob);
+  let a = create admin "Paint the shed" ~owner:bob in
   eventually "its first prompt, taken in silence" (fun () -> begins () = 1);
   stop ();
   (* That turn given up, and the notification with it. *)
@@ -10371,8 +10399,19 @@ let test_gone_in_first_prompt () =
   stop ();
   ignore (ok (C.ack bob_c `All));
   Out_channel.with_open_bin goes (fun oc -> output_string oc "Begin.");
+  if restart then ignore (ok (C.post admin "demo" (Entry.Task a) Message "In blue, @bob."));
   let stop = run () in
   eventually "its first prompt, by a resume" (fun () -> has "to exit in this turn");
+  let stop =
+    if not restart then stop
+    else begin
+      stop ();
+      let m = Watchdog.mark () in
+      let stop = run () in
+      eventually "its turn awaited" (fun () -> Watchdog.said_since m "waiting for the turn an earlier run started");
+      stop
+    end
+  in
   Sys.remove goes;
   eventually "its first prompt again, in the next agent" (fun () -> begins () = 2);
   Alcotest.(check bool) "its session reopened" true (has "resume fake-1");
@@ -12709,6 +12748,7 @@ let () =
           Alcotest.test_case "reattach with session/load" `Quick (test_host_resume ~resume:false);
           Alcotest.test_case "reattach with session/resume" `Quick (test_host_resume ~resume:true);
           Alcotest.test_case "its agent dies" `Quick test_host_agent_dies;
+          Alcotest.test_case "a local agent that closes its output" `Quick test_host_agent_mute;
           Alcotest.test_case "its own tools, by what the adapter says" `Quick test_host_own_tools;
           Alcotest.test_case "permission choices" `Quick test_choice_labels;
           Alcotest.test_case "the own-tool rule" `Quick test_own_tool;
@@ -12836,7 +12876,8 @@ let () =
           Alcotest.test_case "a resume pending, its task cancelled" `Quick test_resume_of_closed;
           Alcotest.test_case "an agent gone in a turn with no notification" `Quick (test_gone_in_continue ~restart:false);
           Alcotest.test_case "an agent gone in an earlier run's turn" `Quick (test_gone_in_continue ~restart:true);
-          Alcotest.test_case "an agent gone in its first prompt" `Quick test_gone_in_first_prompt;
+          Alcotest.test_case "an agent gone in its first prompt" `Quick (test_gone_in_first_prompt ~restart:false);
+          Alcotest.test_case "an agent gone in an earlier run's first prompt" `Quick (test_gone_in_first_prompt ~restart:true);
           Alcotest.test_case "an idle session is not resumed" `Quick test_idle_not_resumed;
           Alcotest.test_case "an agent gone, its task cancelled" `Quick test_gone_then_cancelled;
           Alcotest.test_case "an agent gone in session/new" `Quick test_gone_in_new;

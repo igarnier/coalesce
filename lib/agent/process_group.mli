@@ -31,6 +31,9 @@ val kill : t -> unit
     killed once, and never signalled again. *)
 val await : t -> Eio.Process.exit_status
 
+(** Its end is known ({!await} returned). *)
+val ended : t -> bool
+
 val pid : t -> int
 
 (** Run [args] to its end in a new process group, its stdin empty: its

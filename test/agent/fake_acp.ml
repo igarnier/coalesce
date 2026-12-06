@@ -408,6 +408,12 @@ let () =
             let name = Option.value (Hashtbl.find_opt server_names sid) ~default:"coalesce" in
             log "own %s" (request_permission ~kind:"other" ~cut:false sid ("mcp__" ^ name ^ "__post"))
           end
+          else if contains text "Close your output" then begin
+            (* It can no longer be talked to, and goes on running. *)
+            log "closing its output";
+            Unix.close Unix.stdout;
+            Unix.sleepf 600.
+          end
           else if contains text "Die now" then begin
             (* The agent dies mid-turn, without answering. *)
             log "dying";

@@ -104,13 +104,16 @@ let drain (s : Sessions.session) =
    taken from the queue), the turn in progress, whatever else is queued.
    Its notifications are held, to be handled again. On a task's own session
    (zjpf72g9), its feedback is put back, in order, and a resume is asked
-   for if no notification would bring one: for feedback, for a prompt that
-   delivered none ("continue"), or [~cut] (a turn an earlier run started,
-   which delivered none). A visit is started again by its own loop while it
-   is owed. An idle session asks for nothing: its link's end wakes it with
-   an empty item, and one suspended while its question waits would be asked
-   for until the reply. *)
-let abandon ?(cut = false) t s ~undelivered =
+   for if no notification would bring one: for feedback, or for a prompt that
+   delivered none ("continue"). [earlier]: a turn an earlier run started was
+   lost too, which delivered notifications ([`Told], handled again) or none
+   ([`Untold]). The retry loop is not woken: an agent that goes at each
+   prompt, its sandbox still running, or a session that fails at each turn,
+   would be tried without a pause. It has its pace, and an attach wakes it.
+   A visit is started again by its own loop while it is owed. An idle session
+   asks for nothing: its link's end wakes it with an empty item, and one
+   suspended while its question waits would be asked for until the reply. *)
+let abandon ?earlier t s ~undelivered =
   (* The end of a session rejects its permission request (SPEC §10.4):
      for good on a live link (its fiber failed: the agent, answered
      cancelled, will not ask it again), its question closed; on a dead
@@ -125,17 +128,13 @@ let abandon ?(cut = false) t s ~undelivered =
   if s.kind = Own then begin
     let feedback = List.filter_map (fun i -> i.feedback) items in
     if feedback <> [] then Waiting.put_back t.ctx.waiting s.task (Shown.concat (Shown.literal "\n\n") feedback);
-    if cut || feedback <> [] || List.exists (fun i -> i.acks = [] && not i.close) items then Waiting.want_resume t.ctx.waiting s.task
+    if earlier = Some `Untold || feedback <> [] || List.exists (fun i -> i.acks = [] && not i.close) items then Waiting.want_resume t.ctx.waiting s.task
   end;
   (* Its agent gone, its saved state says whether it ever took a prompt: a
      resume then gives it its first one again, not "continue" (e9qa1d9t).
      On a live link, forgotten: the same channel would be taken for a
      session still live in its agent. *)
-  forget_session ~keep:((not final) && s.kind = Own && (cut || items <> [])) t s;
-  (* Not on a dead link: an agent that goes at each prompt, its sandbox still
-     running, would be tried without a pause. The retry loop has its pace,
-     and an attach wakes it. *)
-  if final then wake_retry t
+  forget_session ~keep:((not final) && s.kind = Own && (earlier <> None || items <> [])) t s
 
 (* A step after a turn (saving its transcript, exporting, integrating):
    its failure is logged, and the session goes on (the export is retried by
@@ -340,18 +339,18 @@ let run_session t s =
   in
   (* The agent is gone (its sandbox stopped or was suspended): what was
      queued is not delivered: it is kept for the next session. *)
-  let gone ?cut undelivered =
-    abandon ?cut t s ~undelivered;
+  let gone ?earlier undelivered =
+    abandon ?earlier t s ~undelivered;
     t.ctx.base.log (Printf.sprintf "%s: session ended with its agent" (Id.to_string s.task))
   in
   (* The agent went in a turn: its link's end is awaited, which wakes the
      session once it has settled the permission requests (and the link is
      then dead: Acp's [on_gone]). Nothing is prompted meanwhile: what comes
      joins [items], the turn's, behind them. *)
-  let rec link_end ?cut items =
+  let rec link_end ?earlier items =
     let next = Eio.Stream.take s.queue in
     let items = items @ (next :: drain s) in
-    if s.link.alive then link_end ?cut items else gone ?cut items
+    if s.link.alive then link_end ?earlier items else gone ?earlier items
   in
   (* [held]: the items of a prompt held (step 3.0's shadow), kept by the
      loop itself: after a while, prompted again in front of whatever
@@ -433,7 +432,7 @@ let run_session t s =
       Eio.Promise.await ended;
       end_stale t s.task;
       let lost = not s.link.alive in
-      if turn_over t s `Earlier then close () else if lost then link_end ~cut:(delivered = [] && s.kind = Own) [] else loop []
+      if turn_over t s `Earlier then close () else if lost then link_end ~earlier:(if delivered = [] then `Untold else `Told) [] else loop []
 
 
 

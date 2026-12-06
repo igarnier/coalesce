@@ -15,6 +15,7 @@ type t = { proc : Eio_unix.Process.ty Eio.Resource.t; pid : int; mutable finishe
 
 let signal_group t = if not t.finished then try Unix.kill (-t.pid) Sys.sigkill with Unix.Unix_error _ -> ()
 let kill = signal_group
+let ended t = t.finished
 let pid t = t.pid
 
 let await t =

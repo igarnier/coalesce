@@ -473,7 +473,24 @@ let start ?(stall = Coalesce_request.Deadline.file) ~sw ~process_mgr ~env ~on_up
             log ("not JSON from the agent: " ^ Log_text.shown e);
             receive ())
   in
-  (over ~sw ~send ~receive ~on_update ~on_permission ?on_mcp ~log (), proc)
+  (* Its output ended, or failed, or its input did: it is of no use. It is
+     usually exiting, and is left a moment to, so that its own status is
+     told; still running then, its group is killed: its exit is what ends
+     the sessions waiting for it, and the host (zjpf72g9). *)
+  let told = ref false in
+  let on_gone () =
+    if not !told then begin
+      told := true;
+      Eio.Fiber.fork_daemon ~sw (fun () ->
+          ignore (Coalesce_request.Deadline.within 2. Eio.Fiber.await_cancel);
+          if not (Process_group.ended proc) then begin
+            log "the agent can no longer be talked to, and still runs: stopped";
+            Process_group.kill proc
+          end;
+          `Stop_daemon)
+    end
+  in
+  (over ~sw ~on_gone ~send ~receive ~on_update ~on_permission ?on_mcp ~log (), proc)
 
 (* ---------- The methods ---------- *)
 
