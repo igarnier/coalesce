@@ -1,0 +1,126 @@
+{0 The model}
+
+What a project is, for the code: its tasks, as values, and the operations that change
+them. All of it is in {!Coalesce_core}, which reads no file and knows nothing of git or
+HTTP. So the same code runs in the server and in the browser, and a test needs only
+values.
+
+- {!type:Coalesce_core.Task.t} is one task.
+- {!type:Coalesce_core.State.t} is all of a project's tasks at one point in time, with the
+  tree and the dependencies ready to be asked about.
+- {!type:Coalesce_core.Op.t} is a change someone asks for.
+  {!Coalesce_core.Op.apply} gives the new state, or why not.
+
+The rules are in SPEC: {{!page-spec.s3}§3} for the tasks, {{!page-spec.s4}§4} for the
+operations.
+
+{1:statuses A task's statuses, and what changes them}
+
+{%html:
+<div style="overflow-x:auto;contain:inline-size"><svg viewBox="0 0 700 320" role="img" aria-label="The statuses a task is stored with, and the operations that lead from one to another" style="width:100%;min-width:550px;max-width:700px;height:auto;display:block;margin:1em auto;font-family:inherit">
+<defs><marker id="m1" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="currentColor"/></marker></defs>
+<path d="M125 152L233 152" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#m1)"/>
+<text x="180" y="146" font-size="12.5" text-anchor="middle" fill="currentColor"><a href="Coalesce_core/Op/index.html#type-t.Start" style="fill:var(--link-color)">start</a>, <a href="Coalesce_core/Op/index.html#type-t.Claim" style="fill:var(--link-color)">claim</a></text>
+<path d="M235 174L127 174" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#m1)"/>
+<text x="180" y="190" font-size="12.5" text-anchor="middle" fill="currentColor"><a href="Coalesce_core/Op/index.html#type-t.Release" style="fill:var(--link-color)">release</a></text>
+<path d="M360 163L568 163" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#m1)"/>
+<text x="465" y="157" font-size="12.5" text-anchor="middle" fill="currentColor"><a href="Coalesce_core/Op/index.html#type-t.Complete" style="fill:var(--link-color)">complete</a></text>
+<text x="465" y="179" font-size="12.5" text-anchor="middle" fill="currentColor">without reviewers</text>
+<path d="M285 140L285 73L378 73" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#m1)"/>
+<text x="277" y="108" font-size="12.5" text-anchor="end" fill="currentColor"><a href="Coalesce_core/Op/index.html#type-t.Complete" style="fill:var(--link-color)">complete</a></text>
+<text x="277" y="123" font-size="12.5" text-anchor="end" fill="currentColor">with reviewers</text>
+<path d="M410 96L345 138" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#m1)"/>
+<text x="392" y="122" font-size="12.5" text-anchor="start" fill="currentColor">changes asked, or withdrawn</text>
+<path d="M500 73L630 73L630 138" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#m1)"/>
+<text x="508" y="66" font-size="12.5" text-anchor="start" fill="currentColor"><a href="Coalesce_core/Op/index.html#type-t.Review" style="fill:var(--link-color)">approved</a> by all,</text>
+<text x="508" y="90" font-size="12.5" text-anchor="start" fill="currentColor">and merged</text>
+<path d="M665 140L665 24L68 24L68 138" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#m1)"/>
+<text x="200" y="18" font-size="12.5" text-anchor="middle" fill="currentColor"><a href="Coalesce_core/Op/index.html#type-t.Reopen" style="fill:var(--link-color)">reopen</a></text>
+<path d="M298 186L298 258" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#m1)"/>
+<text x="306" y="228" font-size="12.5" text-anchor="start" fill="currentColor"><a href="Coalesce_core/Op/index.html#type-t.Cancel" style="fill:var(--link-color)">cancel</a>, from any but done</text>
+<path d="M50 186L50 258" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#m1)"/>
+<text x="44" y="218" font-size="12.5" text-anchor="end" fill="currentColor">first</text>
+<text x="44" y="233" font-size="12.5" text-anchor="end" fill="currentColor">child</text>
+<path d="M85 260L85 188" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#m1)"/>
+<text x="93" y="218" font-size="12.5" text-anchor="start" fill="currentColor">last child</text>
+<text x="93" y="233" font-size="12.5" text-anchor="start" fill="currentColor">gone</text>
+<a href="#leaf"><rect x="10" y="140" width="115" height="46" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="67" y="160" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">todo</text><text x="67" y="176" font-size="11" text-anchor="middle" fill="currentColor">not started</text></a>
+<a href="#leaf"><rect x="235" y="140" width="125" height="46" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="297" y="160" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">in_progress</text><text x="297" y="176" font-size="11" text-anchor="middle" fill="currentColor">its owner is on it</text></a>
+<a href="#review"><rect x="380" y="50" width="120" height="46" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="440" y="70" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">in_review</text><text x="440" y="86" font-size="11" text-anchor="middle" fill="currentColor">its reviewers look</text></a>
+<a href="#leaf"><rect x="570" y="140" width="120" height="46" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="630" y="160" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">done</text><text x="630" y="176" font-size="11" text-anchor="middle" fill="currentColor">work finished</text></a>
+<a href="#cancel"><rect x="235" y="260" width="125" height="46" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="297" y="280" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">cancelled</text><text x="297" y="296" font-size="11" text-anchor="middle" fill="currentColor">for good</text></a>
+<a href="#parent"><rect x="10" y="260" width="115" height="46" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="67" y="280" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">open</text><text x="67" y="296" font-size="11" text-anchor="middle" fill="currentColor">a parent</text></a>
+</svg></div>
+%}
+
+These are the statuses a task is stored with ({!type:Coalesce_core.Task.Stored.t}). An
+operation in colour leads to its definition.
+
+{2:leaf A leaf}
+
+Work is done on leaves, the tasks without subtasks. Only the owner may
+{{!Coalesce_core.Op.t.Start}start} a leaf, {{!Coalesce_core.Op.t.Release}give it back},
+or {{!Coalesce_core.Op.t.Complete}complete} it. Someone else takes it first:
+{{!Coalesce_core.Op.t.Claim}claim} takes and starts it in one operation, so two agents
+never both have it.
+
+A leaf can be completed without having been started, which the diagram leaves out. To be
+completed, it must be ready (below), unless its owner forces it and says why. One that is
+done can be {{!Coalesce_core.Op.t.Reopen}reopened}, with a reason.
+
+{2:review A task with reviewers}
+
+Its owner's [complete] submits it. Each reviewer then
+{{!Coalesce_core.Op.t.Review}approves it or asks for changes}. Changes asked for send it
+back to its owner, who can also withdraw it, with [start]. Submitted again, it needs every
+approval again.
+
+The last approval makes it done, unless it has a pull request. Then the approvals are kept,
+the agent host merges, and the owner's [complete] makes it done
+({!Coalesce_core.Task.awaits_merge}).
+
+{2:parent A parent}
+
+A task with subtasks is stored as [open], whatever its subtasks do: whether it is done is
+computed from them, and never stored. A leaf, started or not, becomes a parent with its
+first subtask, and a leaf again, [todo], once the last one is gone. A leaf that is done, cancelled or in review
+can't be given a subtask.
+
+{2:cancel Cancelled}
+
+{{!Coalesce_core.Op.t.Cancel}Cancelling} a task cancels everything under it that isn't
+done, with one reason. There is no way back: the work is started again as a new task.
+
+{1:computed What is computed, and never stored}
+
+{!Coalesce_core.State} answers these from the tasks as they are, so nothing can be out of
+date:
+
+- {b A task's effective status} ({!Coalesce_core.State.eff}, an {!type:Coalesce_core.Eff.t}).
+  A leaf's is its stored one. A parent's comes from its children: done once they all are,
+  but for the cancelled ones; in progress once one of them is started or done.
+- {b Its prerequisites} ({!Coalesce_core.State.prereqs}): what it depends on, and what each
+  of its ancestors depends on. Each is satisfied (done), broken (cancelled), or pending.
+- {b Whether it is ready} ({!Coalesce_core.State.readiness}): every prerequisite is
+  satisfied. It says nothing of who is on it: a task in progress can be blocked.
+
+{1:check How an operation is checked}
+
+{!Coalesce_core.Op.apply} looks, in this order, at whether the one who asks may do it
+({!Coalesce_core.Op.may_change}: a person may change any task, an agent only those it owns
+and what is under them, with few exceptions, such as claiming a ready task that nobody has
+started). Then come the operation's own conditions, and the change. The result must keep every invariant ({!Coalesce_core.Validate}), such as no cycle through the
+tree and the dependencies together. If it doesn't, nothing changes.
+
+A refusal is a value too ({!type:Coalesce_core.Op.error}), which the server turns into its
+answer.
+
+{1:elsewhere Beside the tasks}
+
+- {b Messages, notes and questions} are entries of a task's log ({!Coalesce_core.Entry}).
+  They are only ever added. An open question is also kept on its task
+  ({!type:Coalesce_core.Task.waiting}), with who it waits on.
+- {b What people are told} comes from comparing two states
+  ({!Coalesce_core.Event}): no operation says whom to notify.
+- {b What the agent host keeps} for a task, such as where its work is, is a value of its
+  own ({!Coalesce_core.Hosted}).

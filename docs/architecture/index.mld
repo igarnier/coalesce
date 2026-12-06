@@ -76,7 +76,8 @@ sees it.
 A project's store is a branch of a bare git repository, which the server reaches
 by running git ({!Coalesce_store.Git}). {!Coalesce_store.Store.apply} makes an
 operation one commit. The operations themselves are pure functions of the
-project's state: {!Coalesce_core.Op} over {!Coalesce_core.State}. The files are
+project's state: {!Coalesce_core.Op} over {!Coalesce_core.State}, which
+{{!page-model}the model's page} describes. The files are
 those of {!Coalesce_format} ({{!page-spec.s7}§7}).
 
 {2:clients The clients}
