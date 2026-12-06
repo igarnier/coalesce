@@ -253,8 +253,9 @@ at the forge, or merged. A task that is open or cancelled always keeps it
   stopped). What the turn was delivering is kept, and the next session has it.
 - {b The host restarts.} The agent goes on working. The new host finds the session on
   the task and the turn in its state file ({!Coalesce_agent.Host_state}), and waits for
-  that turn's end before it prompts again. A message that was waiting in memory for a
-  session is not delivered again; it is still on the task.
+  that turn's end before it prompts again. Messages are in the inbox until acknowledged,
+  so they are delivered again. Feedback from the forge that was waiting in memory for a
+  session (a review, a failed push, a conflict) is not; it is still on the task.
 - {b The connection drops.} {!Coalesce_agent.Attach} connects again and both sides send
   what the other had not received.
 - {b The server can't be reached.} Notifications stay in the inbox until they are
