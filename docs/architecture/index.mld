@@ -59,6 +59,8 @@ local agent may call its tools over HTTP on the loopback instead
 
 One process, [coalesce serve], answers the HTTP API and serves the web UI. It
 alone writes the stores, but for an operator's repair ({{!page-spec.s8_4}§8.4}).
+{{!page-server}The server's page} follows one write, from the request to everyone who
+sees it.
 
 - {!Coalesce_server.App} takes a request, authenticates it
   ({!Coalesce_server.Auth}) and hands it to its resource's module, such as

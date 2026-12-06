@@ -1,0 +1,135 @@
+{0 The server}
+
+The server ([coalesce serve]) answers the HTTP API, and alone writes the projects'
+stores. Most of what it does is one thing: someone changes something, and whoever it
+concerns learns of it. This page follows one such write, from the request to everyone
+who sees it. The order is that of a run of the server, traced.
+
+The rules are in SPEC: {{!page-spec.s9_2}§9.2} for the API, {{!page-spec.s8}§8} for the
+store, {{!page-spec.s6}§6} for the notifications.
+
+{1:write One write, from the request to everyone who sees it}
+
+@sequence One write: the request checked, the operation applied, the commit made, the notifications written and the streams told, then the answer; between a client, the API, the store, git, the inboxes and whoever waits
+actor client | Client | CLI, web, host | Coalesce_client.Client
+actor api | API | the request | Coalesce_server.App
+actor store | Store | one a project | Coalesce_store.Store
+actor git | Git | a bare repository | Coalesce_store.Git
+actor inbox | Inboxes | one a principal | Coalesce_server.Notifier
+actor others | Others | who wait for news | Coalesce_server.Live_hub
+
+phase 1. The request | refused here: who, or what they may do
+client -> api | assign a task | Coalesce_client.Client.assign
+note api | who is asking
+note api | their role here
+
+phase 2. The operation | a refusal, or no change, ends it here
+api -> store | apply it | Coalesce_store.Store.apply
+git --> store | outside commits | Coalesce_store.Store.sync
+note store | the client's etag
+note store | Op.apply
+note store | the sizes
+
+phase 3. The commit | again from 2 if the branch has moved
+store -> git | the files, as a tree | Coalesce_store.Git.write_tree
+store -> git | a commit | Coalesce_store.Git.commit_tree
+store -> git | move the branch | Coalesce_store.Git.update_ref
+back 2
+
+phase 4. What follows | for each new commit, in order
+store --> api | its events | Coalesce_store.Store.type-revision
+api -> inbox | the notifications | Coalesce_server.Notifier.deliver
+inbox --> others | wakes them | Coalesce_server.Notifier.changed
+api -> others | the live streams | Coalesce_server.Live_hub.publish
+note api | the cursor
+
+phase 5. The answer | once all of it is done
+api --> client | the new task | Coalesce_api.V1.Write_result
+@end
+
+A message in colour leads to the function or type that carries it. The arrow on the
+right is the second try.
+
+{1:words The same, in words}
+
+{2:request 1. The request}
+
+The clients are the CLI and the agent hosts ({!Coalesce_client.Client}), and the web
+UI. On the server's side, {!Coalesce_server.App} takes every request. It finds who is
+asking
+({!Coalesce_server.Auth.authenticate}), from a token or a web session. Then it finds
+what they may do in this project ({!Coalesce_server.Auth.project_for}): a project
+someone is not a member of does not exist, as far as they can tell. An agent's writes
+are also counted there ({!Coalesce_server.Write_limits}).
+
+A client that may have to send a write twice gives it a key. The second time, the first
+answer is given again, and nothing is done ({!Coalesce_server.Idempotency}).
+
+{2:operation 2. The operation}
+
+A change to a task, such as {!Coalesce_client.Client.assign}, is a value of
+{!type:Coalesce_core.Op.t}. {!Coalesce_server.Tasks_api} makes it from the request and
+gives it to the project's store ({!Coalesce_store.Store}), which does one write at a
+time ({!Coalesce_store.Store.apply}):
+
+- it first takes in what was committed elsewhere ({!Coalesce_store.Store.sync});
+- it compares the etag the client gave, if any: the task as the client last saw it;
+- {!Coalesce_core.Op.apply} decides. It is a pure function from the project's state to a
+  new state, or to the reason why not. It knows nothing of git, files or HTTP;
+- what changed must fit the sizes ({!Coalesce_core.Sizes}).
+
+An operation that changes nothing, such as a claim of what one already has, ends here.
+It succeeds, with no commit.
+
+{2:commit 3. The commit}
+
+A store is a branch of a bare repository, written by running git
+({!Coalesce_store.Git}). The new text of the files that changed becomes a tree
+({!Coalesce_store.Git.write_tree}) and a commit ({!Coalesce_store.Git.commit_tree}), by
+the one who asked. The branch is then moved to it, only if it is still where the
+operation started from ({!Coalesce_store.Git.update_ref}).
+
+If it isn't, the operation is applied again to the new state, with every check: it is
+never a difference between files that is replayed. In normal use this doesn't happen,
+since the server is the only writer.
+
+{2:follows 4. What follows from it}
+
+The store gives back the revisions ({!type:Coalesce_store.Store.revision}): those it
+took in on the way, then the new one, each with its events. {!Coalesce_server.Publish}
+goes through them in order:
+
+- the notifications are written to the inboxes ({!Coalesce_server.Notifier}) of the
+  members they concern ({!Coalesce_server.Notifier.deliver}). A client that waits on its inbox, as an agent
+  host does, is woken ({!Coalesce_server.Notifier.changed});
+- the live streams ({!Coalesce_server.Live_hub}) are told
+  ({!Coalesce_server.Live_hub.publish}): open web pages and agent hosts;
+- the cursor moves to that commit. It is a file that says up to where this was done.
+
+{2:answer 5. The answer}
+
+The client gets the task as it is now, and the revision its write made
+({!Coalesce_api.V1.Write_result}). By then, the notifications are on disk.
+
+{1:reads Reads}
+
+A read of tasks runs no git command. The store keeps the project's whole state in memory,
+parsed, at the branch's head ({!type:Coalesce_store.Store.snapshot}). It is rebuilt from
+the repository when the server starts, and nothing else is kept of it. Messages, notes
+and artifacts are read from git when asked for.
+
+{1:failures When something stops or is wrong}
+
+- {b The server stops before the commit.} Nothing happened.
+- {b It stops after the commit, before the notifications.} When it starts again, it goes
+  on from the cursor ({!Coalesce_server.Publish.catch_up}). A notification's id comes
+  from its commit, so one already written is not written twice.
+- {b The client doesn't get the answer.} It sends the write again, with the same key if it
+  gave one. The keys are in memory: after a restart of the server, the write is applied
+  again, unless it then changes nothing.
+- {b The branch was moved by a push.} The server takes it in at the next write, or
+  within 2 seconds, and what follows from it is the same as for its own. A hook has
+  checked the push ({!Coalesce_store.Store.check_push}).
+- {b The store has a problem,} a file that can't be read or a rule broken by hand. The
+  project can still be read, and every write is refused, with the problems
+  ({!val:Coalesce_store.Store.problems}).

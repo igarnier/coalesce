@@ -19,5 +19,10 @@
   agent_host.mld
   (run ../sequence/sequence.exe %{dep:agent_host.mld.in})))
 
+(rule
+ (with-stdout-to
+  server.mld
+  (run ../sequence/sequence.exe %{dep:server.mld.in})))
+
 (documentation
  (package coalesce))
