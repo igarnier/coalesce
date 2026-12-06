@@ -66,7 +66,8 @@ let escape b c =
   Buffer.add_char b c
 
 (* Whether what comes before index [i] says that the § there is another
-   document's. *)
+   document's. A word that may be a task's id or not is [`Unclear]: 8
+   characters of the ids' alphabet, none a digit (one id in twenty). *)
 let foreign s i =
   let rec back j = if j > 0 && is_space s.[j - 1] then back (j - 1) else j in
   let word j =
@@ -77,10 +78,11 @@ let foreign s i =
   let is_id w =
     String.length w = 8
     && String.for_all (fun c -> is_digit c || (is_lower c && not (String.contains "ilou" c))) w
-    && String.exists is_digit w
   in
   let w, k = word (back i) in
-  is_id w || (w <> "" && String.for_all is_digit w && fst (word (back k)) = "RFC")
+  if is_id w then if String.exists is_digit w then `Yes else `Unclear w
+  else if w <> "" && String.for_all is_digit w && fst (word (back k)) = "RFC" then `Yes
+  else `No
 
 (* [s], of line [line] on, as odoc's markup. *)
 let rec inline ~line s =
@@ -142,6 +144,7 @@ let rec inline ~line s =
               let c = String.map (function '\n' -> ' ' | c -> c) (String.sub s e (j - e)) in
               let l = String.length c in
               let c = if l > 2 && c.[0] = ' ' && c.[l - 1] = ' ' then String.sub c 1 (l - 2) else c in
+              if String.ends_with ~suffix:"\\" c then problem (line_at i) "code ending with a backslash, which escapes the end of odoc's";
               Buffer.add_char b '[';
               String.iter
                 (fun c ->
@@ -182,7 +185,16 @@ let rec inline ~line s =
           match number s (skip is_space s (i + 2)) with
           | None -> unknown "a § with no number"
           | Some (num, e) ->
-              let mine = not (other || foreign s i) in
+              let mine =
+                (not other)
+                &&
+                match foreign s i with
+                | `Yes -> false
+                | `No -> true
+                | `Unclear w ->
+                    problem (line_at i) "§%s after %s: SPEC's, or that task's? (put a word between them, or leave the § out)" num w;
+                    false
+              in
               if mine && Hashtbl.mem sections num then Printf.bprintf b "{{!%s}§%s}" (label_of num) num
               else begin
                 if mine then problem (line_at i) "§%s: no such section" num;
@@ -214,6 +226,15 @@ let is_rule s = String.length s >= 3 && String.for_all (( = ) '-') s
 let interrupts s =
   blank s || heading s <> None || starts "```" s || starts "|" s || is_rule s
   || match item s with Some { numbered = None | Some 1; _ } -> true | _ -> false
+
+(* What begins a block that is not known, if [s] does. *)
+let unknown_block s =
+  let d = skip is_digit s 0 in
+  if starts ">" s then Some "a quote"
+  else if starts "* " s || starts "+ " s then Some "a list written with * or + (use -)"
+  else if d > 0 && d < 10 && d + 1 < String.length s && s.[d] = ')' && s.[d + 1] = ' ' then Some "a list numbered with ) (use .)"
+  else if starts "~~~" s then Some "code fenced with ~~~ (use ```)"
+  else None
 
 (* A table's row in its cells: at each | but an escaped one, which is a | even
    in code. *)
@@ -292,14 +313,15 @@ let rec blocks ~top lines =
           t :: blocks ~top rest
       | None, Some i -> list ~top ~line i lines
       | None, None ->
-          if starts " " s then unknown "a line indented for nothing above it"
-          else if starts ">" s then unknown "a quote"
-          else if starts "* " s || starts "+ " s then unknown "a list written with * or + (use -)"
-          else if starts "~~~" s then unknown "code fenced with ~~~ (use ```)"
+          let what = if starts " " s then Some "a line indented for nothing above it" else unknown_block s in
+          if what <> None then unknown (Option.get what)
           else
             let more, rest = split_while (fun (_, s) -> not (interrupts s)) [] rest in
             List.iter
-              (fun (l, s) -> if String.trim s <> "" && String.for_all (( = ) '=') (String.trim s) then problem l "a heading underlined with =")
+              (fun (l, s) ->
+                let s = String.trim s in
+                if s <> "" && String.for_all (( = ) '=') s then problem l "a heading underlined with =";
+                Option.iter (fun what -> problem l "%s, or a wrapped line that begins like one" what) (unknown_block s))
               more;
             let p = inline ~line (String.concat "\n" (s :: List.map (fun (_, s) -> drop (indent s) s) more)) in
             p :: blocks ~top rest)

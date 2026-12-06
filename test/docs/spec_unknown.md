@@ -31,6 +31,17 @@ not indented
 A heading
 ===
 
+1) one
+
+Wrapped lines that begin a block, for markdown:
+> 5 of them
++ one
+* two
+1) three
+~~~ four
+
+Code ending with a backslash, `a\`, and abcdefgh §1, a word or an id.
+
 #### Same
 
 #### Same!

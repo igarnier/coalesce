@@ -1637,7 +1637,7 @@ instruction to work on it; questions and answers go through the board
   is acknowledged once the turn that delivered it ends (at least once).
   - **A session that does not open** (17sz80q9). Its agent gone meanwhile
     (its sandbox suspended or stopped, its channel lost) is as no agent: for
-    a session on the caller's own task, the notifications stay unacknowledged
+    a session on the principal's own task, the notifications stay unacknowledged
     and the feedback waiting for it is kept, for the next session, tried
     again every 15 s or as soon as an agent is reachable; a review or an
     answer is started again while it is owed. An error the agent answers is

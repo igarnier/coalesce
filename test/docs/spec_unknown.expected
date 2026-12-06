@@ -17,5 +17,14 @@ spec_unknown.md:25: a row of 3 cells in a table of 2 columns (a | in a cell is w
 spec_unknown.md:27: a table with no |---| below its first row
 spec_unknown.md:29: a line indented for nothing above it
 spec_unknown.md:32: a heading underlined with =
-spec_unknown.md:36: the same label as line 34's heading: s1_same
-spec_unknown.md:38: code that is not closed
+spec_unknown.md:34: a list numbered with ) (use .)
+spec_unknown.md:37: a quote, or a wrapped line that begins like one
+spec_unknown.md:38: a list written with * or + (use -), or a wrapped line that begins like one
+spec_unknown.md:39: a list written with * or + (use -), or a wrapped line that begins like one
+spec_unknown.md:40: a list numbered with ) (use .), or a wrapped line that begins like one
+spec_unknown.md:41: code fenced with ~~~ (use ```), or a wrapped line that begins like one
+spec_unknown.md:41: struck text (~~)
+spec_unknown.md:43: code ending with a backslash, which escapes the end of odoc's
+spec_unknown.md:43: §1 after abcdefgh: SPEC's, or that task's? (put a word between them, or leave the § out)
+spec_unknown.md:47: the same label as line 45's heading: s1_same
+spec_unknown.md:49: code that is not closed
