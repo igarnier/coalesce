@@ -1,6 +1,5 @@
-(* The agent dispatcher (SPEC §10.3) against a real server on a local port:
-   dependency order, exactly-once execution, failures, inbox wake-up,
-   stopping, and an unreachable server. *)
+(* The agent host (SPEC §10.4) against a real server on a local port, with a
+   fake agent, control plane and forge; and its parts on their own. *)
 
 open Coalesce_core
 open Coalesce_api
@@ -15,7 +14,6 @@ let policy p =
   Coalesce_agent.Ceiling.permissions
     (fst (Result.get_ok (Coalesce_agent.Ceiling.of_flags Coalesce_agent.Ceiling.none ~permissions:p ())))
 module C = Coalesce_client.Client
-module W = Coalesce_agent.Watch
 
 let h = Handle.of_string_exn
 let ilias = h "ilias"
@@ -237,10 +235,6 @@ let read_lines path =
     In_channel.with_open_bin path In_channel.input_all |> String.split_on_char '\n' |> List.filter (( <> ) "")
   else []
 
-let position l x =
-  let rec go i = function [] -> Alcotest.failf "%s did not run" x | y :: r -> if y = x then i else go (i + 1) r in
-  go 0 l
-
 let entries_with c id ~sub =
   List.filter
     (fun (e : Entry.t) ->
@@ -248,198 +242,6 @@ let entries_with c id ~sub =
       let rec at i = i + n <= String.length b && (String.sub b i n = sub || at (i + 1)) in
       at 0)
     (ok (C.entries c "demo" (Entry.Task id)))
-
-(* An in-process runner: records the task and completes it as bob, except
-   the tasks in [fail], for which it exits with status 3. *)
-let completing bob_c ?(fail = []) log : W.runner =
- fun v ~env ~stop:_ ->
-  let id = Id.to_string v.task.id in
-  Alcotest.(check (option string)) "COALESCE_TASK" (Some id) (List.assoc_opt "COALESCE_TASK" env);
-  Alcotest.(check (option string)) "COALESCE_PROJECT" (Some "demo") (List.assoc_opt "COALESCE_PROJECT" env);
-  log := id :: !log;
-  if List.mem v.task.title fail then `Exited 3
-  else begin
-    ignore (ok (C.complete bob_c "demo" v.task.id ~force:false ()));
-    `Exited 0
-  end
-
-(* End to end: the dispatcher runs the CLI, which completes each task. *)
-let test_once_cli () =
-  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
-  let a = create admin "A" ~owner:bob in
-  let b = create admin "B" ~owner:bob ~deps:[ a ] in
-  let c = create admin "C" ~owner:bob ~deps:[ b ] in
-  let d = create admin "D" ~owner:bob ~priority:P1 in
-  let p = create admin "P" ~owner:bob in
-  let e = create admin "E" ~owner:bob ~parent:p in
-  let f = create admin "F" ~owner:bob ~parent:p ~deps:[ e ] in
-  let g = create admin "G (ilias's)" in
-  let log = Filename.concat tmp "ran.log" in
-  let command =
-    Printf.sprintf "echo \"$COALESCE_TASK\" >> %s && %s task done \"$COALESCE_TASK\" >/dev/null"
-      (Filename.quote log) (Filename.quote (coalesce_exe ()))
-  in
-  (* The child must not read a config file: the dispatcher's environment
-     carries the server, token and project. *)
-  Unix.putenv "COALESCE_CONFIG" (Filename.concat tmp "no-config.toml");
-  let runner = W.shell ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ()) command in
-  let s = ok (W.run ~clock:(clock ()) ~client:bob_c ~log:quiet (W.config ~once:true ~jobs:2 "demo") runner) in
-  let ran = read_lines log in
-  let ids = List.map Id.to_string in
-  Alcotest.(check (list string)) "each of bob's tasks exactly once" (List.sort compare (ids [ a; b; c; d; e; f ]))
-    (List.sort compare ran);
-  Alcotest.(check int) "summary: ran" 6 s.ran;
-  Alcotest.(check int) "summary: failed" 0 s.failed;
-  let pos x = position ran (Id.to_string x) in
-  Alcotest.(check bool) "A before B before C" true (pos a < pos b && pos b < pos c);
-  Alcotest.(check bool) "E before F" true (pos e < pos f);
-  Alcotest.(check bool) "D (p1) first" true (pos d = 0);
-  List.iter (fun x -> Alcotest.(check string) "done" "done" (status admin x)) [ a; b; c; d; e; f; p ];
-  Alcotest.(check string) "ilias's task untouched" "todo" (status admin g);
-  (* --any-owner: bob also claims ready todo tasks of others. *)
-  let s = ok (W.run ~clock:(clock ()) ~client:bob_c ~log:quiet (W.config ~once:true ~select:Any_owner "demo") runner) in
-  Alcotest.(check int) "ran G" 1 s.ran;
-  Alcotest.(check string) "G done" "done" (status admin g);
-  Alcotest.(check string) "G now bob's" "bob" (Handle.to_string (task admin g).task.owner)
-
-(* A failing command is recorded on the task and not retried; --resume
-   runs it again. *)
-let test_failure () =
-  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
-  let x = create admin "Broken" ~owner:bob in
-  let y = create admin "After broken" ~owner:bob ~deps:[ x ] in
-  let z = create admin "Fine" ~owner:bob in
-  let log = ref [] in
-  let run ?resume ?(fail = [ "Broken" ]) () =
-    ok (W.run ~clock:(clock ()) ~client:bob_c ~log:quiet (W.config ?resume ~once:true "demo") (completing bob_c ~fail log))
-  in
-  let s = run () in
-  Alcotest.(check (list string)) "ran x and z once" (List.sort compare [ Id.to_string x; Id.to_string z ])
-    (List.sort compare !log);
-  Alcotest.(check int) "failed" 1 s.failed;
-  Alcotest.(check string) "x stays in progress" "in_progress" (status admin x);
-  Alcotest.(check string) "y still blocked" "todo" (status admin y);
-  Alcotest.(check int) "failure recorded" 1 (List.length (entries_with admin x ~sub:"exited with status 3"));
-  log := [];
-  let s = run () in
-  Alcotest.(check int) "not retried" 0 s.ran;
-  let s = run ~resume:true ~fail:[] () in
-  Alcotest.(check int) "resumed x, then ran y" 2 s.ran;
-  Alcotest.(check (list string)) "order" [ Id.to_string x; Id.to_string y ] (List.rev !log);
-  Alcotest.(check string) "y done" "done" (status admin y)
-
-(* Long-running mode: woken by task_ready and owner_changed notifications
-   (the timer is too slow to matter), which it acknowledges. *)
-let test_wakeup () =
-  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
-  let x = create admin "Prerequisite" in
-  let y = create admin "Waits for x" ~owner:bob ~deps:[ x ] in
-  let log = ref [] in
-  let stop = W.Stop.create () in
-  let wait_until what cond =
-    let rec go n =
-      if cond () then ()
-      else if n = 0 then Alcotest.failf "timed out waiting for %s" what
-      else begin
-        Eio.Time.sleep (clock ()) 0.05;
-        go (n - 1)
-      end
-    in
-    go 200
-  in
-  let s, () =
-    Eio.Fiber.pair
-      (fun () ->
-        ok
-          (W.run ~clock:(clock ()) ~client:bob_c ~log:quiet ~stop (W.config ~interval:300. "demo")
-             (completing bob_c log)))
-      (fun () ->
-        Eio.Time.sleep (clock ()) 0.3;
-        Alcotest.(check (list string)) "nothing ready yet" [] !log;
-        ignore (ok (C.complete admin "demo" x ~force:false ()));
-        wait_until "y to run" (fun () -> !log = [ Id.to_string y ]);
-        let z = create admin "Assigned later" in
-        Eio.Time.sleep (clock ()) 0.3;
-        Alcotest.(check int) "not mine yet" 1 (List.length !log);
-        ignore (ok (C.assign admin "demo" z ~owner:bob ~steal:false ()));
-        wait_until "z to run" (fun () -> List.length !log = 2);
-        wait_until "z done" (fun () -> status admin z = "done");
-        W.Stop.request stop)
-  in
-  Alcotest.(check bool) "stopped" true (s.ended = W.Stopped);
-  Alcotest.(check int) "ran" 2 s.ran;
-  let left = List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) (ok (C.inbox bob_c)) in
-  Alcotest.(check (list string)) "consumed notifications acknowledged" [] left
-
-(* A stop request interrupts the running command, which is recorded. *)
-let test_stop () =
-  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
-  let x = create admin "Long" ~owner:bob in
-  let stop = W.Stop.create () in
-  let runner = W.shell ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ()) "exec sleep 30" in
-  let t0 = Unix.gettimeofday () in
-  let s, () =
-    Eio.Fiber.pair
-      (fun () -> ok (W.run ~clock:(clock ()) ~client:bob_c ~log:quiet ~stop (W.config "demo") runner))
-      (fun () ->
-        let rec wait n = if status admin x <> "in_progress" && n > 0 then (Eio.Time.sleep (clock ()) 0.05; wait (n - 1)) in
-        wait 200;
-        Eio.Time.sleep (clock ()) 0.2;
-        W.Stop.request stop)
-  in
-  Alcotest.(check bool) "stopped quickly" true (Unix.gettimeofday () -. t0 < 10.);
-  Alcotest.(check bool) "stopped" true (s.ended = W.Stopped);
-  Alcotest.(check int) "failed" 1 s.failed;
-  Alcotest.(check int) "interruption recorded" 1 (List.length (entries_with admin x ~sub:"interrupted"))
-
-(* One runner per principal (acan3ace): with its agent host online (the
-   principal's lease held), the dispatcher refuses at its start, running
-   and claiming nothing. *)
-let test_watch_host_online_at_start () =
-  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
-  let x = create admin "Ready" ~owner:bob in
-  ignore (ok (C.lease bob_c bob ~holder:"a-host" ~host:"elsewhere" ~ttl:60));
-  let ran = ref false in
-  let runner _ ~env:_ ~stop:_ = ran := true; `Exited 0 in
-  let s = ok (W.run ~clock:(clock ()) ~client:bob_c ~log:quiet (W.config ~once:true "demo") runner) in
-  Alcotest.(check bool) "refused: its host online" true (s.ended = W.Host_online);
-  Alcotest.(check bool) "nothing run" false !ran;
-  Alcotest.(check string) "nothing claimed" "todo" (status admin x);
-  ignore (ok (C.release_lease bob_c bob ~holder:"a-host"));
-  let s = ok (W.run ~clock:(clock ()) ~client:bob_c ~log:quiet (W.config ~once:true "demo") runner) in
-  Alcotest.(check bool) "its host gone: it runs" true (s.ended = W.Finished && !ran)
-
-(* Its agent host coming online while a command runs: at its next pass the
-   dispatcher stops as a signal does, its command interrupted and the
-   reason noted on the task. *)
-let test_watch_host_comes_online () =
-  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
-  let x = create admin "Long" ~owner:bob in
-  let runner = W.shell ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ()) "exec sleep 30" in
-  let s, () =
-    Eio.Fiber.pair
-      (fun () -> ok (W.run ~clock:(clock ()) ~client:bob_c ~log:quiet (W.config ~interval:1. "demo") runner))
-      (fun () ->
-        let rec wait n = if status admin x <> "in_progress" && n > 0 then (Eio.Time.sleep (clock ()) 0.05; wait (n - 1)) in
-        wait 200;
-        ignore (ok (C.lease bob_c bob ~holder:"a-host" ~host:"elsewhere" ~ttl:60)))
-  in
-  Alcotest.(check bool) "stopped: its host online" true (s.ended = W.Host_online);
-  Alcotest.(check int) "its command interrupted" 1 s.failed;
-  Alcotest.(check int) "the reason noted" 1 (List.length (entries_with admin x ~sub:"its principal's agent host came online"));
-  Alcotest.(check string) "the task stays in progress" "in_progress" (status admin x)
-
-(* An unreachable server: bounded retries in --once mode, then an error. *)
-let test_unreachable () =
-  Eio.Switch.run @@ fun sw ->
-  let client = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server:"http://127.0.0.1:1" ~token:"coa_x" () in
-  match
-    W.run ~clock:(clock ()) ~client ~log:quiet ~retry_delay:0.01 (W.config ~once:true "demo") (fun _ ~env:_ ~stop:_ ->
-        Alcotest.fail "nothing to run")
-  with
-  | Error (C.Transport _) -> ()
-  | Error e -> Alcotest.failf "expected a transport error, got %a" C.pp_error e
-  | Ok _ -> Alcotest.fail "expected an error"
 
 (* ---------- The agent host (§10.4) ---------- *)
 
@@ -689,6 +491,8 @@ let test_host_resume ~resume () =
    ends its session. *)
 let test_host ~mcp () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  (* One of the host's own, which its agent must not get (below). *)
+  Unix.putenv "COALESCE_TEST_SECRET" "the-host's";
   let config, lines, has = fake_host ~tmp ~mcp () in
   let repo = Option.get config.repo in
   let sh cmd = if Sys.command cmd <> 0 then Alcotest.failf "failed: %s" cmd in
@@ -714,7 +518,8 @@ let test_host ~mcp () =
   Alcotest.(check bool) "  the old field not written" false (Task.String_map.mem "host.acp.session" (task admin a).task.fields);
   Alcotest.(check bool) "protocol sent" true (has "prompt fake-1");
   Alcotest.(check bool) "git identity of the agent" true (has "git author bob");
-  Alcotest.(check bool) "no coalesce credential" true (has "coalesce env: COALESCE_CONFIG=/dev/null");
+  (* The whole line: another variable after it would show. *)
+  Alcotest.(check bool) "no coalesce credential" true (List.mem "coalesce env: COALESCE_CONFIG=/dev/null" (lines ()));
   answer admin a "Blue.";
   (* The agent asks permission to commit: a question to ilias, with the
      options as choices; ilias picks one, and the agent gets it. *)
@@ -12803,16 +12608,9 @@ let () =
   env_ref := Some env;
   Alcotest.run ~and_exit:false "coalesce.agent"
     [
-      ( "watch",
+      ( "client",
         [
-          Alcotest.test_case "once, through the CLI" `Quick test_once_cli;
           Alcotest.test_case "the client closes its connections" `Quick test_client_closes_connections;
-          Alcotest.test_case "failing command" `Quick test_failure;
-          Alcotest.test_case "inbox wake-up" `Quick test_wakeup;
-          Alcotest.test_case "stop" `Quick test_stop;
-          Alcotest.test_case "refused: its host online" `Quick test_watch_host_online_at_start;
-          Alcotest.test_case "stopped: its host came online" `Quick test_watch_host_comes_online;
-          Alcotest.test_case "unreachable server" `Quick test_unreachable;
         ] );
       ( "host",
         [

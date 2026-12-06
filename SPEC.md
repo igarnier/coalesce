@@ -376,7 +376,7 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O4 dep_add**(x, y) / **dep_rm**(x, y) | For `dep_add`: `eff(x)` is not terminal. | `depends_on(x)` updated. |
 | **O5 start**(id) | Leaf, status `todo`, or `in_review` (withdrawing it). Actor is the owner. | Becomes `in_progress`. Readiness is not required. |
 | **O5b claim**(id, steal?) | Leaf, status `todo` or `in_progress`. Actor is a project member. If the task is `in_progress` and owned by someone other than the actor, `steal` is required. | `owner := actor` and status `in_progress`, in one revision: `take` then `start` as a single operation. Readiness is not required. A no-op if the actor already has it in progress, or in review (a claim does not withdraw it: `start` does, O5). Of several concurrent claims of a `todo` task, exactly one succeeds; the others fail with `steal_required` (§8.2). |
-| **O5c release**(id) | Leaf, status `in_progress`. Actor is the owner. | Back to `todo`; the owner stays. For giving up work, for example after a dispatched command failed (§10.3), so that the task returns to its owner's ready tasks. To hand it to someone else, assign it instead (O6). |
+| **O5c release**(id) | Leaf, status `in_progress`. Actor is the owner. | Back to `todo`; the owner stays. For giving up work, so that the task returns to its owner's ready tasks. To hand it to someone else, assign it instead (O6). |
 | **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task is an `in_progress` leaf owned by someone other than the actor, `steal` is required. | `owner := handle`. An owner change withdraws a task in review (its verdicts cleared) and drops its `host.` fields and the owner-bound parts of the host's value (§3.1). `take` is `assign` to the actor itself. |
 | **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force` (or forced when submitted). `force` requires `reason`. `in_review` only once every reviewer approves. | Without reviewers, or `in_review` with every reviewer approving: becomes `done`, sets `closed_*`; with `force`, records the unsatisfied prerequisites in `forced_over` and the reason. A reason given with nothing to force past is kept as the `close_reason` all the same (7qc1qcd7: it was dropped); a blank one is absent (§9.2). Otherwise (reviewers): submits it, becoming `in_review` (*Review*, §3.2), a forced submission keeping both, a reason given at the submission standing unless the completion gives one. A forced submission whose prerequisites are all done by its completion forces past nothing (`forced_over` empty) and keeps its reason as the `close_reason`. |
 | **O13 review**(id, approve) | Leaf, status `in_review`. Actor is one of its `reviewers`, not its owner. | Records the actor's verdict for the round (replacing an earlier one). A request for changes makes it `in_progress`; the last approval makes it `done`, unless it has a `host.pr` field. |
@@ -429,7 +429,7 @@ parent's derived status, `host.pr` dropped from an ancestor no
 longer done (§9.2), notifications, a dependent's readiness. Three
 properties, said so that they are known:
 - **Claiming makes a task one's own.** An agent can make any ready `todo`
-  task its own by claiming it (the dispatcher's `--any-owner` needs it),
+  task its own by claiming it (how an agent takes up work nobody is on),
   and then has an owner's rights over it. What the rule protects is work
   somebody has started, and every task that is not ready.
 - **A subtree includes others' tasks.** An agent that owns a task may edit,
@@ -1361,7 +1361,6 @@ coalesce log TARGET                                        # timeline of a task,
 coalesce post TARGET [--kind note|decision|handoff|message|question] [--choice ANSWER]… [--resolve] (--body S | --body-file F|-)
 coalesce artifact ls TARGET | get TARGET PATH [-o FILE] | put TARGET PATH [FILE|-] | rm TARGET PATH
 coalesce inbox [--wait SECONDS] [--all-projects] | inbox ack (ID… | --all)
-coalesce watch --exec CMD [--once] [--jobs N] [--any-owner] [--resume] [--interval SECONDS]  # §10.3
 coalesce serve --data DIR [--listen HOST:PORT] [--secure-cookies] [--allowed-host NAME]... [--max-<size> N]...  # port 0 picks a free port; sizes: §10.4, Bounds
 coalesce admin init --data DIR --handle H [--name N] [--password-file F|-]  # prints the first admin's token
 coalesce admin password --data DIR --handle H --password-file F|-  # server stopped; ends H's sessions
@@ -1489,71 +1488,12 @@ forgets the token. After signing in, the page shows the route it was opened on.
 
 ---
 
-### 10.3 Agent dispatcher (`coalesce watch`)
-`coalesce watch --exec CMD` works one principal's share of a project's tree,
-in dependency order. Run one per agent principal, with that agent's token.
-It is a client of the API like any other and needs nothing from the server
-beyond §9.2.
+### 10.3 (removed)
 
-- **Selection:** the ready leaves (§3.4) with stored status `todo` owned by
-  the caller; with `--any-owner`, whatever their owner. Order: priority, then
-  id. With `--resume`, also the ready leaves the caller already has
-  `in_progress`, once each (to retry after a failure or an interruption).
-- **Claim, then run:** each task is claimed (O5b, never with `steal`) before
-  `CMD` runs. A lost claim (`conflict`) is not an error: the task is skipped.
-  A claim that changes nothing means the caller already has the task in
-  progress elsewhere (another dispatcher): it is skipped too, unless it
-  follows a retry of the same claim (the earlier answer lost: it is ours).
-  A claim refused otherwise (a `404`, a precondition) skips the task for
-  the run. At most
-  `--jobs N` commands (default 1) run at once.
-- **The command:** `/bin/sh -c CMD`, with the dispatcher's working directory,
-  standard streams and environment, plus `COALESCE_TASK` (the full task id),
-  `COALESCE_PROJECT`, `COALESCE_SERVER` and `COALESCE_TOKEN` (the dispatcher's
-  own), so that `coalesce` commands run by it act as the same principal.
-  The command is responsible for completing the task (`coalesce task done
-  $COALESCE_TASK`).
-- **After the command:** whatever its exit status, the dispatcher never runs
-  the task again on its own: a task the command left `in_progress` is not
-  selected again (except by `--resume`). On a non-zero status or a signal, it
-  posts a `note` entry on the task saying so; it also posts one when the
-  command succeeded but left the task non-terminal. To have it retried, its owner
-  gives it back (`coalesce task release`, O5c) or runs `--resume`.
-- **Waking up:** the dispatcher rescans when a command ends, when its inbox
-  receives a notification for the project of kind `task_ready`,
-  `prereq_done`, or `owner_changed` making it the owner, and at least every
-  `--interval` seconds (default 60), in case notifications were acknowledged
-  elsewhere. It waits with the inbox long-poll (`wait`, §9.2) and
-  acknowledges the notifications of these kinds. It leaves every other
-  notification unread, for the agent; while some are unread the long-poll
-  returns at once, so it polls every 5 seconds instead.
-- **`--once`:** do not read the inbox; claim and run what is ready, rescan
-  each time a command ends, and exit when nothing is ready or running. The
-  exit code is 1 if a command failed.
-- **Errors:** transport errors, unexpected responses and 5xx errors are
-  retried with exponential backoff (1 s, doubling, at most 60 s): forever
-  when long-running, 6 attempts with `--once`, after which it exits with
-  code 7 (unreachable), or 1 (a 5xx or an unreadable answer). A rejected
-  token or an unknown project stops the dispatcher as a signal does (its
-  running commands get SIGTERM, noted on their tasks), with exit code 6
-  or 3.
-- **One runner per principal** (acan3ace): the dispatcher claims and runs
-  nothing while its principal's agent host is online (it holds the
-  principal's lease, §9.2; as `GET /presence` says), since both would work
-  the same tasks. At its start it then refuses, saying why, and exits with
-  code 4 (conflict); at each pass, before listing the ready tasks (each
-  wake-up, at least every `--interval`), a host found online stops it as a
-  signal does (below: its running commands get SIGTERM, the reason noted on
-  their tasks, which stay `in_progress`), with exit code 4. Presence is read
-  as any request is (retried, nothing claimed meanwhile; a rejected token
-  is fatal). A host that stopped shows online until its lease lapses (at
-  most 60 s), and the dispatcher refuses until then. A host that comes
-  online while a command runs overlaps it for at most one pass: the host
-  does not look for a dispatcher, which holds no lease.
-- **Stopping:** on SIGINT or SIGTERM it starts no new command, sends SIGTERM to
-  the running ones (SIGKILL 10 s later), records the interruption on their
-  tasks (which stay `in_progress`), and exits with code 130. A second signal
-  exits at once.
+The agent dispatcher, `coalesce watch`, which ran a command for each ready
+task, was described here. It was removed on 2026-12-06 (75yvwh9n, Ilias's
+choice): the agent host (§10.4) runs agents, and a script that takes its
+principal's ready tasks needs only the CLI (README has one).
 
 ### 10.4 Agent host (`coalesce agent host`)
 
@@ -1967,7 +1907,7 @@ instruction to work on it; questions and answers go through the board
   | Subtasks, and their depth | board | through the tools: 50 created an hour per session (above); otherwise none: a person's or a pushed tree is the project's own | |
   | A request from the host (to the server, the control plane, GitHub) | host | 60 s; a long poll its wait and 30 s; a bundle's upload or download 10 minutes; its lease's release when it stops 5 s (the lease lapses by itself otherwise), so a stop is prompt; then an error, never a block for ever (pgp27de4). Streams (the live events) excepted, long-lived by design | `Coalesce_request.Deadline` |
   | A sandbox's exported bundle | host (Code) | 256 MiB, refused past it before git sees it (dysr9des) | `Control_plane.max_export_bundle` |
-  | A line of the host's log (and the watch's, the sandboxes', the control plane client's, `agent reset`'s) | host | every line through one sink, `Log_text.sink`: escaped in abscind's form (C0, newline included, DEL, C1, U+2028/2029 and the bidi overrides and isolates as `\xNN` or `\u{XXXX}`, invalid bytes `\xNN`; a backslash kept, so not injective, by agreement with abscind) and bounded at 4000 bytes; a peer's text in it bounded where it enters, 200 bytes (an agent's), 1000 (the control plane's, the forge's, git's errors), cut between characters (a837m2e8) | `Log_text.sink_max` |
+  | A line of the host's log (and the sandboxes', the control plane client's, `agent reset`'s) | host | every line through one sink, `Log_text.sink`: escaped in abscind's form (C0, newline included, DEL, C1, U+2028/2029 and the bidi overrides and isolates as `\xNN` or `\u{XXXX}`, invalid bytes `\xNN`; a backslash kept, so not injective, by agreement with abscind) and bounded at 4000 bytes; a peer's text in it bounded where it enters, 200 bytes (an agent's), 1000 (the control plane's, the forge's, git's errors), cut between characters (a837m2e8) | `Log_text.sink_max` |
   | A task's artifacts (count, names) | board | through the tools: their bytes, 8 MiB an hour per session (above); a name: 255 bytes a segment, 1024 in all; their count: `max_artifacts`, a project setting (1000 by default, §7) | `Artifact_path`, `Project_file.max_artifacts` |
   | A task's `host.*` fields (the host's own state) | board | each value within 4 KiB by construction (a URL, a hash, a round, a session id, a state); the one list, `host.sandbox.problems`, shows the problems told; what was told is the told marks `sandbox_problem:<key>` (80f2dfbq, B4c-2), each key at most 256 bytes with no control character, at most 16 on a task (the 17th refused by core), the blocking ones first: a flood of refused hosts is neither said nor recorded beyond that, so nothing is said twice | `Sizes.max_field_value` |
   | A request's body | server, before anything is parsed | 16 MiB (`--max-request`, at least the artifact's bound and 64 KiB more, at most 128 MiB: the body is read into memory whole, so up to that much per request in flight; an artifact is sent as raw bytes): a declared `Content-Length` past it refused before reading, a body found past it while reading refused there; 413, and the connection closed (what is left of the body is never read as a next request) | `Sizes.Request` |
@@ -2115,7 +2055,7 @@ reconciler does the same when it writes the typed value (`shadow`).
 
   Cancelled workstreams' volumes are kept until a reset or the task's
   deletion (Ilias on xjqryv5a).
-- **Its log** (a837m2e8): every line the host writes (and the watch, the
+- **Its log** (a837m2e8): every line the host writes (and the
   sandboxes' reconciler, the control plane client, `agent reset`) goes
   through one sink that escapes and bounds it (Bounds table), so that a
   peer's text (an agent's line, an attach's refusal, the control plane's,
@@ -3372,7 +3312,7 @@ validation exactly like the server does.
 | `coalesce.request` | The shared request layer of the host's clients (the coalesce client, the control plane's, GitHub's): `Deadline`, deadlines on waits for a peer (pgp27de4) and the bounds of §10.4 | Eio | native |
 | `coalesce.mcp` | MCP server and the coalesce toolset (§10.5), its per-session limits | Eio | native |
 | `coalesce.forge` | The forge interface for the agent host (pull requests on GitHub): HTTPS in process through tls-eio | Eio, TLS | native |
-| `coalesce.agent` | The dispatcher (§10.3) and the agent host (§10.4): sessions locally or in sandboxes, attach, code, exports, the forge loop | Eio, processes | native |
+| `coalesce.agent` | The agent host (§10.4): sessions locally or in sandboxes, attach, code, exports, the forge loop | Eio, processes | native |
 | `bin/coalesce` | CLI and `serve` | Eio | native |
 | `web/` | Web UI | ocaml-vdom and its `Js_browser` bindings | JS |
 

@@ -1,7 +1,6 @@
-; The agent dispatcher (coalesce watch, SPEC §10.3) and the agent host
-; (coalesce agent host, §10.4) against a real server.
-; COALESCE_EXE: the CLI, run by the dispatched commands, by the fake ACP
-; agent and by the stores' pre-receive hooks. FAKE_ACP: the fake agent.
+; The agent host (coalesce agent host, SPEC §10.4) against a real server.
+; COALESCE_EXE: the CLI, run by the fake ACP agent and by the stores'
+; pre-receive hooks. FAKE_ACP: the fake agent.
 
 (executable
  (name fake_acp)

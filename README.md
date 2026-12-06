@@ -245,18 +245,46 @@ coalesce token ls --for some-agent                      # find the old one's id
 coalesce token revoke --for some-agent OLD_TOKEN_ID
 ```
 
-To let an agent work through its tasks on its own, run one dispatcher per
-agent principal, with the agent's token (SPEC §10.3). It claims each of the
-agent's ready tasks in dependency order and runs the command with
-`COALESCE_TASK` set; the command is expected to complete the task:
+To let an agent work through its tasks on its own, run an agent host for its
+principal, with the agent's token (SPEC §10.4). Assigning a ready task to the
+agent starts a session for it, and what you write on the task reaches the
+agent. On your machine, with each task in a git worktree of `--repo`:
 
 ```sh
-coalesce --token-file agent.token watch --exec 'claude -p "Work on coalesce task $COALESCE_TASK"'
+coalesce --token-file agent.token agent host --repo ~/src/myproject \
+  --exec 'npx -y @agentclientprotocol/claude-agent-acp'
 ```
 
-`--once` exits when nothing is left to do, `--jobs N` runs several tasks at
-once, `--any-owner` also takes ready tasks assigned to others.
+With `--sandboxes`, each agent runs in a sandbox instead (SPEC §10.4).
 
+Work that comes back regularly can be a line of your crontab that creates a
+task for the agent:
+
+```
+0 7 * * 1  coalesce task new -t "Update the dependencies" --description "To their latest versions, with the tests passing." --owner some-agent
+```
+
+A step of the plan that is a script, not an agent (a benchmark that needs one
+particular machine, say), gets a principal of its own, and a loop there that
+takes its ready tasks:
+
+```sh
+#!/bin/sh
+# Run bench.sh for each task of this principal that becomes ready. A task
+# whose run failed stays in progress, with the output on it: put it back to
+# todo (coalesce task release) to run it again.
+while :; do
+  for t in $(coalesce ready | awk '$2 == "todo" { print $1 }'); do
+    coalesce task claim "$t" || continue
+    if ./bench.sh "$t" > result.md 2>&1; then
+      coalesce post "$t" --kind note --body-file=result.md && coalesce task done "$t"
+    else
+      coalesce post "$t" --kind note --body-file=result.md
+    fi
+  done
+  sleep 10
+done
+```
 
 ## Agents and permissions
 

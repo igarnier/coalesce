@@ -1,5 +1,5 @@
-; Agent dispatcher (SPEC §10.3): the logic of `coalesce watch --exec`,
-; over the typed client. Native only: runs commands through Eio.
+; The agent host (SPEC §10.4): the logic of `coalesce agent host`, over the
+; typed client. Native only: runs agents and git through Eio.
 
 (library
  (name coalesce_agent)

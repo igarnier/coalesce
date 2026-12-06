@@ -359,8 +359,8 @@ let rights ctx st op =
       | Dep_add { dependent; _ } | Dep_rm { dependent; _ } -> need dependent
       | Assign { task; _ } | Reopen { task; _ } | Cancel { task; _ } | Delete task -> need task
       (* Another's task nobody has started (todo, ready, no steal): an
-         agent may make it its own (the dispatcher's claim); then it has
-         an owner's rights over it. *)
+         agent may make it its own (how it takes up work nobody is on);
+         then it has an owner's rights over it. *)
       | Claim { task; steal } -> (
           if may_change ctx st task then Ok ()
           else
@@ -368,7 +368,7 @@ let rights ctx st op =
             | Some t when (Task.status t) = Todo && (not steal) && State.readiness st task = Some State.Readiness.Ready -> Ok ()
             (* Started by another, without steal: the claim's own answer,
                steal_required (409), as for anyone: of concurrent claims the
-               losers get it, which a dispatcher reads as "taken" (§8.2).
+               losers get it, and read it as "taken" (§8.2).
                Only the steal itself is refused as not yours. *)
             | Some t when (Task.status t) = In_progress && not steal -> Ok ()
             | _ -> need task)

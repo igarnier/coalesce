@@ -28,9 +28,7 @@ gives every agent: it names MCP tools, and its CLI equivalents are
 
 - `coalesce ready` lists your ready tasks; `coalesce inbox` your
   notifications; `coalesce waiting --for ilias` what waits on the human.
-- If `COALESCE_TASK` is set, a dispatcher (`coalesce watch`, SPEC §10.3)
-  started you for that task and has already claimed it.
-- Otherwise, take a task with `coalesce task claim ID` (take and start in
+- Take a task with `coalesce task claim ID` (take and start in
   one operation, so two agents never both pick it up). It fails with a
   conflict if someone else has it in progress; pick another task, or
   `--steal` only to recover a task whose owner is gone.

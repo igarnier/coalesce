@@ -43,7 +43,7 @@ val sink_max : int
 
 (** The one way to write a log line: [prefix] (the program's own text,
     trusted), then the message {!shown} at {!sink_max}, as one line on
-    stderr. Every sink of the host, the watch, the sandboxes and the CLI is
+    stderr. Every sink of the host, the sandboxes and the CLI is
     [sink ~prefix], so that a new one is written the same way or visibly
     is not. *)
 val sink : prefix:string -> string -> unit
