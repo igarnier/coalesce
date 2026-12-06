@@ -1,0 +1,6 @@
+; The architecture (r2t39tx7): the package's odoc pages, index.mld their entry.
+; The links inside their diagrams, which odoc does not check, are checked by
+; test/docs.
+
+(documentation
+ (package coalesce))

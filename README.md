@@ -2,7 +2,8 @@
 
 Hierarchical task tracking with dependencies, for software and other
 engineering projects. All state is versioned in git. See [SPEC.md](SPEC.md)
-for the specification.
+for the specification. The architecture pages (`docs/architecture`) describe
+how the code is organised; `dune build @doc` builds them (see below).
 
 This project is tracked in coalesce itself (project `coalesce`): run
 `coalesce task ls --tree --open` to see what is left. Agents: see
@@ -27,8 +28,9 @@ eval $(opam env --switch=. --set-switch) # enter the environment
 dune build @runtest                      # build and test
 ```
 
-`dune build @doc` builds the API documentation from the `.mli` files, with
-odoc: open `_build/default/_doc/_html/index.html`. `dune build @runtest`
+`dune build @doc` builds the documentation with odoc: the architecture
+(`docs/architecture/*.mld`) and the API (the `.mli` files) that it links to.
+Open `_build/default/_doc/_html/coalesce/index.html`. `dune build @runtest`
 builds it too, and a reference that does not resolve fails it (where odoc is
 not installed, it says that the documentation was not checked).
 

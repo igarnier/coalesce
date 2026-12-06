@@ -1,0 +1,49 @@
+(executable
+ (name check_links))
+
+; The documentation's diagrams and index (docs/architecture). Without odoc
+; there is nothing to check, and the root's dune file says so.
+
+(rule
+ (alias runtest)
+ (enabled_if %{bin-available:odoc})
+ (deps
+  (glob_files %{project_root}/_doc/_html/coalesce/*.html))
+ (action
+  (run
+   ./check_links.exe
+   %{project_root}/_doc/_html/coalesce
+   index.html
+   Coalesce_agent
+   Coalesce_api
+   Coalesce_client
+   Coalesce_core
+   Coalesce_forge
+   Coalesce_format
+   Coalesce_mcp
+   Coalesce_request
+   Coalesce_server
+   Coalesce_store)))
+
+; The check itself: what it says of each kind of broken link, and of
+; documentation with no diagram.
+
+(rule
+ (deps
+  (source_tree broken)
+  (source_tree empty))
+ (action
+  (with-stderr-to
+   check_links.out
+   (progn
+    (with-accepted-exit-codes
+     1
+     (run ./check_links.exe broken index.html Lib Other))
+    (with-accepted-exit-codes
+     1
+     (run ./check_links.exe empty index.html Lib))))))
+
+(rule
+ (alias runtest)
+ (action
+  (diff check_links.expected check_links.out)))
