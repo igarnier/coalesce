@@ -42,14 +42,23 @@ val registered : t -> Id.t -> Coalesce_mcp.Mcp.t option
 val declare :
   kind:Sessions.kind -> t -> Sessions.link -> Id.t -> Yojson.Safe.t list * Sessions.tools option
 
-(** A new ACP session for the task, of that kind: its id and its tools'
-    server; [None] if session/new failed (logged). *)
-val open_session :
-  kind:Sessions.kind -> t -> Sessions.link -> Id.t -> cwd:string -> (string * Sessions.tools option) option
+(** Why a session was not opened, or not reopened (17sz80q9):
+    - [Gone]: its agent went meanwhile (its sandbox suspended or stopped, its
+      channel lost). As no agent at all: what was to be told to the session
+      is kept for the next one;
+    - [Refused]: the agent answered an error, or something unusable. What was
+      to be told is let go, or a session refused every time would be tried
+      for ever. *)
+type failure = Gone | Refused
 
-(** A session request that failed: logged if the agent answered an error;
-    anything else raised. *)
-val failed : t -> Id.t -> string -> exn -> unit
+(** A new ACP session for the task, of that kind: its id and its tools'
+    server; or why session/new failed (logged). *)
+val open_session :
+  kind:Sessions.kind -> t -> Sessions.link -> Id.t -> cwd:string -> (string * Sessions.tools option, failure) result
+
+(** A session request's failure, logged and told apart; what is not a
+    request's failure is raised. *)
+val failed : t -> Id.t -> string -> exn -> failure
 
 (** A server by serverId or URL secret (MCP over HTTP). *)
 val find : t -> string -> Coalesce_mcp.Mcp.t option

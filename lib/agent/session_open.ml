@@ -35,8 +35,12 @@ let limits t task =
       l
 let errors t what r = Host_ctx.errors t.ctx.base what r
 
+type failure = Gone | Refused
+
 let failed t task what = function
-  | Acp.Rpc_error { message; _ } -> t.ctx.base.log (Printf.sprintf "%s: %s failed: %s" (Id.to_string task) what message)
+  | Acp.Rpc_error { message; _ } as e ->
+      t.ctx.base.log (Printf.sprintf "%s: %s failed: %s" (Id.to_string task) what message);
+      if Acp.is_gone e then Gone else Refused
   | e -> raise e
 
 (* The kind of session [task] would have when nobody says (an earlier
@@ -105,9 +109,7 @@ let declare ~kind t (link : Sessions.link) task : Yojson.Safe.t list * Sessions.
 let open_session ~kind t (link : Sessions.link) task ~cwd =
   let mcp_servers, tools = declare ~kind t link task in
   match Acp.new_session ~mcp_servers link.acp ~cwd with
-  | exception e ->
-      failed t task "session/new" e;
-      None
+  | exception e -> Error (failed t task "session/new" e)
   | sid ->
       t.ctx.base.log (Printf.sprintf "%s: session %s in %s" (Id.to_string task) (Log_text.shown sid) cwd);
       (* Saved first, not yet prompted (e9qa1d9t): a stop anywhere from
@@ -126,7 +128,7 @@ let open_session ~kind t (link : Sessions.link) task ~cwd =
               (errors t "record the session"
                  (C.As_host.update_hosted t.ctx.base.poster t.ctx.base.project task [ Hosted.Set_session (Some l) ]))
         | Error e -> t.ctx.base.log (Printf.sprintf "%s: session %S not recorded: %s" (Id.to_string task) sid e));
-      Some (sid, tools)
+      Ok (sid, tools)
 
 let find t key = Host_tools.find t.servers key
 

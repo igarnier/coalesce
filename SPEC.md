@@ -1633,6 +1633,14 @@ instruction to work on it; questions and answers go through the board
 - **Delivery:** one turn at a time per session; notifications arriving
   during a turn are delivered together as the next prompt. A notification
   is acknowledged once the turn that delivered it ends (at least once).
+  - **A session that does not open** (17sz80q9). Its agent gone meanwhile
+    (its sandbox suspended or stopped, its channel lost) is as no agent: for
+    a session on the caller's own task, the notifications stay unacknowledged
+    and the feedback waiting for it is kept, for the next session, tried
+    again every 15 s or as soon as an agent is reachable; a review or an
+    answer is started again while it is owed. An error the agent answers is
+    final: they are acknowledged, since a session refused every time would
+    be tried for ever.
   - **One answer, one delivery.** A reply to the agent's question, or its
     closing, comes as `replied` or `closed` plus the entry's
     `message_posted` (and `mentioned`), all from the same commit. Only the

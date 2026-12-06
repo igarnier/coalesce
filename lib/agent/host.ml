@@ -180,7 +180,7 @@ let migrate_state ~log ~legacy (sb : sandboxes) =
       with Sys_error e -> log ("renaming the mirror: " ^ e)
   end
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?collect_hold ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?collect_hold ?(retry_every = 15.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* Step 3.0's shadow, once made (below, with the sandboxes): asked by
      the reconciler's gate, poked by a turn's end and an export's outcome. *)
@@ -979,8 +979,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
   (* Held notifications, handled again from time to time. *)
   Eio.Fiber.fork_daemon ~sw (fun () ->
       let rec retry () =
-        (* Every 15 seconds, or as soon as an agent becomes reachable. *)
-        Delivery.await_retry t.delivery ~clock ~every:15.;
+        (* Every [retry_every], or as soon as an agent becomes reachable. *)
+        Delivery.await_retry t.delivery ~clock ~every:retry_every;
         (* Sessions of an earlier run whose agent was not reachable yet. *)
         let pending = Waiting.take_resumes t.waiting in
         List.iter

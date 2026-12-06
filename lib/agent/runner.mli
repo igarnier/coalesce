@@ -72,9 +72,9 @@ val register :
   kind:Sessions.kind -> ?tools:Sessions.tools -> t -> Sessions.link -> Id.t -> string -> transcript:string -> Sessions.session
 
 (** A new session of [kind] opened (Session_open, with that kind's tools)
-    and registered, in one step; [None] if session/new failed. *)
+    and registered, in one step; or why session/new failed. *)
 val open_and_register :
-  kind:Sessions.kind -> t -> Sessions.link -> Id.t -> cwd:string -> transcript:string -> Sessions.session option
+  kind:Sessions.kind -> t -> Sessions.link -> Id.t -> cwd:string -> transcript:string -> (Sessions.session, Session_open.failure) result
 
 (** The profile's model on the session, if the agent offers the choice and
     it differs (from its next turn). *)

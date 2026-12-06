@@ -90,8 +90,9 @@ let start_session t task ~acks =
             List.iter (fun id -> Runner.hold t.runner id) acks
         | Ok cwd, Some link -> (
             match Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"" with
-            | None -> Runner.ack t.runner acks
-            | Some s ->
+            | Error Gone -> List.iter (fun id -> Runner.hold t.runner id) acks
+            | Error Refused -> Runner.ack t.runner acks
+            | Ok s ->
                 (* Before the first prompt, what became of its earlier work
                    (coalesce-4c: where to start from, so first). *)
                 let earlier = (t.earlier ()).check ~fresh:true v in
@@ -160,8 +161,9 @@ let start_review_session t task ~acks =
           Runner.ack t.runner acks
       | Ok cwd, Some link -> (
           match Runner.open_and_register ~kind:Review t.runner link task ~cwd ~transcript:"" with
-          | None -> Runner.ack t.runner acks
-          | Some s ->
+          (* Gone: asked again on the next look, as without an agent. *)
+          | Error (Gone | Refused) -> Runner.ack t.runner acks
+          | Ok s ->
               Visit_end.started t.visit_end o;
               let id = Id.to_string task in
               Runner.enqueue s
@@ -236,8 +238,9 @@ let start_answer_session t task ~acks =
                 Runner.ack t.runner acks
             | Ok cwd, Some link -> (
                 match Runner.open_and_register ~kind:Answer t.runner link task ~cwd ~transcript:"" with
-                | None -> Runner.ack t.runner acks
-                | Some s ->
+                (* Gone: started from the follow loop, as without an agent. *)
+                | Error (Gone | Refused) -> Runner.ack t.runner acks
+                | Ok s ->
                     Visit_end.started t.visit_end o;
                     (* The question, framed (Shown): data, escaped, its lines marked. *)
                     let question =
@@ -326,7 +329,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
                no such session remains. *)
             let name = Option.value (Option.bind (Runner.saved t.runner task) (fun a -> a.tools_name)) ~default:"coalesce" in
             let tools = Option.map (fun m -> (name, m)) (Session_open.registered t.opening task) in
-            Some (Runner.register ~kind:Own ?tools t.runner link task sid ~transcript:(transcript sid))
+            `Reopened (Runner.register ~kind:Own ?tools t.runner link task sid ~transcript:(transcript sid))
         | Some sid, None when link.resume_session -> (
             (* Reopened without a replay: this host keeps its own record of
                the conversation (the transcript artifact). *)
@@ -334,10 +337,8 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
             match Acp.resume_session ~mcp_servers link.acp ~session:sid ~cwd with
             | () ->
                 t.base.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
-                Some (Runner.register ~kind:Own ?tools t.runner link task sid ~transcript:(transcript sid))
-            | exception e ->
-                Session_open.failed t.opening task "session/resume" e;
-                None)
+                `Reopened (Runner.register ~kind:Own ?tools t.runner link task sid ~transcript:(transcript sid))
+            | exception e -> `Failed (Session_open.failed t.opening task "session/resume" e))
         | Some sid, None when link.load_session -> (
             (* Updates during the load replay the conversation: the session
                is registered afterwards, so that they are not recorded twice. *)
@@ -345,22 +346,33 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
             match Acp.load_session ~mcp_servers link.acp ~session:sid ~cwd with
             | () ->
                 t.base.log (Printf.sprintf "%s: session %s resumed" (Id.to_string task) sid);
-                Some (Runner.register ~kind:Own ?tools t.runner link task sid ~transcript:(transcript sid))
-            | exception e ->
-                Session_open.failed t.opening task "session/load" e;
-                None)
-        | _, None -> None
+                `Reopened (Runner.register ~kind:Own ?tools t.runner link task sid ~transcript:(transcript sid))
+            | exception e -> `Failed (Session_open.failed t.opening task "session/load" e))
+        | _, None -> `None
       in
       let session, fresh =
         match loaded with
-        | Some s -> (Some s, false)
-        | None -> (Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"", true)
+        | `Reopened s -> (Ok s, false)
+        (* Its agent went: a new session is not tried on it. *)
+        | `Failed Session_open.Gone -> (Error Session_open.Gone, false)
+        | `Failed Refused | `None -> (Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"", true)
       in
       match session with
-      | None ->
+      | Error Gone ->
+          (* As without an agent: the notifications are held, the feedback
+             taken above put back, and a resume asked for, unless the held
+             notifications bring one. The retry loop tries again at its own
+             pace (15 s, or an agent reachable): never woken from here, or an
+             agent that goes at each opening would be tried without a pause
+             (17sz80q9). *)
+          List.iter (fun id -> Runner.hold t.runner id) acks;
+          Option.iter (Waiting.put_back t.waiting task) feedback;
+          if acks = [] || feedback <> None then Waiting.want_resume t.waiting task;
+          None
+      | Error Refused ->
           Runner.ack t.runner acks;
           None
-      | Some s ->
+      | Ok s ->
           let restart =
             if fresh then
               Shown.concat Shown.empty

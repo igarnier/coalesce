@@ -459,7 +459,7 @@ let open_and_register ~kind t link task ~cwd ~transcript =
   (* Refused before anything is opened with the agent (Sessions.add would
      refuse the registration after). *)
   if Sessions.mem t.ctx.sessions task then raise (Sessions.Already_registered task);
-  Option.map
+  Result.map
     (fun (sid, tools) ->
       (* A new session: an earlier one's permission request cannot come
          into it, so a question of ours still open on the task is closed,

@@ -272,6 +272,14 @@ let () =
                  ("authMethods", `List []);
                ])
       | "session/new" ->
+          (* FAKE_ACP_EXIT_IN_NEW=FILE: exits instead of answering while
+             FILE is there; once only (FILE removed) if it is empty. *)
+          (match Sys.getenv_opt "FAKE_ACP_EXIT_IN_NEW" with
+          | Some f when Sys.file_exists f ->
+              log "exiting in session/new";
+              if In_channel.with_open_bin f In_channel.input_all = "" then Sys.remove f;
+              exit 3
+          | _ -> ());
           incr next;
           let sid = Printf.sprintf "fake-%d" !next in
           (* A model option (ACP Session Config Options), starting from the

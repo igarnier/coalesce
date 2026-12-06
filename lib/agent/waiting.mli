@@ -15,6 +15,10 @@ val add : t -> Id.t -> Shown.t -> unit
 (** What waits for the task's session, taken (given to it). *)
 val take : t -> Id.t -> Shown.t option
 
+(** What was taken and could not be given after all (its agent went): put
+    back before what was added since. *)
+val put_back : t -> Id.t -> Shown.t -> unit
+
 (** The tasks with feedback waiting. *)
 val waiting : t -> Id.t list
 

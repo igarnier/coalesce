@@ -96,7 +96,8 @@ val agent_lines : ?prefix:string -> (string -> unit) -> string -> unit
     principal), renamed once to [state_file], with its mirror, once the
     lease is taken, if the new one is absent. The typed value is always
     written (80f2dfbq, B1a): the shadow pass ({!Shadow}) runs each
-    [profile_interval]. *)
+    [profile_interval]. [retry_every]: how often what waits for an agent is
+    tried again, besides when one becomes reachable (default 15 s). *)
 val run :
   ?log:(string -> unit) ->
   ?lease_ttl:int ->
@@ -108,6 +109,7 @@ val run :
   ?git_ceiling:float ->
   ?push_retry:float * float * float ->
   ?collect_hold:float ->
+  ?retry_every:float ->
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Resource.t ->
   fs:[> Eio.Fs.dir_ty ] Eio.Path.t ->

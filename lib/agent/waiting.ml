@@ -20,6 +20,11 @@ let take t task =
   Hashtbl.remove t.waiting task;
   text
 
+let put_back t task text =
+  let since = take t task in
+  add t task text;
+  Option.iter (add t task) since
+
 let waiting t = Hashtbl.fold (fun task _ acc -> task :: acc) t.waiting []
 let want_resume t task = Hashtbl.replace t.pending task ()
 

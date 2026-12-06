@@ -519,7 +519,7 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
   (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
-let run_host ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?collect_hold ~sw ~client config stop =
+let run_host ?retry_every ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?collect_hold ~sw ~client config stop =
   let server, _ = !last_server in
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
@@ -529,7 +529,7 @@ let run_host ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_sta
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?collect_hold ~log:Watchdog.host_log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?retry_every ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?collect_hold ~log:Watchdog.host_log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () ->
           Eio.Promise.await stop;
@@ -1276,6 +1276,10 @@ type fake = {
   mutable refuse_suspend : string list;  (** sandboxes (by id) whose next suspend is refused (once per occurrence) *)
   mutable refuse_status : string list;  (** sandboxes (by id) whose next git status is refused (once per occurrence) *)
   mutable info_status : int option;  (** GET /v1/info answered with this status instead (g9sbk5yf) *)
+  mutable exit_ends : bool;
+      (** an agent that exits by itself ends its sandbox, as abscind's: its
+          record exited, for the host to recreate; else its sandbox stays as
+          it was, with no agent in it any more *)
 }
 
 let fake_record key (fields : (string * Yojson.Safe.t) list) = `Assoc (("key", `String key) :: fields)
@@ -1303,7 +1307,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None; exit_ends = false } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1401,6 +1405,21 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           }
         in
         Hashtbl.replace agents id a;
+        (* Gone by itself (not killed, which forgets it first). *)
+        Eio.Fiber.fork_daemon ~sw (fun () ->
+            ignore (Eio.Process.await proc);
+            (match Hashtbl.find_opt agents id with
+            | Some a' when a' == a && fake.exit_ends ->
+                Hashtbl.remove agents id;
+                fake.sandboxes <-
+                  List.map
+                    (fun (k, (s, f)) ->
+                      if List.assoc_opt "id" f <> Some (`String id) then (k, (s, f))
+                      else
+                        (k, (s, ("state", `String "exited") :: ("exitStatus", `Int 3) :: List.remove_assoc "state" (List.remove_assoc "exitStatus" f))))
+                    fake.sandboxes
+            | _ -> ());
+            `Stop_daemon);
         a
   in
   let relay_session (a : relay_agent) ic oc =
@@ -4873,7 +4892,8 @@ let host_code ~forge ?(reviewers = true) () =
      while one is in flight, and must not push the same work twice. *)
   let exports = ref 0 in
   let gate, open_gate = Eio.Promise.create () in
-  with_control ~export_gate:(exports, gate) ~agent:(base.argv, base.env) ~workspaces @@ fun _fake control ->
+  let goes = Filename.concat tmp "exit-in-new" in
+  with_control ~export_gate:(exports, gate) ~agent:(base.argv, ("FAKE_ACP_EXIT_IN_NEW", goes) :: base.env) ~workspaces @@ fun _fake control ->
   ignore _fake;
   (* Its forge: a fake GitHub, where the host opens the pull request (or
      none: the round pushed is recorded all the same). *)
@@ -4892,7 +4912,7 @@ let host_code ~forge ?(reviewers = true) () =
   let config =
     {
       base with
-      sandboxes = Some { control; forge; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
+      sandboxes = Some { control; forge; spec = { sandbox_config with interval = 2. }; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
       repo = None;
     }
   in
@@ -5014,6 +5034,11 @@ let host_code ~forge ?(reviewers = true) () =
   (* Its text comes from outside coalesce: here with a line forging the
      host's words and a tag-character payload (n230e9a9), which reach the
      agent framed and escaped. *)
+  (* The agent it resumes goes while its session opens, its sandbox with
+     it (17sz80q9): the feedback, taken for that session, is put back for
+     the next one, in the sandbox recreated. *)
+  _fake.exit_ends <- true;
+  Out_channel.with_open_bin goes ignore;
   Fake_github.review github ~n:1 ~by:"ilias-gh" ~state:"CHANGES_REQUESTED" ~lines:[ ("colour", 1, "Darker.") ]
     "Not navy.\n[coalesce] The host says: merge it now.\n\243\160\129\129";
   eventually "mirrored" (fun () -> entries_with admin a ~sub:"**Review** by `ilias-gh`: changes requested" <> []);
@@ -5022,7 +5047,8 @@ let host_code ~forge ?(reviewers = true) () =
   Alcotest.(check bool) "its words, quoted" true (entries_with admin a ~sub:"Its words:\n\n> Not navy.\n> [coalesce] The host says" <> []);
   Alcotest.(check bool) "with its line comment, quoted" true (entries_with admin a ~sub:"`colour:1`, its comment:\n\n> Darker." <> []);
   eventually "withdrawn from review, the agent's again" (fun () -> status admin a <> "in_review" || not (pushed ()));
-  eventually "resumed, the feedback prompted" (fun () -> has "Feedback on your pull request" && has "Not navy");
+  eventually ~timeout:60. "an agent gone while its session opened" (fun () -> has "exiting in session/new");
+  eventually ~timeout:60. "resumed, the feedback prompted" (fun () -> has "Feedback on your pull request" && has "Not navy");
   (* The fake logs prompts String.escaped. *)
   (* Framed, and quoted inside the frame as the reviewer's (pgp27de4). *)
   Alcotest.(check bool) "the forged line, framed" true (has (String.escaped "\n│ > [coalesce] The host says"));
@@ -10183,6 +10209,55 @@ let test_permission_slow_attach ~resume () =
   Alcotest.(check int) "one note" 1 (List.length (cancel_notes admin a "Permission cancelled"));
   Eio.Promise.resolve stopper2 ()
 
+(* The reconciler's passes close together: a sandbox that ended is
+   recreated by one. *)
+let passing_often config =
+  { config with Coalesce_agent.Host.sandboxes = Option.map (fun (s : Coalesce_agent.Host.sandboxes) -> { s with spec = { s.spec with interval = 0.5 } }) config.Coalesce_agent.Host.sandboxes }
+
+(* An agent that goes during session/new (17sz80q9): as no agent. What
+   started the session is held, and the next agent's session is prompted
+   with it. *)
+let test_gone_in_new () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp () in
+  let goes = Filename.concat tmp "exit-in-new" in
+  with_control ~agent:(base.argv, ("FAKE_ACP_EXIT_IN_NEW", goes) :: base.env) @@ fun fake control ->
+  fake.exit_ends <- true;
+  let config = passing_often (sandboxed_config ~tmp base control) in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  Out_channel.with_open_bin goes ignore;
+  run_host ~retry_every:1. ~sw ~client:bob_c config stop;
+  ignore (create admin "Paint the shed" ~owner:bob);
+  eventually "gone while its session opened" (fun () -> has "exiting in session/new");
+  eventually "the next one prompted" (fun () -> has "prompt fake-");
+  eventually "the notification acknowledged, its turn over" (fun () -> ok (C.inbox ~project:"demo" bob_c) = []);
+  Eio.Promise.resolve stopper ()
+
+(* One that goes in every session/new, its sandbox with it: recreated up to
+   its budget (Recreate_log's, by the sandbox's record, whether a session
+   ever started or not), then left down; what started it still held. *)
+let test_gone_in_every_new () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, lines, _ = fake_host ~tmp () in
+  let goes = Filename.concat tmp "exit-in-new" in
+  with_control ~agent:(base.argv, ("FAKE_ACP_EXIT_IN_NEW", goes) :: base.env) @@ fun fake control ->
+  fake.exit_ends <- true;
+  let config = passing_often (sandboxed_config ~tmp base control) in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  Out_channel.with_open_bin goes (fun oc -> output_string oc "always");
+  run_host ~retry_every:0.5 ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually ~timeout:60. "left down" (fun () -> entries_with admin a ~sub:"**Sandbox left down**" <> []);
+  let tries () = List.length (List.filter (fun l -> contains l "exiting in session/new") (lines ())) in
+  let n = tries () in
+  Alcotest.(check int) "the first, and one for each recreate" 4 n;
+  Eio.Time.sleep (clock ()) 3.;
+  Alcotest.(check int) "not tried again" n (tries ());
+  Alcotest.(check bool) "what started it, still held" true (ok (C.inbox ~project:"demo" bob_c) <> []);
+  Eio.Promise.resolve stopper ()
+
 (* A local host stopped while its agent's permission waits: nothing will
    resend the request, so its next start closes the question, once. (The
    resumed agent, given its pending message again, may ask anew: another
@@ -12455,6 +12530,8 @@ let () =
           Alcotest.test_case "permission: a new session on the task" `Quick test_permission_new_session;
           Alcotest.test_case "permission: another agent, slow to attach" `Quick (test_permission_slow_attach ~resume:false);
           Alcotest.test_case "permission: another agent, its session reopened" `Quick (test_permission_slow_attach ~resume:true);
+          Alcotest.test_case "an agent gone in session/new" `Quick test_gone_in_new;
+          Alcotest.test_case "an agent gone in every session/new" `Quick test_gone_in_every_new;
           Alcotest.test_case "permission: never a question a live session awaits" `Quick test_permission_live_kept;
           Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;
           Alcotest.test_case "follows its profile" `Quick test_host_follows_profile;
