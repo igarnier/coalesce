@@ -3,7 +3,7 @@
 Before.
 
 {%html:
-<div style="overflow-x:auto;contain:inline-size"><svg viewBox="0 0 256 360" role="img" aria-label="Two phases &amp; a loop" style="width:100%;min-width:620px;max-width:256px;height:auto;display:block;margin:1em auto;font-family:inherit">
+<div style="overflow-x:auto;contain:inline-size"><svg viewBox="0 0 256 360" role="img" aria-label="Two phases &amp; a loop" style="width:100%;min-width:213px;max-width:256px;height:auto;display:block;margin:1em auto;font-family:inherit">
 <defs><marker id="seq1" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="currentColor"/></marker></defs>
 <path d="M58 46V310" stroke="currentColor" stroke-opacity=".3"/>
 <path d="M178 46V310" stroke="currentColor" stroke-opacity=".3"/>

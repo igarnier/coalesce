@@ -94,9 +94,10 @@ let draw ~label ~id actors rows =
   let body = List.fold_left (fun h r -> h + height_of r) 0 rows in
   let bottom = head + 14 + body + 16 in
   let height = bottom + head + 4 in
-  (* Never so small that it cannot be read: in a narrow window, it scrolls in
-     its box, which [contain] keeps from widening the page. *)
-  p {|<div style="overflow-x:auto;contain:inline-size"><svg viewBox="0 0 %d %d" role="img" aria-label="%s" style="width:100%%;min-width:620px;max-width:%dpx;height:auto;display:block;margin:1em auto;font-family:inherit">|} full height (escape label) full;
+  (* Never under five sixths of its size, so that it can be read: in a narrow
+     window, it scrolls in its box, which [contain] keeps from widening the
+     page. *)
+  p {|<div style="overflow-x:auto;contain:inline-size"><svg viewBox="0 0 %d %d" role="img" aria-label="%s" style="width:100%%;min-width:%dpx;max-width:%dpx;height:auto;display:block;margin:1em auto;font-family:inherit">|} full height (escape label) (full * 5 / 6) full;
   p "\n<defs><marker id=\"%s\" viewBox=\"0 0 8 8\" refX=\"8\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0L8 4L0 8z\" fill=\"currentColor\"/></marker></defs>\n" id;
   List.iter (fun a -> p "<path d=\"M%d %dV%d\" stroke=\"currentColor\" stroke-opacity=\".3\"/>\n" (x a.key) head bottom) actors;
   let linked link s = match link with Some l -> p {|<a href="%s">%s</a>|} (href l) s; p "\n" | None -> p "%s\n" s in
