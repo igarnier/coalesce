@@ -161,6 +161,85 @@ only the commit that was reviewed. It then completes the task
 ({!Coalesce_agent.Control_plane.delete}). An approval on GitHub is copied to the task,
 but is not a verdict there. SPEC: {{!page-spec.s10_4_sessions_in_sandboxes}Merging}.
 
+{1:decides What the host decides, and from what}
+
+Above, one task has a sandbox to itself, and each step follows the one before. The host
+doesn't remember such a script. It looks at how things are, works out what is needed, and
+does that, whenever something changes and on a timer. So it can stop anywhere and go on.
+
+{2:workstream Which tasks share a sandbox}
+
+A {e workstream} is a task given to the agent, with the subtasks that stay the agent's. It
+has one sandbox and one session: an agent that splits its task goes on where it was. A
+task's work then stays in the sandbox where it began, even if the task is moved
+({!Coalesce_api.Workstreams}).
+
+{2:pass What runs}
+
+{!Coalesce_agent.Sandbox_rules.desired_ws} says what a workstream's sandbox should be:
+
+- {b running}, while one of its tasks can be worked on;
+- {b suspended}, while a question waits on someone else, or its work is pushed and in
+  review;
+- {b absent}, when there is nothing left to do in it. Its volume, with the files, is kept.
+
+{!Coalesce_agent.Sandbox} compares that with what the control plane has, and creates,
+suspends, resumes or deletes.
+
+{2:work Where a task's work is}
+
+The other question is whether the work in the sandbox has reached the repository. The
+answer is on the task, as a {!type:Coalesce_core.Hosted.work}:
+
+{%html:
+<div style="overflow-x:auto;contain:inline-size"><svg viewBox="0 0 700 304" role="img" aria-label="Where a task's work is, and what moves it from one place to the next" style="width:100%;min-width:550px;max-width:700px;height:auto;display:block;margin:1em auto;font-family:inherit">
+<defs><marker id="w1" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="currentColor"/></marker></defs>
+<path d="M140 123L558 123" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#w1)"/>
+<text x="335" y="117" font-size="12.5" text-anchor="middle" fill="currentColor">exported and pushed</text>
+<path d="M110 100L110 43L268 43" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#w1)"/>
+<text x="190" y="37" font-size="12.5" text-anchor="middle" fill="currentColor">no commits of its own</text>
+<path d="M110 146L110 193L268 193" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#w1)"/>
+<text x="190" y="187" font-size="12.5" text-anchor="middle" fill="currentColor">the push failed</text>
+<path d="M400 193L625 193L625 148" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#w1)"/>
+<text x="512" y="187" font-size="12.5" text-anchor="middle" fill="currentColor">pushed later</text>
+<path d="M75 146L75 263L268 263" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#w1)"/>
+<text x="172" y="257" font-size="12.5" text-anchor="middle" fill="currentColor">refused</text>
+<path d="M270 278L45 278L45 148" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#w1)"/>
+<text x="172" y="294" font-size="12.5" text-anchor="middle" fill="currentColor">lifted by a person</text>
+<a href="Coalesce_core/Hosted/index.html#type-work.Unknown"><rect x="10" y="100" width="130" height="46" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="75" y="120" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">Unknown</text><text x="75" y="136" font-size="11" text-anchor="middle" fill="currentColor">to be looked at</text></a>
+<a href="Coalesce_core/Hosted/index.html#type-work.Nothing_to_push"><rect x="270" y="20" width="130" height="46" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="335" y="40" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">Nothing_to_push</text><text x="335" y="56" font-size="11" text-anchor="middle" fill="currentColor">settled</text></a>
+<a href="Coalesce_core/Hosted/index.html#type-work.At_forge"><rect x="560" y="100" width="130" height="46" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="625" y="120" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">At_forge</text><text x="625" y="136" font-size="11" text-anchor="middle" fill="currentColor">settled</text></a>
+<a href="Coalesce_core/Hosted/index.html#type-work.Waiting"><rect x="270" y="170" width="130" height="46" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="335" y="190" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">Waiting</text><text x="335" y="206" font-size="11" text-anchor="middle" fill="currentColor">in the host&#39;s mirror</text></a>
+<a href="Coalesce_core/Hosted/index.html#type-work.Refused"><rect x="270" y="248" width="130" height="46" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="335" y="268" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">Refused</text><text x="335" y="284" font-size="11" text-anchor="middle" fill="currentColor">a person decides</text></a>
+</svg></div>
+%}
+
+- {{!Coalesce_core.Hosted.work.Unknown}Unknown}: nothing is recorded, as for a new task, or
+  after a change of owner.
+- {{!Coalesce_core.Hosted.work.Nothing_to_push}Nothing to push}: its branch has no commits
+  of its own.
+- {{!Coalesce_core.Hosted.work.At_forge}At the forge}: pushed.
+- {{!Coalesce_core.Hosted.work.Waiting}Waiting}: the push failed. The host's mirror has the
+  work, and the host goes on trying.
+- {{!Coalesce_core.Hosted.work.Refused}Refused}: by the host, by the repository, or given up
+  by a person. A person can lift it, and the host looks again.
+
+The diagram has the usual ways. Work that goes on after that is looked at again.
+
+In each pass, {!Coalesce_agent.Shadow} reads the board, the sandboxes, the mirror and the
+forge. {!Coalesce_api.Host_needs} then says what is needed, by pure functions of what was
+read: export this, push that, say this on the task. The rule that keeps work safe is that
+{b what could not be read decides nothing}. It is a value of its own
+({!type:Coalesce_api.Host_needs.seen}), so the code has to say what it does then, and
+can't take it for "there is none".
+
+{2:volume When the files go}
+
+A volume may be deleted only when no turn has run in it since the host last compared it,
+and the work of every task in it is settled: nothing to push, or seen at the forge, or
+merged ({!Coalesce_api.Host_needs.collectable}). This must also have held for ten minutes.
+Even then, the host only reports it, unless it was started with [--collect-volumes].
+
 {1:failures When a step fails}
 
 - {b The agent goes in the middle of a turn} (its process ends, its sandbox is
