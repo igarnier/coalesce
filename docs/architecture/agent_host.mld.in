@@ -238,7 +238,8 @@ work safe in these decisions is that {b what could not be read decides nothing}.
 can't take it for "there is none".
 
 Starting a sandbox is different: a forge that is down must not stop work from starting. If
-the mirror can't be brought up to date, the sandbox gets the code as the mirror has it.
+the mirror can't be brought up to date, the sandbox gets the code as the mirror has it. It
+waits only if the task's own work was pushed and the mirror doesn't have it yet.
 
 {2:volume When the files go}
 

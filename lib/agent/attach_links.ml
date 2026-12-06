@@ -226,8 +226,11 @@ let bring_in ctx c ~import ~root ~upstream ~skip what (b : Code.Task_branch.t) =
 (* [Ok ()]: seeded, the link may be handed out. A fetch of the mirror
    that fails is logged, and the sandbox is seeded from the mirror as it
    is (the host's copy of the base): a forge down does not stop work from
-   starting. A step that fails holds the link, unless the sandbox held its
-   code already (then it is handed out as it is, logged). *)
+   starting. But not a sandbox without code whose task was pushed at a
+   commit the mirror lacks ([seen], 2yngrpsp): started from the base, its
+   export would be no fast-forward of that work. A step that fails holds
+   the link, unless the sandbox held its code already (then it is handed
+   out as it is, logged). *)
 let seed ctx ~(kind : Sessions.kind) ~root id =
   match ctx.code () with
   | None -> Ok ()
@@ -246,16 +249,30 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
       let result =
         let ( let* ) = Result.bind in
         let* state = status in
-        (match Code.fetch c with
+        let fetched = Code.fetch c in
+        (match fetched with
         | Ok () -> ()
         | Error e -> ctx.log (Printf.sprintf "%s: the mirror's fetch failed, seeding from it as it is: %s" (Id.to_string root) (Log_text.shown ~max:1000 e)));
         let upstream = Option.map (fun (g : Control_plane.git_state) -> g.upstream) state in
+        (* Whether the mirror can tell what [task]'s branch is: it was just
+           fetched, or it has the commit the board says was pushed (its
+           branch gone then was pruned by a fetch that answered). *)
+        let seen task =
+          match (fetched, upstream, Option.bind (Id.Map.find_opt task (ctx.views ())) Earlier_work.pushed_head) with
+          | Error e, None, Some head when not (Code.has_commit c head) ->
+              Error
+                (Printf.sprintf "%s was pushed at %s, which the mirror lacks, and the mirror's fetch failed: %s"
+                   (Code.Task_branch.of_task task :> string)
+                   head (Log_text.bounded ~max:1000 e))
+          | _ -> Ok ()
+        in
         let import ~branch ?start file = Control_plane.import ctx.control ~fs:ctx.fs id ~branch ?start file in
         let id = Id.to_string root and branch = Code.Task_branch.of_task root in
         (* By the sandbox's own purpose (its slot, twfe5hap row 11): a
            workstream's sandbox whose root is another's, or one this host
            also reviews, is seeded for its work all the same. *)
         (match kind with Review -> checked_out := "review/" ^ id | Answer -> checked_out := "answer/" ^ id | Own -> ());
+        let* () = match kind with Review | Answer -> seen root | Own -> Ok () in
         match (kind, Id.Map.find_opt root (ctx.views ())) with
         (* A review: the reviewed branch, checked out to read. *)
         | Review, Some v when Owed.pushed v ->
@@ -284,7 +301,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
            pushed, if it was (d9v64j5b: work taken over from a previous
            owner, a task reopened, a sandbox made again): from the base
            branch, its export would be no fast-forward of it. The branch
-           is believed absent only from the mirror just fetched (above),
+           is believed absent only from a mirror that can tell ([seen]),
            listed: any doubt leaves the sandbox unseeded, for the next
            attach. *)
         | Own, rv -> (
@@ -305,6 +322,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
             in
             let start = if ours then Some branch else match members with (_, m) :: _ -> Some m | [] -> None in
             (match start with Some b -> checked_out := (b :> string) | None -> checked_out := Code.branch c);
+            let* () = if ours then seen root else match members with (m, _) :: _ -> seen m | [] -> Ok () in
             let* made =
               match start with
               | None -> Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(Code.branch c) ~import

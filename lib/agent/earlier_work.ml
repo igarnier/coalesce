@@ -35,6 +35,12 @@ let earlier_head (v : Task_view.t) branch =
        None v.task.links)
     Head.of_link
 
+let pushed_head (v : Task_view.t) =
+  match v.task.hosted.work with
+  | At_forge { head; _ } -> Some (Hosted.head_to_string head)
+  | Unknown | Nothing_to_push _ | Waiting _ | Refused _ ->
+      Option.map (fun (h : Head.t) -> (h :> string)) (earlier_head v (Code.Task_branch.of_task v.task.id :> string))
+
 (* A recorded head (12 hex at least) against a tip: a full id (40 or 64)
    by equality, an older 12-character prefix (or any shorter than a full
    one) as a prefix. Once host.export's rule (gone at 80f2dfbq's B6). *)

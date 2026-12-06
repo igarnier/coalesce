@@ -6182,6 +6182,10 @@ let test_seed_held () =
   eventually ~timeout:40. "b held" (fun () -> Watchdog.said_since mb (Id.to_string b ^ ": not handed out: its code is not in its sandbox yet"));
   eventually ~timeout:45. "b's base, at a later attach" (fun () -> has_up b "main");
   eventually ~timeout:20. "b handed out" (fun () -> Watchdog.said_since mb (Id.to_string b ^ ": session "));
+  (* For 6: a branch pushed now, which the mirror has from c's seed on. *)
+  let f = create admin "Sixth" in
+  let bf = "coalesce/" ^ Id.to_string f in
+  sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m older && git -C %s push -q origin %s" git_c bf git_c (q work) bf);
   (* 3. A git status that cannot be read: held, then handed out. *)
   let c = create admin "Third" in
   fake.refuse_status <- (let id = "abscind-demo-" ^ Id.to_string c in [ id; id; id; id; id; id ]);
@@ -6191,6 +6195,9 @@ let test_seed_held () =
   eventually ~timeout:45. "c handed out once readable" (fun () -> Watchdog.said_since mc (Id.to_string c ^ ": session "));
   (* 4. The repository away: a new sandbox seeded from the mirror as it
      is, handed out. *)
+  let mirror = Filename.concat tmp "mirrors/host-state.git" in
+  eventually ~timeout:20. "f's branch in the mirror" (fun () ->
+      Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q mirror) bf) = 0);
   let away = origin ^ ".away" in
   Sys.rename origin away;
   let d = create admin "Fourth" in
@@ -6200,7 +6207,35 @@ let test_seed_held () =
   Alcotest.(check bool) "the failed fetch said" true (Watchdog.said_since md (Id.to_string d ^ ": the mirror's fetch failed, seeding from it as it is"));
   Alcotest.(check bool) "d's base there" true (has_up d "main");
   Alcotest.(check bool) "d never held" false (Watchdog.said_since md (Id.to_string d ^ ": not handed out"));
+  (* 5. The repository still away, a task whose work was pushed where the
+     mirror never saw it (2yngrpsp): by an earlier owner, so that only its
+     commit link says so. Held, not started from the base; the repository
+     back, it starts on that work. *)
+  let e = create admin "Fifth" in
+  let be = "coalesce/" ^ Id.to_string e in
+  sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m theirs && git -C %s push -q %s %s" git_c be git_c (q work) (q away) be);
+  let head_of b = String.trim (In_channel.with_open_bin (Filename.concat work (".git/refs/heads/" ^ b)) In_channel.input_all) in
+  let pushed_at t b = ignore (ok (C.edit_task admin "demo" t { Op.empty_patch with links = Some [ { Task.rel = Commit; target = b ^ "@" ^ head_of b } ] })) in
+  pushed_at e be;
+  let me = Watchdog.mark () in
+  ignore (ok (C.assign admin "demo" e ~owner:bob ~steal:false ()));
+  eventually ~timeout:40. "e held" (fun () -> Watchdog.said_since me (Id.to_string e ^ ": not handed out"));
+  (* 6. The same, the mirror having the branch, at an older head. *)
+  sh (Printf.sprintf "%s checkout -q %s && %s commit -q --allow-empty -m newer && git -C %s push -q %s %s" git_c bf git_c (q work) (q away) bf);
+  pushed_at f bf;
+  ignore (ok (C.assign admin "demo" f ~owner:bob ~steal:false ()));
+  eventually ~timeout:40. "f held" (fun () -> Watchdog.said_since me (Id.to_string f ^ ": not handed out"));
+  let started t = Watchdog.said_since me (Id.to_string t ^ ": session ") in
+  Alcotest.(check bool) "e not started from the base" false (started e);
+  Alcotest.(check bool) "f not started from the older head" false (started f);
   Sys.rename away origin;
+  let on_its_work t b =
+    eventually ~timeout:60. (b ^ " handed out, the repository back") (fun () -> started t);
+    let ws = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string t) in
+    Alcotest.(check int) (b ^ " on the work pushed before") 0 (Sys.command (Printf.sprintf "git -C %s merge-base --is-ancestor %s HEAD" (q ws) (head_of b)))
+  in
+  on_its_work e be;
+  on_its_work f bf;
   Eio.Promise.resolve stopper ()
 
 (* The branches a workstream's sandbox is owed beside its checkout

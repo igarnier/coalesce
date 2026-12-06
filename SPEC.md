@@ -2596,8 +2596,14 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     or an answer's sandbox whose branch went in and whose base did not gets
     the base at its next seed. The mirror's fetch failing (the repository
     down) holds nothing by itself: the sandbox is seeded from the mirror as
-    it is, and the failure is logged; a branch pushed meanwhile is then
-    absent from it, and so not owed, until a fetch brings it (but see
+    it is, and the failure is logged. Except a sandbox without code whose
+    branch (the one it would work on, or read) the board says was pushed at
+    a commit the mirror lacks (2yngrpsp): it is held until a fetch answers.
+    Started from the base or an older head, its export would be no
+    fast-forward of that work. The head is the typed work's, at the forge,
+    else the task's last commit link's (`coalesce/<task>@<head>`), which a
+    change of owner leaves. Another branch, pushed meanwhile, is absent
+    from the mirror, and so not owed, until a fetch brings it (but see
     each prompt, below). The reason a link is held is logged with it
     (its saying on the board is 53fz0s4n). Otherwise it sends an incremental
     bundle since the sandbox's `upstream/<base>`, or a complete one if the

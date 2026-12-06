@@ -30,6 +30,13 @@ open V1
     known. *)
 type case = Merged of Coalesce_forge.Forge.change option | Kept of Coalesce_forge.Forge.change | Unknown
 
+(** The head the board says the task's work was last pushed at: its typed
+    work's, at the forge, else its last commit link's
+    ([coalesce/<task>@<head>]), which a change of owner leaves where it
+    empties the typed work (2yngrpsp). [None]: never pushed, as far as the
+    board says. *)
+val pushed_head : Task_view.t -> string option
+
 (** The earlier head and what to tell the agent, if there is something to
     tell and the session starting has not been told of that head: a new
     session ([fresh]) always is; a session resumed with its history, unless
