@@ -32,13 +32,6 @@ val make :
 (** Its server's URL, as given. *)
 val server : t -> string
 
-(** Its token, for one use only: handing the client's own credentials to
-    a process it starts on its behalf (the dispatcher's command, SPEC
-    §10.3, as [COALESCE_TOKEN]). That process then has the dispatcher's
-    full rights, for as long as it runs: the decision this name records.
-    Nothing else reads it. *)
-val token_for_child : t -> string option
-
 (** Run [f] with idempotency keys (SPEC §9.2) derived from [base] on its
     writes: each carries ["<base>:<n>"], [n] counting the writes from 0, so
     that running the same code again with the same base acts only once.

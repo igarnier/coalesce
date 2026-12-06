@@ -6745,24 +6745,19 @@ let test_exit_status () =
   Alcotest.(check (option int)) "no status" None (code "null")
 
 (* The one builder of a child's environment (xmtg3j0s): a COALESCE_*
-   variable of the host's dropped where asked (what keeps a token out of
-   the local agent), an override present, nothing else dropped; without a
-   drop, the dispatcher's commands keep it (they act as the same
-   principal). *)
+   variable of the host's dropped (what keeps a token out of the local
+   agent), an override present, nothing else dropped. *)
 
 let test_child_env () =
   let module E = Coalesce_agent.Child_env in
   Unix.putenv "COALESCE_TEST_SECRET" "the-host's";
   Unix.putenv "SOME_OTHER" "kept";
   let has env kv = Array.mem kv env and named env n = Array.exists (fun kv -> String.starts_with ~prefix:(n ^ "=") kv) env in
-  (* By default, the safe answer (saying nothing drops them). *)
   let env = E.make [ ("COALESCE_CONFIG", "/dev/null"); ("SOME_OTHER", "replaced") ] in
-  Alcotest.(check bool) "by default, the host's credentials dropped" false (named env "COALESCE_TEST_SECRET");
+  Alcotest.(check bool) "the host's credentials dropped" false (named env "COALESCE_TEST_SECRET");
   Alcotest.(check bool) "an override, present" true (has env "COALESCE_CONFIG=/dev/null");
   Alcotest.(check bool) "an override replaces" true (has env "SOME_OTHER=replaced" && not (has env "SOME_OTHER=kept"));
-  Alcotest.(check bool) "nothing else dropped" true (named env "PATH");
-  let kept = E.make ~keep_credentials:true [] in
-  Alcotest.(check bool) "kept only when asked (the dispatcher's command)" true (has kept "COALESCE_TEST_SECRET=the-host's")
+  Alcotest.(check bool) "nothing else dropped" true (named env "PATH")
 
 (* A task reopened after its export (22he4gt9): the reopen drops its
    export, so its new work, once done again, is exported too, as a

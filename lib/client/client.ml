@@ -28,7 +28,6 @@ let make ?(deadline = Coalesce_request.Deadline.request) ~sw ~net ~server ?token
   { http = Cohttp_eio.Client.make ~https:None net; sw; base = Uri.of_string server; token; deadline }
 
 let server t = Uri.to_string t.base
-let token_for_child t = t.token
 let ( let* ) = Result.bind
 
 (* Idempotency keys (SPEC §9.2): within {!with_idempotency}, each write
