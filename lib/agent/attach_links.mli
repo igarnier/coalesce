@@ -24,7 +24,7 @@ type ctx = {
   may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)
   code : unit -> Code.t option;  (** the project's mirror, if it has code *)
   expects_push : Task_view.t -> bool;  (** a host will push the task's round ({!Push_expected}) *)
-  open_acp : task:Id.t -> conn:string -> epoch:Epoch.t -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> Acp.t;
+  open_acp : task:Id.t -> conn:string -> epoch:Epoch.t -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> on_gone:(unit -> unit) -> Acp.t;
       (** the ACP client over a new channel, with the host's callbacks; its
           request ids carry the attach's [epoch], so that a late answer to
           an earlier attach's request is never taken for this one's *)

@@ -4,7 +4,9 @@
 
 open Coalesce_core
 
-type item = { text : Shown.t; acks : string list; close : bool }
+type item = { text : Shown.t; acks : string list; feedback : Shown.t option; close : bool }
+
+let item ?(acks = []) ?feedback ?(close = false) text = { text; acks; feedback; close }
 
 (* A connection to an agent process: the one local agent (shared by every
    session), or a task's agent in its sandbox (one per task). *)
@@ -38,9 +40,9 @@ type kind = Own | Review | Answer
 let mode_of_kind : kind -> Coalesce_mcp.Tools.mode = function Own -> `Own | Review -> `Review | Answer -> `Answer
 
 (** Where a session's agent is: between turns; in a turn this host started,
-    delivering those notifications; in a turn an earlier run of the host
+    delivering those items; in a turn an earlier run of the host
     started (its response comes as stale). *)
-type turn = Idle | In_turn of string list | Stale
+type turn = Idle | In_turn of item list | Stale
 
 (** A reply to a permission question: its body, whether it closed the
     question, and the question it answers (the latest asked before it in
@@ -139,18 +141,18 @@ let make_session ~task ~sid ~link ~kind ~tools ~transcript =
 
 (* The transitions of [turn], each checked from the state it starts from:
    said in the log when it is not the expected one (a convention broken). *)
-let begin_turn t s acks =
+let begin_turn t s items =
   (match s.turn with Idle -> () | _ -> t.log (Printf.sprintf "%s: a turn begun while not idle" (Id.to_string s.task)));
-  s.turn <- In_turn acks
+  s.turn <- In_turn items
 
 let begin_stale t s =
   (match s.turn with Idle -> () | _ -> t.log (Printf.sprintf "%s: an earlier run's turn while not idle" (Id.to_string s.task)));
   s.turn <- Stale
 
 let end_turn s =
-  let acks = match s.turn with In_turn acks -> acks | Idle | Stale -> [] in
+  let items = match s.turn with In_turn items -> items | Idle | Stale -> [] in
   s.turn <- Idle;
-  acks
+  items
 
 let in_turn s = s.turn <> Idle
 

@@ -4,7 +4,15 @@
 
 open Coalesce_core
 
-type item = { text : Shown.t; acks : string list; close : bool }
+type item = {
+  text : Shown.t;
+  acks : string list;  (** the notifications it delivers *)
+  feedback : Shown.t option;
+      (** the feedback in [text], if any: put back ({!Waiting}) if the item is not delivered (zjpf72g9) *)
+  close : bool;  (** the session ends after it *)
+}
+
+val item : ?acks:string list -> ?feedback:Shown.t -> ?close:bool -> Shown.t -> item
 
 (* A connection to an agent process: the one local agent (shared by every
    session), or a task's agent in its sandbox (one per task). *)
@@ -40,9 +48,9 @@ type kind = Own | Review | Answer
 val mode_of_kind : kind -> Coalesce_mcp.Tools.mode
 
 (** Where a session's agent is: between turns; in a turn this host started,
-    delivering those notifications; in a turn an earlier run of the host
+    delivering those items; in a turn an earlier run of the host
     started (its response comes as stale). *)
-type turn = Idle | In_turn of string list | Stale
+type turn = Idle | In_turn of item list | Stale
 
 (** A reply to a permission question: its body, whether it closed the
     question, and the question it answers (the latest asked before it in
@@ -123,15 +131,15 @@ val make_session :
     Each transition checked from the state it starts from (said in the log
     when it is not the expected one). *)
 
-(** Idle → in a turn, delivering [acks]. *)
-val begin_turn : t -> session -> string list -> unit
+(** Idle → in a turn, delivering those items. *)
+val begin_turn : t -> session -> item list -> unit
 
 (** Idle → in a turn an earlier run started. *)
 val begin_stale : t -> session -> unit
 
-(** Back to idle: the notifications the turn was delivering (none for an
+(** Back to idle: the items the turn was delivering (none for an
     earlier run's turn). *)
-val end_turn : session -> string list
+val end_turn : session -> item list
 
 (** In a turn, this run's or an earlier one's. *)
 val in_turn : session -> bool

@@ -1644,6 +1644,15 @@ instruction to work on it; questions and answers go through the board
     final: they are acknowledged, since a session refused every time would
     be tried for ever. A session waiting to be resumed is dropped, with its
     feedback, once its task is closed, gone or another's.
+  - **An agent that goes in a turn** (zjpf72g9). On the principal's own
+    task, what the turn and the queue behind it were delivering is kept for
+    the next session: the notifications, handled again; the feedback, in
+    its order; and a prompt that delivered neither ("continue where you left
+    off"), by a resume. A session whose agent showed nothing of its first
+    prompt is given it again, not told to continue. An idle session whose
+    agent goes (its sandbox suspended while its question waits) is not
+    resumed until something comes for it. Feedback waits in memory: a host
+    that stops loses it, and it is on the task's log.
   - **One answer, one delivery.** A reply to the agent's question, or its
     closing, comes as `replied` or `closed` plus the entry's
     `message_posted` (and `mentioned`), all from the same commit. Only the

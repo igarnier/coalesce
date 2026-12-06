@@ -46,7 +46,7 @@ let create ctx = ctx
 let give_feedback t (v : Task_view.t) text =
   let id = v.task.id in
   match Sessions.find t.sessions id with
-  | Some s when s.link.alive -> Runner.enqueue s { text; acks = []; close = false }
+  | Some s when s.link.alive -> Runner.enqueue s (Sessions.item ~feedback:text text)
   | _ ->
       Waiting.add t.waiting id text;
       Waiting.want_resume t.waiting id;
@@ -96,7 +96,7 @@ let start_session t task ~acks =
                 (* Before the first prompt, what became of its earlier work
                    (coalesce-4c: where to start from, so first). *)
                 let earlier = (t.earlier ()).check ~fresh:true v in
-                Runner.enqueue s { text = first_prompt t v earlier; acks; close = false };
+                Runner.enqueue s (Sessions.item ~acks (first_prompt t v earlier));
                 Option.iter (fun (_, told) -> told ()) earlier))
 
 (* Where a review finds the work: the round its host pushed, checked out;
@@ -184,6 +184,7 @@ let start_review_session t task ~acks =
                       (Handle.to_string t.base.me) id (Handle.to_string v.task.owner) v.task.round
                       (where_the_work ~cwd ~id v);
                   acks;
+                  feedback = None;
                   close = false;
                 }))
   | _ -> Runner.ack t.runner acks
@@ -265,6 +266,7 @@ let start_answer_session t task ~acks =
                             me id (Handle.to_string v.task.owner) (Handle.to_string asker) cwd id)
                           question;
                         acks;
+                        feedback = None;
                         close = false;
                       }))
   | _ -> Runner.ack t.runner acks
@@ -290,7 +292,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
   | _, None ->
       (* No agent now (its sandbox is not running): the notifications stay
          in the inbox for a later look. *)
-      t.base.log (Printf.sprintf "%s: no agent to resume it now" (Id.to_string task));
+      if Waiting.unreachable t.waiting task then t.base.log (Printf.sprintf "%s: no agent to resume it now" (Id.to_string task));
       List.iter (fun id -> Runner.hold t.runner id) acks;
       if prompt = None && acks = [] then Waiting.want_resume t.waiting task;
       None
@@ -402,7 +404,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           let earlier = (t.earlier ()).check ~fresh:(fresh || unprompted) v in
           let enqueue text =
             let text = match earlier with Some (m, _) -> Shown.concat (Shown.literal "\n\n") [ m; text ] | None -> text in
-            Runner.enqueue s { text; acks; close = false };
+            Runner.enqueue s (Sessions.item ~acks ?feedback text);
             Option.iter (fun (_, told) -> told ()) earlier
           in
           (match prompt with
@@ -415,7 +417,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           | _ when unprompted && not fresh ->
               let text = first_prompt t v earlier in
               let text = match prompt with Some p -> Shown.concat (Shown.literal "\n\n") [ text; p ] | None -> text in
-              Runner.enqueue s { text; acks; close = false };
+              Runner.enqueue s (Sessions.item ~acks ?feedback text);
               Option.iter (fun (_, told) -> told ()) earlier
           | Some p when feedback <> None && not fresh -> enqueue p
           | Some p -> enqueue (Shown.concat (Shown.literal "\n\n") [ restart; p ])
@@ -432,7 +434,11 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
    follow loop would go on asking for its agent). Not read: asked for
    again. *)
 let resume_pending t task =
-  let drop () = ignore (Waiting.take t.waiting task) in
+  let drop () =
+    ignore (Waiting.take t.waiting task);
+    Waiting.reached t.waiting task;
+    Runner.forget_saved t.runner task
+  in
   match C.task t.base.client t.base.project task with
   | Ok v when Owed.mine ~me:t.base.me v && Owed.open_ v -> ignore (resume_session t v ~prompt:None ~acks:[])
   | Ok _ | Error (C.Api { status = 404; _ }) -> drop ()
@@ -458,6 +464,7 @@ let stop_session t s ~reason ~acks =
             Shown.literal (Printf.sprintf ". Stop working on it: post a short handoff on %s, then end your turn." (Id.to_string s.task));
           ];
       acks;
+      feedback = None;
       close = true;
     }
 

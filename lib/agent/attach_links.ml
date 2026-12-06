@@ -23,7 +23,7 @@ type ctx = {
   may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)
   code : unit -> Code.t option;  (** the project's mirror, if it has code *)
   expects_push : Task_view.t -> bool;  (** a host will push the task's round ({!Push_expected}) *)
-  open_acp : task:Id.t -> conn:string -> epoch:Epoch.t -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> Acp.t;
+  open_acp : task:Id.t -> conn:string -> epoch:Epoch.t -> send:(Yojson.Safe.t -> unit) -> receive:(unit -> Yojson.Safe.t option) -> on_gone:(unit -> unit) -> Acp.t;
       (** the ACP client over a new channel, with the host's callbacks; its
           request ids carry the attach's [epoch], so that a late answer to
           an earlier attach's request is never taken for this one's *)
@@ -477,7 +477,7 @@ let attach t ((kind, task) : slot) =
              what the relay sends, unread, for the life of the host. *)
           match
             ctx.prepare ~root:task ~kind ~conn;
-            let acp = ctx.open_acp ~task ~conn ~epoch:cfg.epoch ~send:(Attach.send a) ~receive:(fun () -> Attach.receive a) in
+            let acp = ctx.open_acp ~task ~conn ~epoch:cfg.epoch ~send:(Attach.send a) ~receive:(fun () -> Attach.receive a) ~on_gone:(fun () -> Attach.close a) in
             match Acp.initialize acp with
             | exception Acp.Rpc_error { message; _ } ->
                 ctx.log (Printf.sprintf "%s: initialize: %s" (Id.to_string task) message);

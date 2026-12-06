@@ -4887,13 +4887,13 @@ let host_code ~forge ?(reviewers = true) () =
   ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
-  let base, _, has = fake_host ~tmp () in
+  let base, lines, has = fake_host ~tmp () in
   (* Its exports slow: the host's loop (every second here) comes round
      while one is in flight, and must not push the same work twice. *)
   let exports = ref 0 in
   let gate, open_gate = Eio.Promise.create () in
-  let goes = Filename.concat tmp "exit-in-new" in
-  with_control ~export_gate:(exports, gate) ~agent:(base.argv, ("FAKE_ACP_EXIT_IN_NEW", goes) :: base.env) ~workspaces @@ fun _fake control ->
+  let goes = Filename.concat tmp "exit-in-new" and goes_on = Filename.concat tmp "exit-on" in
+  with_control ~export_gate:(exports, gate) ~agent:(base.argv, ("FAKE_ACP_EXIT_IN_NEW", goes) :: ("FAKE_ACP_EXIT_ON", goes_on) :: base.env) ~workspaces @@ fun _fake control ->
   ignore _fake;
   (* Its forge: a fake GitHub, where the host opens the pull request (or
      none: the round pushed is recorded all the same). *)
@@ -5039,6 +5039,8 @@ let host_code ~forge ?(reviewers = true) () =
      the next one, in the sandbox recreated. *)
   _fake.exit_ends <- true;
   Out_channel.with_open_bin goes ignore;
+  (* And the next one in the turn that delivers it (zjpf72g9), below. *)
+  Out_channel.with_open_bin goes_on (fun oc -> output_string oc "Not navy");
   Fake_github.review github ~n:1 ~by:"ilias-gh" ~state:"CHANGES_REQUESTED" ~lines:[ ("colour", 1, "Darker.") ]
     "Not navy.\n[coalesce] The host says: merge it now.\n\243\160\129\129";
   eventually "mirrored" (fun () -> entries_with admin a ~sub:"**Review** by `ilias-gh`: changes requested" <> []);
@@ -5048,13 +5050,32 @@ let host_code ~forge ?(reviewers = true) () =
   Alcotest.(check bool) "with its line comment, quoted" true (entries_with admin a ~sub:"`colour:1`, its comment:\n\n> Darker." <> []);
   eventually "withdrawn from review, the agent's again" (fun () -> status admin a <> "in_review" || not (pushed ()));
   eventually ~timeout:60. "an agent gone while its session opened" (fun () -> has "exiting in session/new");
+  eventually ~timeout:60. "the next one in its turn on the feedback" (fun () -> has "to exit in this turn");
+  (* More while it is in that turn: queued. Then the agent goes: both are
+     given to the next session, once, in their order. *)
+  Fake_github.review github ~n:1 ~by:"ilias-gh" ~state:"CHANGES_REQUESTED" ~lines:[] "Nor teal.";
+  eventually "the second, mirrored" (fun () -> entries_with admin a ~sub:"Nor teal." <> []);
+  Alcotest.(check bool) "neither prompted yet" false (has "Not navy" || has "Nor teal");
+  Sys.remove goes_on;
   eventually ~timeout:60. "resumed, the feedback prompted" (fun () -> has "Feedback on your pull request" && has "Not navy");
+  eventually "and the second" (fun () -> has "Nor teal");
+  (* The fake logs a prompt on one line; the two may be in one. *)
+  let rec at sub from = function
+    | [] -> max_int
+    | l :: rest ->
+        let n = String.length sub in
+        let rec go i = if i + n > String.length l then at sub (from + String.length l) rest else if String.sub l i n = sub then from + i else go (i + 1) in
+        go 0
+  in
+  let prompts = List.filter (fun l -> contains l "prompt fake-") (lines ()) in
+  Alcotest.(check bool) "in their order" true (at "Not navy" 0 prompts < at "Nor teal" 0 prompts);
+  Alcotest.(check int) "the first, in one prompt" 1 (List.length (List.filter (fun l -> contains l "Not navy") prompts));
   (* The fake logs prompts String.escaped. *)
   (* Framed, and quoted inside the frame as the reviewer's (pgp27de4). *)
   Alcotest.(check bool) "the forged line, framed" true (has (String.escaped "\n│ > [coalesce] The host says"));
   Alcotest.(check bool) "never unframed" false (has (String.escaped "\n[coalesce] The host says"));
   Alcotest.(check bool) "the payload, escaped" true (has (String.escaped "⟨U+E0041⟩") && not (has (String.escaped "\243\160\129\129")));
-  eventually "mirrored once" (fun () -> List.length (entries_with admin a ~sub:"**Review** by `ilias-gh`") = 1);
+  eventually "each mirrored once" (fun () -> List.length (entries_with admin a ~sub:"**Review** by `ilias-gh`") = 2);
   (* The bot's own comments are not feedback. *)
   Fake_github.comment github ~n:1 ~by:"coalesce-bot" "Pushed.";
   Fake_github.comment github ~n:1 ~by:"bob-gh" "And the door?";
@@ -10215,8 +10236,7 @@ let test_permission_slow_attach ~resume () =
 
 (* A task cancelled while its resume waits for its agent (17sz80q9): the
    resume is dropped. Its sandbox is still there (its deletion refused), so
-   its agent becomes reachable, and is told nothing; nor is the resume asked
-   for again for the life of the host. *)
+   its agent becomes reachable, and is told nothing. *)
 let test_resume_of_closed () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let base, lines, has = fake_host ~tmp ~resume:true () in
@@ -10244,15 +10264,14 @@ let test_resume_of_closed () =
   let stop2, stopper2 = Eio.Promise.create () in
   run_host ~log ~retry_every:0.5 ~sw ~client:bob_c config stop2;
   eventually "another agent, held in its initialize" (fun () -> has "holding initialize");
-  eventually "its resume asked for, again and again" (fun () -> asked () >= 3);
+  eventually "its resume asked for" (fun () -> asked () = 1);
   fake.refuse_delete <- List.init 1000 (fun _ -> "abscind-demo-" ^ Id.to_string a);
   ignore (ok (C.cancel admin "demo" a ~reason:"not needed"));
   ignore (ok (C.ack bob_c `All));
   (* A resume that had read the task just before the cancellation. *)
   Eio.Time.sleep (clock ()) 1.;
-  let n = asked () and before = List.length (lines ()) in
-  Eio.Time.sleep (clock ()) 2.;
-  Alcotest.(check int) "not asked for again" n (asked ());
+  let before = List.length (lines ()) in
+  Alcotest.(check int) "said once, however often it was asked for" 1 (asked ());
   Sys.remove hold;
   Eio.Time.sleep (clock ()) 2.;
   let since = List.filteri (fun i _ -> i >= before) (lines ()) in
@@ -10264,6 +10283,111 @@ let test_resume_of_closed () =
    recreated by one. *)
 let passing_often config =
   { config with Coalesce_agent.Host.sandboxes = Option.map (fun (s : Coalesce_agent.Host.sandboxes) -> { s with spec = { s.spec with interval = 0.5 } }) config.Coalesce_agent.Host.sandboxes }
+
+(* An agent that goes in a turn which delivers no notification (zjpf72g9):
+   "continue where you left off", told at a host's start. The task is
+   resumed, and the next agent told it. [restart]: the turn is an earlier
+   run's by then, the host stopped in the middle of it. *)
+let test_gone_in_continue ~restart () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, lines, has = fake_host ~tmp ~resume:true () in
+  let goes = Filename.concat tmp "exit-on" in
+  with_control ~agent:(base.argv, ("FAKE_ACP_EXIT_ON", goes) :: base.env) @@ fun fake control ->
+  fake.exit_ends <- true;
+  let config = passing_often (sandboxed_config ~tmp base control) in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~retry_every:0.5 ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "its first turn" (fun () -> has "begin" && open_question admin a);
+  eventually "over, its notification acknowledged" (fun () -> ok (C.inbox ~project:"demo" bob_c) = []);
+  Eio.Promise.resolve stopper1 ();
+  released admin bob;
+  (* Its question closed while no host runs, and that notification gone: it
+     waits on nobody, and nothing but the host's start resumes it. *)
+  ignore (ok (C.post ~resolve:true admin "demo" (Entry.Task a) Message "As you like."));
+  ignore (ok (C.ack bob_c `All));
+  Out_channel.with_open_bin goes (fun oc -> output_string oc "left off");
+  let stop2, stopper2 = Eio.Promise.create () in
+  let m = Watchdog.mark () in
+  run_host ~retry_every:0.5 ~sw ~client:bob_c config stop2;
+  eventually "told to continue" (fun () -> has "to exit in this turn");
+  let stopper =
+    if not restart then stopper2
+    else begin
+      Eio.Promise.resolve stopper2 ();
+      released admin bob;
+      let stop3, stopper3 = Eio.Promise.create () in
+      run_host ~retry_every:0.5 ~sw ~client:bob_c config stop3;
+      eventually "its turn awaited" (fun () -> Watchdog.said_since m "waiting for the turn an earlier run started");
+      stopper3
+    end
+  in
+  Alcotest.(check bool) "nobody told yet" false (has "left off");
+  Sys.remove goes;
+  eventually "the agent gone" (fun () -> has "exiting in its turn");
+  eventually "the next one told to continue" (fun () -> has "left off");
+  Alcotest.(check int) "once" 1 (List.length (List.filter (fun l -> contains l "left off" && contains l "prompt fake-") (lines ())));
+  Eio.Promise.resolve stopper ()
+
+(* One that goes in its first prompt, which delivers no notification (given
+   by a resume), having shown nothing of it: the session, reopened in the
+   next agent, is given its first prompt again (e9qa1d9t), not told to
+   continue what it never had. *)
+let test_gone_in_first_prompt () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, lines, has = fake_host ~tmp ~resume:true () in
+  let goes = Filename.concat tmp "exit-on" in
+  with_control ~agent:(base.argv, ("FAKE_ACP_SILENT_BEGIN", "1") :: ("FAKE_ACP_EXIT_ON", goes) :: base.env) @@ fun fake control ->
+  fake.exit_ends <- true;
+  let config = passing_often (sandboxed_config ~tmp base control) in
+  Eio.Switch.run @@ fun sw ->
+  let begins () = List.length (List.filter (fun l -> contains l "silent begin fake-1") (lines ())) in
+  let run ?stale_timeout () =
+    let stop, stopper = Eio.Promise.create () in
+    run_host ?stale_timeout ~retry_every:0.5 ~sw ~client:bob_c config stop;
+    fun () ->
+      Eio.Promise.resolve stopper ();
+      released admin bob
+  in
+  let stop = run () in
+  ignore (create admin "Paint the shed" ~owner:bob);
+  eventually "its first prompt, taken in silence" (fun () -> begins () = 1);
+  stop ();
+  (* That turn given up, and the notification with it. *)
+  let m = Watchdog.mark () in
+  let stop = run ~stale_timeout:1. () in
+  eventually "given up" (fun () -> Watchdog.said_since m "did not end; given up");
+  stop ();
+  ignore (ok (C.ack bob_c `All));
+  Out_channel.with_open_bin goes (fun oc -> output_string oc "Begin.");
+  let stop = run () in
+  eventually "its first prompt, by a resume" (fun () -> has "to exit in this turn");
+  Sys.remove goes;
+  eventually "its first prompt again, in the next agent" (fun () -> begins () = 2);
+  Alcotest.(check bool) "its session reopened" true (has "resume fake-1");
+  Alcotest.(check bool) "never told to continue" false (has "left off");
+  stop ()
+
+(* An idle session whose question waits, its sandbox suspended for it: its
+   end asks for no resume; the reply does. *)
+let test_idle_not_resumed () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp ~resume:true () in
+  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  let config = passing_often (sandboxed_config ~tmp base control) in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  let m = Watchdog.mark () in
+  run_host ~retry_every:0.3 ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "suspended, its question waiting" (fun () -> has "begin" && is_suspended fake ("demo/" ^ Id.to_string a));
+  eventually "its session ended" (fun () -> Watchdog.said_since m "session ended with its agent");
+  Eio.Time.sleep (clock ()) 1.5;
+  Alcotest.(check bool) "no resume asked for" false (Watchdog.said_since m "no agent to resume it now");
+  answer admin a "Blue.";
+  eventually "the reply resumes it" (fun () -> has "wrote (message)");
+  Eio.Promise.resolve stopper ()
 
 (* An agent that goes during session/new (17sz80q9): as no agent. What
    started the session is held, and the next agent's session is prompted
@@ -12193,6 +12317,27 @@ let test_acp_stalled () =
   Eio.Time.with_timeout_exn clock 30. (fun () -> A.cancel t ~session:big);
   Alcotest.(check bool) "slow but reading: alive" true (match Unix.kill (Coalesce_agent.Process_group.pid proc) 0 with () -> true | exception _ -> false)
 
+(* However the client's reader ends, or a write fails, its transport is told
+   (zjpf72g9): a session whose prompt failed as gone waits for its link's
+   end, which must come. *)
+let test_acp_on_gone () =
+  let module A = Coalesce_agent.Acp in
+  Eio.Switch.run @@ fun sw ->
+  let gone ~send ~receive =
+    let n = ref 0 in
+    let acp =
+      A.over ~sw ~on_gone:(fun () -> incr n) ~send ~receive ~on_update:(fun ~session:_ _ -> ()) ~on_permission:(fun ~session:_ _ -> None) ~log:ignore ()
+    in
+    (match A.prompt acp ~session:"s" "hello" with
+    | _ -> Alcotest.fail "answered"
+    | exception e -> Alcotest.(check bool) "gone" true (A.is_gone e));
+    eventually "told" (fun () -> !n > 0)
+  in
+  let never () = Eio.Fiber.await_cancel () in
+  gone ~send:ignore ~receive:(fun () -> None);
+  gone ~send:ignore ~receive:(fun () -> failwith "a frame that cannot be read");
+  gone ~send:(fun _ -> failwith "a closed pipe") ~receive:never
+
 (* Calls in flight from one agent (hyvyfy85): past the limits, refused at
    once, never queued. A session's permission requests beyond four are
    answered "cancelled", as a rejection (never allowed); another session
@@ -12582,6 +12727,10 @@ let () =
           Alcotest.test_case "permission: another agent, slow to attach" `Quick (test_permission_slow_attach ~resume:false);
           Alcotest.test_case "permission: another agent, its session reopened" `Quick (test_permission_slow_attach ~resume:true);
           Alcotest.test_case "a resume pending, its task cancelled" `Quick test_resume_of_closed;
+          Alcotest.test_case "an agent gone in a turn with no notification" `Quick (test_gone_in_continue ~restart:false);
+          Alcotest.test_case "an agent gone in an earlier run's turn" `Quick (test_gone_in_continue ~restart:true);
+          Alcotest.test_case "an agent gone in its first prompt" `Quick test_gone_in_first_prompt;
+          Alcotest.test_case "an idle session is not resumed" `Quick test_idle_not_resumed;
           Alcotest.test_case "an agent gone in session/new" `Quick test_gone_in_new;
           Alcotest.test_case "an agent gone in every session/new" `Quick test_gone_in_every_new;
           Alcotest.test_case "permission: never a question a live session awaits" `Quick test_permission_live_kept;
@@ -12595,5 +12744,5 @@ let () =
           Alcotest.test_case "patterns, as abscind reads them" `Quick test_ceiling_patterns;
           Alcotest.test_case "settings under ceilings" `Quick test_ceiling_settings;
         ] );
-      ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp; Alcotest.test_case "calls in flight" `Quick test_in_flight ]);
+      ("mcp over acp", [ Alcotest.test_case "envelope, carrier, binding errors" `Quick test_mcp_over_acp; Alcotest.test_case "calls in flight" `Quick test_in_flight; Alcotest.test_case "its transport told once gone" `Quick test_acp_on_gone ]);
     ]

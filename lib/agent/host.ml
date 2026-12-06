@@ -312,7 +312,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
         agents = (fun () -> (Eio.Promise.await stack).agents);
         model = (fun () -> !model);
         poke;
-        take_feedback = Waiting.take waiting;
+        waiting;
         turn_ended = poke_shadow;
       }
   in
@@ -706,8 +706,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
             code = get_code;
             expects_push = Push_expected.expects push;
             open_acp =
-              (fun ~task ~conn ~epoch ~send ~receive ->
-                Acp.over ~id_prefix:(Epoch.to_string epoch) ~on_stale:(on_stale ~task) ~sw ~send ~receive
+              (fun ~task ~conn ~epoch ~send ~receive ~on_gone ->
+                Acp.over ~id_prefix:(Epoch.to_string epoch) ~on_stale:(on_stale ~task) ~on_gone ~sw ~send ~receive
                   ~on_update:(on_update ~conn) ~on_permission:(on_permission ~task:(Some task) ~conn)
                   ~on_mcp:(Session_open.on_mcp opening ~conn)
                   ~log:(agent_lines ~prefix:(Id.to_string task ^ ": agent: ") log)
@@ -769,7 +769,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
                 Runner.end_stale t.runner root;
                 log (Printf.sprintf "%s: %s" (Id.to_string root) why);
                 (* Wake its sessions, which then end. *)
-                Sessions.iter sessions (fun s -> if s.link == link then Runner.enqueue s { text = Shown.empty; acks = []; close = false }));
+                Sessions.iter sessions (fun s -> if s.link == link then Runner.enqueue s (Sessions.item Shown.empty)));
             on_attached = (fun () -> Runner.wake_retry t.runner);
             log;
           }

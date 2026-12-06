@@ -140,7 +140,7 @@ let handle t (n : Notification.t) =
           match own with Some s -> Starts.stop_session t.starts s ~reason ~acks | None -> Runner.ack t.runner acks)
       | Tell -> (
           match Lazy.force above with
-          | Some s -> Runner.enqueue s { text = describe t n; acks; close = false }
+          | Some s -> Runner.enqueue s (Sessions.item ~acks (describe t n))
           | None -> Runner.ack t.runner acks)
       | Resume -> (
           (* No live session (the host restarted): resume the one that owns

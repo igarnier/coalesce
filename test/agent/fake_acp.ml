@@ -305,6 +305,22 @@ let () =
       (* FAKE_ACP_SILENT_BEGIN=1: the first "Begin." prompt is taken in
          silence, no update and no response (e9qa1d9t: an agent that shows
          no evidence of having taken it). *)
+      (* FAKE_ACP_EXIT_ON=FILE: while FILE is there, a prompt holding its text
+         is taken without a word (so not logged as a prompt), and the agent
+         exits in that turn once FILE is removed. *)
+      | "session/prompt"
+        when match (Sys.getenv_opt "FAKE_ACP_EXIT_ON", member "prompt" params) with
+             | Some f, Some (`List (b :: _)) when Sys.file_exists f -> contains (str (member "text" b)) (In_channel.with_open_bin f In_channel.input_all)
+             | _ -> false ->
+          let f = Option.get (Sys.getenv_opt "FAKE_ACP_EXIT_ON") in
+          log "to exit in this turn";
+          while Sys.file_exists f do
+            match read_line ~deadline:(Unix.gettimeofday () +. 0.1) () with
+            | Some l -> !dispatch (Yojson.Safe.from_string l)
+            | None -> ()
+          done;
+          log "exiting in its turn";
+          exit 3
       | "session/prompt"
         when Sys.getenv_opt "FAKE_ACP_SILENT_BEGIN" = Some "1"
              && (not !silenced)

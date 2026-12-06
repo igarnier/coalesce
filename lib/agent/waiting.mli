@@ -29,3 +29,10 @@ val want_resume : t -> Id.t -> unit
 
 (** Those, taken. *)
 val take_resumes : t -> Id.t list
+
+(** The task has no agent to resume it now: whether that is new since it was
+    last {!reached}, to say it once (a question can wait for days). *)
+val unreachable : t -> Id.t -> bool
+
+(** It has one, or is dropped. *)
+val reached : t -> Id.t -> unit

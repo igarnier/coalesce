@@ -118,11 +118,15 @@ type mcp_handler = server:string -> json -> [ `Reply of json | `No_reply | `No_s
     (the agent is gone) or [sw] ends. [on_update] and [on_permission] are
     called from the reader fiber; [on_permission] may block (the agent
     waits for it, in a fiber of its own). [on_stale]: a response to a
-    request that is not this client's (its id, the message). Without
+    request that is not this client's (its id, the message). [on_gone]: a
+    request failed as gone ({!is_gone}), or every one will (the reader
+    ended, however): the transport's owner ends it then, so that gone always
+    means that the link ends (zjpf72g9); may be called again. Without
     [on_mcp], every MCP server is unknown. *)
 val over :
   ?id_prefix:string ->
   ?on_stale:(json -> json -> unit) ->
+  ?on_gone:(unit -> unit) ->
   sw:Eio.Switch.t ->
   send:(json -> unit) ->
   receive:(unit -> json option) ->

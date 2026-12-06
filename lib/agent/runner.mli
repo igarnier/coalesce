@@ -15,8 +15,12 @@
       a turn the agent ended or that failed acknowledges what it delivered,
       one whose agent went holds it; an abandoned session holds what it
       held; a closed one acknowledges what was still queued;
+    - feedback handed to a task's own session is in a turn the agent ended
+      or that failed, or is put back to wait for the next one (zjpf72g9);
     - a session's saved state exists while it is registered, and is gone
-      once it is forgotten;
+      once it is forgotten, unless its agent went with something
+      undelivered: kept then for its resume ([prompted]), until that, or
+      {!forget_saved};
     - only a turn the agent ended counts against a visit (Visit_end);
     - an earlier run's turn ends by exactly one of its response
       ({!on_stale}), its channel ending ({!end_stale}), or its owner's
@@ -41,7 +45,7 @@ type ctx = {
   agents : unit -> Agents.t;  (** the stack (the one cycle: built after the host, read when needed) *)
   model : unit -> string option;  (** the profile's model now *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
-  take_feedback : Id.t -> Coalesce_core.Shown.t option;  (** feedback waiting for a task's session, taken (marked delivered) *)
+  waiting : Waiting.t;  (** what waits for a task's session: its feedback, taken at its registration, put back if not delivered; its resume *)
   turn_ended : unit -> unit;  (** a turn over: the shadow asked for a pass (7a) *)
 }
 
@@ -84,6 +88,9 @@ val apply_model : t -> Sessions.session -> unit
 
 val saved : t -> Id.t -> Host_state.agent_state option
 val saved_tasks : t -> Id.t list
+
+(** The task's session will not be resumed: its saved state is dropped. *)
+val forget_saved : t -> Id.t -> unit
 
 (** {1 The turns an earlier run left running} *)
 

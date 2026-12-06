@@ -22,7 +22,7 @@ type ctx = {
   agents : unit -> Agents.t;  (** the stack (the one cycle: built after the host, read when needed) *)
   model : unit -> string option;  (** the profile's model now *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
-  take_feedback : Id.t -> Shown.t option;  (** feedback waiting for a task's session, taken (marked delivered) *)
+  waiting : Waiting.t;  (** what waits for a task's session: its feedback, taken at its registration, put back if not delivered; its resume *)
   turn_ended : unit -> unit;  (** a turn over: the shadow asked for a pass (7a) *)
 }
 
@@ -75,12 +75,16 @@ let save_transcript t s =
     (Host_ctx.errors t.ctx.base "transcript"
        (C.put_artifact t.ctx.base.client t.ctx.base.project (Entry.Task s.task) ("transcripts/" ^ s.sid ^ ".md") content))
 
-let forget_session t s =
+let forget_saved t task = Host_state.set t.ctx.state task (fun _ -> None)
+
+(* [keep]: its saved state kept for its resume (its agent gone with
+   something undelivered), no prompt in flight. *)
+let forget_session ?(keep = false) t s =
   (* What is kept by task (its tools, its saved state) is that session's
      only if it was the one registered. *)
-  if Sessions.remove t.ctx.sessions s then begin
-    Host_state.set t.ctx.state s.task (fun _ -> None)
-  end;
+  if Sessions.remove t.ctx.sessions s then
+    if keep then Host_state.set t.ctx.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with prompt = None; acks = [] }))
+    else forget_saved t s.task;
   (* Its sandbox may go now. *)
   t.ctx.poke ()
 
@@ -90,11 +94,23 @@ let wake_retry t = Delivery.wake_retry t.ctx.delivery
 
 let enqueue s item = Eio.Stream.add s.queue item
 
-(* A session given up (its agent gone, or its fiber failed): what it held
-   (the turn in progress, [queued], whatever else is queued) is held, to be
-   handled again; the session is forgotten; the retry loop resumes the
-   task with a new one. *)
-let abandon t s ~queued =
+(* What is queued, taken. *)
+let drain (s : Sessions.session) =
+  let rec go acc = match Eio.Stream.take_nonblocking s.queue with Some i -> go (i :: acc) | None -> List.rev acc in
+  go []
+
+(* A session given up (its agent gone, or its fiber failed), with what it
+   did not deliver: [undelivered] (the turn its agent went in, what was
+   taken from the queue), the turn in progress, whatever else is queued.
+   Its notifications are held, to be handled again. On a task's own session
+   (zjpf72g9), its feedback is put back, in order, and a resume is asked
+   for if no notification would bring one: for feedback, for a prompt that
+   delivered none ("continue"), or [~cut] (a turn an earlier run started,
+   which delivered none). A visit is started again by its own loop while it
+   is owed. An idle session asks for nothing: its link's end wakes it with
+   an empty item, and one suspended while its question waits would be asked
+   for until the reply. *)
+let abandon ?(cut = false) t s ~undelivered =
   (* The end of a session rejects its permission request (SPEC §10.4):
      for good on a live link (its fiber failed: the agent, answered
      cancelled, will not ask it again), its question closed; on a dead
@@ -103,18 +119,23 @@ let abandon t s ~queued =
   let final = s.link.alive in
   ignore (Sessions.resolve_permission s (Ended { final }));
   if final then Permissions.close_if_ours t.ctx.base ~sessions:t.ctx.sessions s.task ~why:"its session failed";
-  List.iter (fun i -> List.iter (hold t) i.acks) queued;
-  List.iter (hold t) (Sessions.end_turn s);
-  let rec drain () =
-    match Eio.Stream.take_nonblocking s.queue with
-    | Some i ->
-        List.iter (hold t) i.acks;
-        drain ()
-    | None -> ()
-  in
-  drain ();
-  forget_session t s;
-  wake_retry t
+  let turn = Sessions.end_turn s in
+  let items = List.filter (fun i -> i.acks <> [] || Shown.to_string i.text <> "") (undelivered @ turn @ drain s) in
+  List.iter (fun i -> List.iter (hold t) i.acks) items;
+  if s.kind = Own then begin
+    let feedback = List.filter_map (fun i -> i.feedback) items in
+    if feedback <> [] then Waiting.put_back t.ctx.waiting s.task (Shown.concat (Shown.literal "\n\n") feedback);
+    if cut || feedback <> [] || List.exists (fun i -> i.acks = [] && not i.close) items then Waiting.want_resume t.ctx.waiting s.task
+  end;
+  (* Its agent gone, its saved state says whether it ever took a prompt: a
+     resume then gives it its first one again, not "continue" (e9qa1d9t).
+     On a live link, forgotten: the same channel would be taken for a
+     session still live in its agent. *)
+  forget_session ~keep:((not final) && s.kind = Own && (cut || items <> [])) t s;
+  (* Not on a dead link: an agent that goes at each prompt, its sandbox still
+     running, would be tried without a pause. The retry loop has its pace,
+     and an attach wakes it. *)
+  if final then wake_retry t
 
 (* A step after a turn (saving its transcript, exporting, integrating):
    its failure is logged, and the session goes on (the export is retried by
@@ -159,7 +180,7 @@ let turn_over t s outcome =
           | Some o, `Ended -> (
               match Visit_end.unfinished t.ctx.visit_end v o with
               | `Prompt text ->
-                  enqueue s { text; acks = []; close = false };
+                  enqueue s (Sessions.item text);
                   false
               | `End -> true)
           | Some _, (`Failed | `Earlier) -> true
@@ -310,37 +331,43 @@ let turn_gate t s =
 (* One fiber per session: one turn at a time; what arrived meanwhile is
    delivered together as the next prompt. *)
 let run_session t s =
-  let drain_rest () =
-    let rec drain acc = match Eio.Stream.take_nonblocking s.queue with Some i -> drain (i :: acc) | None -> List.rev acc in
-    drain []
-  in
   (* The session done: forgotten; what was still queued will not be
      delivered: acknowledged. *)
   let close () =
     forget_session t s;
-    ack t (List.concat_map (fun i -> i.acks) (drain_rest ()));
+    ack t (List.concat_map (fun i -> i.acks) (drain s));
     t.ctx.base.log (Printf.sprintf "%s: session closed" (Id.to_string s.task))
+  in
+  (* The agent is gone (its sandbox stopped or was suspended): what was
+     queued is not delivered: it is kept for the next session. *)
+  let gone ?cut undelivered =
+    abandon ?cut t s ~undelivered;
+    t.ctx.base.log (Printf.sprintf "%s: session ended with its agent" (Id.to_string s.task))
+  in
+  (* The agent went in a turn: its link's end is awaited, which wakes the
+     session once it has settled the permission requests (and the link is
+     then dead: Acp's [on_gone]). Nothing is prompted meanwhile: what comes
+     joins [items], the turn's, behind them. *)
+  let rec link_end ?cut items =
+    let next = Eio.Stream.take s.queue in
+    let items = items @ (next :: drain s) in
+    if s.link.alive then link_end ?cut items else gone ?cut items
   in
   (* [held]: the items of a prompt held (step 3.0's shadow), kept by the
      loop itself: after a while, prompted again in front of whatever
      arrived meanwhile, so the session's order is kept. *)
   let held_delay = 5. in
   let rec loop held =
-    let rec drain acc = match Eio.Stream.take_nonblocking s.queue with Some i -> drain (i :: acc) | None -> List.rev acc in
     let items =
       match held with
-      | [] -> drain [ Eio.Stream.take s.queue ]
+      | [] ->
+          let first = Eio.Stream.take s.queue in
+          first :: drain s
       | _ ->
           Eio.Time.sleep t.ctx.clock held_delay;
-          held @ drain []
+          held @ drain s
     in
-    if not s.link.alive then begin
-      (* The agent is gone (its sandbox stopped or was suspended): what was
-         queued is not delivered: held, it is handled again later, which
-         resumes the task with a new agent. *)
-      abandon t s ~queued:items;
-      t.ctx.base.log (Printf.sprintf "%s: session ended with its agent" (Id.to_string s.task))
-    end
+    if not s.link.alive then gone items
     else
     let text = Shown.to_string (Shown.concat (Shown.literal "\n\n---\n\n") (List.map (fun i -> i.text) items)) in
     let acks = List.concat_map (fun i -> i.acks) items in
@@ -349,7 +376,7 @@ let run_session t s =
        (step 3.0's shadow): a comparison that reads the mark after the
        [Turn] then finds this run busy; one that read it before finds its
        [Compared] stale. *)
-    Sessions.begin_turn t.ctx.sessions s acks;
+    Sessions.begin_turn t.ctx.sessions s items;
     (* Before each prompt of a task's own session, its pin (if it has
        none) and the root's [Turn], binding: not taken, the prompt is held
        (always, since 80f2dfbq's B1a). *)
@@ -386,7 +413,8 @@ let run_session t s =
     (* Out of its turn only once that is recorded: an exception before
        (the acknowledgement itself) finds them in the turn, held. *)
     let finished = turn_over t s (outcome :> [ `Ended | `Failed | `Gone | `Earlier ]) in
-    if finished || List.exists (fun i -> i.close) items then close () else loop []
+    if finished || List.exists (fun i -> i.close) items then close ()
+    else match outcome with `Gone -> link_end items | `Ended | `Failed -> loop []
     end
   in
   (* A turn an earlier run of the host started and did not see end: the
@@ -398,9 +426,14 @@ let run_session t s =
   | Some ended ->
       t.ctx.base.log (Printf.sprintf "%s: waiting for the turn an earlier run started" (Id.to_string s.task));
       Sessions.begin_stale t.ctx.sessions s;
+      (* What it delivered, handled again if it is lost: through the inbox,
+         another fiber than the retry loop's, so a resume is asked for only
+         if there is none (two starts at once would collide). *)
+      let delivered = match Host_state.find t.ctx.state s.task with Some a -> a.acks | None -> [] in
       Eio.Promise.await ended;
       end_stale t s.task;
-      if turn_over t s `Earlier then close () else loop []
+      let lost = not s.link.alive in
+      if turn_over t s `Earlier then close () else if lost then link_end ~cut:(delivered = [] && s.kind = Own) [] else loop []
 
 
 
@@ -437,7 +470,8 @@ let register ~kind ?tools t link task sid ~transcript =
   (* The profile's model, if this session is on another. *)
   apply_model t s;
   (* Review feedback waiting for it (its sandbox was suspended). *)
-  (match t.ctx.take_feedback task with Some text -> enqueue s { text; acks = []; close = false } | None -> ());
+  (match Waiting.take t.ctx.waiting task with Some text -> enqueue s (Sessions.item ~feedback:text text) | None -> ());
+  Waiting.reached t.ctx.waiting task;
   (* A daemon: it waits for prompts forever, and must not keep the host's
      switch from finishing. *)
   Eio.Fiber.fork_daemon ~sw:t.ctx.sw (fun () ->
@@ -449,7 +483,7 @@ let register ~kind ?tools t link task sid ~transcript =
              (queued, or in the turn that failed) is held, the session
              forgotten; the retry loop resumes the task with a new one. *)
           t.ctx.base.log (Printf.sprintf "%s: session failed: %s" (Id.to_string s.task) (Printexc.to_string e));
-          abandon t s ~queued:[]);
+          abandon t s ~undelivered:[]);
       `Stop_daemon);
   s
 

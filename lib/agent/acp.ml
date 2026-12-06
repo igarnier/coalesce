@@ -150,6 +150,7 @@ type t = {
   on_stale : (json -> json -> unit) option;
       (** a response to a request that is not this client's (its id, the
           message): an earlier host's, on an attach channel *)
+  on_gone : unit -> unit;  (** {!over}'s *)
   on_mcp : server:string -> json -> [ `Reply of json | `No_reply | `No_server | `Failed of string ];
       (** an MCP message for the client's server [server] (MCP over ACP):
           the MCP reply, if any *)
@@ -204,6 +205,7 @@ let request ?(on_id = ignore) t meth params =
       | Eio.Cancel.Cancelled _ as e -> raise e
       | e ->
           Hashtbl.remove t.pending key;
+          t.on_gone ();
           raise (Rpc_error { code = Gone; message = "sending to the agent: " ^ Printexc.to_string e }));
       match Eio.Promise.await p with Ok j -> j | Error e -> raise e)
 
@@ -377,8 +379,9 @@ let dispatch t ~sw (j : json) =
 (** Run a client over a message transport until [receive] returns [None]
     (the agent is gone) or [sw] ends. [on_update] and [on_permission] are
     called from the reader fiber; [on_permission] may block (the agent
-    waits for it). *)
-let over ?id_prefix ?on_stale ~sw ~send ~receive ~on_update ~on_permission ?(on_mcp = fun ~server:_ _ -> `No_server) ~log () =
+    waits for it). [on_gone]: a request failed as [Gone], or every one will
+    (the reader ended, however): the transport's owner ends it then. *)
+let over ?id_prefix ?on_stale ?(on_gone = ignore) ~sw ~send ~receive ~on_update ~on_permission ?(on_mcp = fun ~server:_ _ -> `No_server) ~log () =
   let t =
     {
       transmit = send;
@@ -391,6 +394,7 @@ let over ?id_prefix ?on_stale ~sw ~send ~receive ~on_update ~on_permission ?(on_
       mcp_active = Hashtbl.create 8;
       permissions_in_flight = Hashtbl.create 8;
       on_stale;
+      on_gone;
       log;
       ended = None;
       models = Hashtbl.create 4;
@@ -413,6 +417,7 @@ let over ?id_prefix ?on_stale ~sw ~send ~receive ~on_update ~on_permission ?(on_
       t.ended <- Some e;
       Hashtbl.iter (fun _ r -> Eio.Promise.resolve r (Error e)) t.pending;
       Hashtbl.reset t.pending;
+      on_gone ();
       `Stop_daemon);
   t
 
