@@ -44,12 +44,9 @@ let create ctx = ctx
    asked for (its sandbox resumed, the retry loop woken). One way for all,
    as coalesce-a2 asked (it was four copies, slightly different). *)
 let give_feedback t (v : Task_view.t) text =
-  let id = v.task.id in
-  match Sessions.find t.sessions id with
-  | Some s when s.link.alive -> Runner.enqueue s (Sessions.item ~feedback:text text)
-  | _ ->
-      Waiting.add t.waiting id text;
-      Waiting.want_resume t.waiting id;
+  match Runner.give_feedback t.runner v.task.id text with
+  | `Queued -> ()
+  | `Waits ->
       t.poke ();
       Runner.wake_retry t.runner
 
@@ -399,10 +396,10 @@ let resume t (v : Task_view.t) ~prompt ~acks =
             with e ->
               (* The feedback put back: to this session, which is there. *)
               let bt = Printexc.get_raw_backtrace () in
-              Option.iter (fun text -> Runner.enqueue s (Sessions.item ~feedback:text text)) (Waiting.take t.waiting task);
+              Option.iter (fun text -> Runner.enqueue t.runner s (Sessions.item ~feedback:text text)) (Waiting.take t.waiting task);
               Printexc.raise_with_backtrace e bt
           in
-          Option.iter (Runner.enqueue s) item;
+          Option.iter (Runner.enqueue t.runner s) item;
           told_nothing item;
           s
         end
@@ -571,7 +568,7 @@ let stop_session t s ~reason ~acks =
   ignore (Sessions.resolve_permission s (Ended { final = true }));
   Permissions.close_if_ours t.base ~sessions:t.sessions s.task ~why:reason;
   if s.link.alive then Acp.cancel s.link.acp ~session:s.sid;
-  Runner.enqueue s
+  Runner.enqueue t.runner s
     {
       text =
         Shown.concat Shown.empty

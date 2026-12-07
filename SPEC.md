@@ -1625,6 +1625,11 @@ instruction to work on it; questions and answers go through the board
     agent whose connection alone was lost for good may still be in that turn
     when it is told the same again. Feedback waits in memory: a host
     that stops loses it, and it is on the task's log.
+  - **Told to a session as it ends** (b33sn9wx): what is queued for a session
+    no longer there is kept, as what it did not deliver. Its notifications
+    are held, and handled again at the next retry. Feedback goes to the
+    task's own session if one is there, its agent reachable or not; otherwise
+    it waits, and a resume is asked for.
   - **One answer, one delivery.** A reply to the agent's question, or its
     closing, comes as `replied` or `closed` plus the entry's
     `message_posted` (and `mentioned`), all from the same commit. Only the

@@ -65,8 +65,16 @@ val wake_retry : t -> unit
 
 (** {1 Sessions} *)
 
-(** A prompt queued for the session's next turn. *)
-val enqueue : Sessions.session -> Sessions.item -> unit
+(** A prompt queued for the session's next turn. If the session has ended
+    since it was looked up (no longer the one registered, b33sn9wx), the
+    item is kept as one it did not deliver: its notifications held, its
+    feedback given again ({!give_feedback}). *)
+val enqueue : t -> Sessions.session -> Sessions.item -> unit
+
+(** Feedback for a task's agent: [`Queued] on the task's own session, if it
+    is registered; else it [`Waits] for the next one, and a resume is asked
+    for. *)
+val give_feedback : t -> Id.t -> Shown.t -> [ `Queued | `Waits ]
 
 (** A session registered (raising {!Sessions.Already_registered} if the
     task has one) and its fiber started (one turn at a time); its

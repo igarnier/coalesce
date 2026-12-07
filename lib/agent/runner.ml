@@ -109,7 +109,43 @@ let forget_session ?(keep = false) t s =
 (* The retry loop, now (or as soon as it is done with its current round). *)
 let wake_retry t = Delivery.wake_retry t.ctx.delivery
 
-let enqueue s item = Eio.Stream.add s.queue item
+(* On a session known to be registered: its registration, its own fiber. *)
+let push s item = Eio.Stream.add s.queue item
+
+let give_feedback t task text =
+  match Sessions.find t.ctx.sessions task with
+  (* Its link dead or not: it ends through [abandon], which puts it back, or
+     is closed, its task over. Made to wait instead, it could wait for ever:
+     the retry loop drops the wish for a resume of a task that has a session
+     (b33sn9wx). *)
+  | Some s when s.kind = Own ->
+      push s (Sessions.item ~feedback:text text);
+      `Queued
+  | _ ->
+      Waiting.add t.ctx.waiting task text;
+      Waiting.want_resume t.ctx.waiting task;
+      `Waits
+
+(* What [s], ended, did not deliver: its notifications held, its feedback to
+   [feedback], and a resume asked for a prompt with neither ("continue"), but
+   for a stop; the last two on a task's own session only. Without the empty
+   items, which only wake a session: those that counted. *)
+let kept t s items ~feedback =
+  let items = List.filter (fun i -> i.acks <> [] || Shown.to_string i.text <> "") items in
+  List.iter (fun i -> List.iter (hold t) i.acks) items;
+  if s.kind = Own then begin
+    (match List.filter_map (fun i -> i.feedback) items with [] -> () | l -> feedback (Shown.concat (Shown.literal "\n\n") l));
+    if List.exists (fun i -> i.acks = [] && i.feedback = None && not i.close) items then Waiting.want_resume t.ctx.waiting s.task
+  end;
+  items
+
+let enqueue t s item =
+  match Sessions.find t.ctx.sessions s.task with
+  | Some x when x == s -> push s item
+  (* Ended since it was looked up (b33sn9wx): nobody would take it. *)
+  | _ ->
+      t.ctx.base.log (Printf.sprintf "%s: its session ended before it was told: kept" (Id.to_string s.task));
+      ignore (kept t s [ item ] ~feedback:(fun text -> ignore (give_feedback t s.task text)))
 
 (* What is queued, taken. *)
 let drain (s : Sessions.session) =
@@ -145,13 +181,12 @@ let abandon ~why t s ~undelivered =
   | `Idle -> () (* closed by run_session, before its queue is looked at *)
   | `Gone _ | `Failed -> if final then Permissions.close_if_ours t.ctx.base ~sessions:t.ctx.sessions s.task ~why:"its session failed");
   let turn = Sessions.end_turn s in
-  let items = List.filter (fun i -> i.acks <> [] || Shown.to_string i.text <> "") (undelivered @ turn @ drain s) in
-  List.iter (fun i -> List.iter (hold t) i.acks) items;
-  if s.kind = Own then begin
-    let feedback = List.filter_map (fun i -> i.feedback) items in
-    if feedback <> [] then Waiting.put_back t.ctx.waiting s.task (Shown.concat (Shown.literal "\n\n") feedback);
-    if why = `Idle || why = `Gone (Some `Untold) || feedback <> [] || List.exists (fun i -> i.acks = [] && not i.close) items then Waiting.want_resume t.ctx.waiting s.task
-  end;
+  let items =
+    kept t s (undelivered @ turn @ drain s) ~feedback:(fun text ->
+        Waiting.put_back t.ctx.waiting s.task text;
+        Waiting.want_resume t.ctx.waiting s.task)
+  in
+  if s.kind = Own && (why = `Idle || why = `Gone (Some `Untold)) then Waiting.want_resume t.ctx.waiting s.task;
   (* Its agent gone, its saved state says whether it ever took a prompt: a
      resume then gives it its first one again, not "continue" (e9qa1d9t).
      On a live link, forgotten: the same channel would be taken for a
@@ -202,7 +237,7 @@ let turn_over t s outcome =
           | Some o, `Ended -> (
               match Visit_end.unfinished t.ctx.visit_end v o with
               | `Prompt text ->
-                  enqueue s (Sessions.item text);
+                  push s (Sessions.item text);
                   false
               | `End -> true)
           | Some _, (`Failed | `Earlier) -> true
@@ -489,7 +524,7 @@ let run_session t s ~earlier =
            queue between the look at it and the session's end. *)
         Permissions.close_if_ours t.ctx.base ~sessions:t.ctx.sessions s.task ~why:"the turn it was asked in is over";
         let queued = drain s in
-        List.iter (enqueue s) queued;
+        List.iter (push s) queued;
         if List.exists (fun i -> i.close) queued then begin
           (* Told to stop meanwhile: the task may not be ours any more, and
              would not be resumed. It is told so here. *)
@@ -536,10 +571,10 @@ let register ~kind ?tools t link task sid ~transcript ~first =
         if earlier <> None then Sessions.begin_stale t.ctx.sessions s;
         (* Its first prompt, then the feedback waiting for it (its sandbox was
            suspended). *)
-        Option.iter (enqueue s) first;
-        Option.iter (fun text -> enqueue s (Sessions.item ~feedback:text text)) (Waiting.take t.ctx.waiting task);
+        Option.iter (push s) first;
+        Option.iter (fun text -> push s (Sessions.item ~feedback:text text)) (Waiting.take t.ctx.waiting task);
         (* Its link ended before it was there to be woken: woken here. *)
-        if not link.alive then enqueue s (Sessions.item Shown.empty);
+        if not link.alive then push s (Sessions.item Shown.empty);
         earlier)
   in
   (* Recorded for a later run; a prompt in flight on this same session and

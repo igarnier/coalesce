@@ -778,7 +778,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
                 Runner.end_stale t.runner root;
                 log (Printf.sprintf "%s: %s" (Id.to_string root) why);
                 (* Wake its sessions, which then end. *)
-                Sessions.iter sessions (fun s -> if s.link == link then Runner.enqueue s (Sessions.item Shown.empty)));
+                Sessions.iter sessions (fun s -> if s.link == link then Runner.enqueue t.runner s (Sessions.item Shown.empty)));
             on_attached = (fun () -> Runner.wake_retry t.runner);
             log;
           }
