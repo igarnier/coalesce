@@ -42,7 +42,8 @@ val sweep_state : unit -> sweep
     to integrate (a worktree not clean, or commits to merge at a head the
     task does not link), or its path refused, which is said (another
     repository's, a plain directory, another branch checked out: the last
-    not once the branch's head is linked and the worktree clean); a pass over 10 s is logged. *)
+    not once the branch's head is linked and the worktree clean); a pass
+    over 10 s is logged. *)
 val sweep : ctx -> sweep -> registered:(Coalesce_core.Id.t -> bool) -> unit
 
 (** The local agent's place, for its one [link]: every task's session on

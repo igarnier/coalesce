@@ -2837,6 +2837,21 @@ let test_local_sweep () =
   L.sweep ctx (L.sweep_state ()) ~registered:(fun _ -> false);
   Alcotest.(check int) "integrated, then switched: nothing more said" 1 (notes e "**Integration failed:**");
   Alcotest.(check int) "nor linked" 1 (List.length (links e));
+  (* 6. A repository with no commit yet: its worktree made, then found
+     again, and what is left there integrated (the first commit). *)
+  let empty = Filename.concat tmp "empty" in
+  sh (Printf.sprintf "git init -q -b main %s" (q empty));
+  let ctx = { ctx with repo = Some empty; worktrees = Filename.concat tmp "worktrees-empty" } in
+  let h = create admin ~owner:bob "no commit yet" in
+  let dir_h = Filename.concat ctx.worktrees (Id.to_string h) in
+  Alcotest.(check (result string string)) "no commit: made" (Ok dir_h) (L.workdir ctx sw h);
+  Alcotest.(check (result string string)) "no commit: accepted" (Ok dir_h) (L.workdir ctx sw h);
+  sh (Printf.sprintf "echo paint > %s" (q (Filename.concat dir_h "shed")));
+  ignore (ok (C.claim bob_c "demo" h ~steal:false));
+  ignore (ok (C.complete bob_c "demo" h ~force:false ()));
+  L.sweep ctx sw ~registered:(fun t -> not (Id.equal t h));
+  Alcotest.(check int) "no commit: linked" 1 (List.length (links h));
+  Alcotest.(check int) "no commit: no failure" 0 (notes h "**Integration failed:**");
   ignore logged
 
 (* b7vre2z2: what is at a task's path, before its session works there. *)

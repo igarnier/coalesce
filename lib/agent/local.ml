@@ -23,7 +23,6 @@ let errors ctx what = function Ok x -> Some x | Error e -> ctx.log (Format.aspri
 let worktree ctx task = Filename.concat ctx.worktrees (Id.to_string task)
 let branch task = (Code.Task_branch.of_task task :> string)
 
-
 (* The sweep's memory (vaz0thbc), in memory, a run's: a lock per task,
    the tasks found settled (by their etag: a change to the task looks
    again), and the failures said; and why a task's path was last refused
@@ -36,6 +35,17 @@ type sweep = {
 }
 
 let sweep_state () = { locks = Hashtbl.create 8; settled = Hashtbl.create 8; failed = Hashtbl.create 8; refused = Hashtbl.create 8 }
+
+let exclusive sw task f =
+  let m =
+    match Hashtbl.find_opt sw.locks task with
+    | Some m -> m
+    | None ->
+        let m = Eio.Mutex.create () in
+        Hashtbl.replace sw.locks task m;
+        m
+  in
+  Eio.Mutex.use_ro m f
 
 (* Quoted as an indented code block: no fence its text could close. *)
 let indented e = String.concat "\n" (List.map (fun l -> "    " ^ l) (String.split_on_char '\n' e))
@@ -60,11 +70,15 @@ let look ctx repo task dir =
   if String.trim its <> String.trim ours then Error (Printf.sprintf "It belongs to another repository, not to %s." repo)
   else if String.trim top <> "true" then Error (Printf.sprintf "It is a plain directory inside the repository %s, not a worktree of its own." repo)
   else
-    let* head = git dir [ "rev-parse"; "--symbolic-full-name"; "HEAD" ] "What it has checked out cannot be read." in
-    match String.trim head with
-    | "HEAD" -> Ok Detached
-    | h when h = "refs/heads/" ^ branch task -> Ok Its_branch
-    | h -> Ok (Another (Option.value (Stringext.chop_prefix h ~prefix:"refs/heads/") ~default:h))
+    (* symbolic-ref, not rev-parse: it names a branch with no commit yet, as
+       in a new repository. Status 1, with -q: no branch, detached. *)
+    match ctx.git [ "-C"; dir; "symbolic-ref"; "-q"; "HEAD" ] with
+    | Ok h when String.trim h = "refs/heads/" ^ branch task -> Ok Its_branch
+    | Ok h ->
+        let h = String.trim h in
+        Ok (Another (Option.value (Stringext.chop_prefix h ~prefix:"refs/heads/") ~default:h))
+    | Error e when Code.ended e = Exited 1 -> Ok Detached
+    | Error e -> Error ("What it has checked out cannot be read. " ^ git_said e)
 
 let on_another task dir h =
   Printf.sprintf "It is on another branch:\n\n%s\n\nIf it is this task's worktree, switch it back:\n\n%s" (indented h)
@@ -91,13 +105,16 @@ let say_refused ctx sw task dir why =
 (* The session's working directory: a worktree of the code repository on
    branch coalesce/<task>, made, or reused if the path holds that. Detached
    too: a rebase its agent was in when the host stopped leaves it so, and
-   is the agent's to end; the integration refuses it. *)
+   is the agent's to end; the integration refuses it. Under the task's
+   lock: the inbox and the retry loop can both ask, and a worktree being
+   made would be refused half-way. *)
 let workdir ctx sw task =
   match ctx.repo with
   | None -> Ok (Sys.getcwd ())
   | Some repo -> (
       let dir = worktree ctx task in
       let found =
+        exclusive sw task @@ fun () ->
         if Sys.file_exists dir then
           match look ctx repo task dir with
           | Ok (Its_branch | Detached) -> Ok dir
@@ -119,17 +136,6 @@ let workdir ctx sw task =
           say_refused ctx sw task dir why;
           found)
 
-let exclusive sw task f =
-  let m =
-    match Hashtbl.find_opt sw.locks task with
-    | Some m -> m
-    | None ->
-        let m = Eio.Mutex.create () in
-        Hashtbl.replace sw.locks task m;
-        m
-  in
-  Eio.Mutex.use_ro m f
-
 (* Commits on the task's branch that none of the repository's other local
    branches holds: what is left to merge, whatever branch is checked out. *)
 let to_merge ctx repo task =
@@ -140,9 +146,9 @@ let to_merge ctx repo task =
 (** Once the task is done (SPEC §10.4): commit what is left in its worktree
     on its branch, under the agent's name, link the branch's head from the
     task and say how to merge it. Refused, as a failure, on anything but
-    that branch checked out in a worktree of the repository (b7vre2z2). [by_sweep]: the host's sweep did it, no
-    session open (the commit and the note say so: nobody's turn ended
-    there, nobody reviewed it). A failure said on the task once a run
+    that branch checked out in a worktree of the repository (b7vre2z2).
+    [by_sweep]: the host's sweep did it, no session open (the commit and the
+    note say so: nobody's turn ended there, nobody reviewed it). A failure said on the task once a run
     ([sweep.failed]), cleared by a success. *)
 let integrate ctx sw ?(by_sweep = false) task (v : Task_view.t) =
   match ctx.repo with
