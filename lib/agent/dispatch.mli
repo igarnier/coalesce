@@ -3,9 +3,10 @@
 
 open Coalesce_core
 
-(** Who has the context of a task: a session, registered; one being opened,
-    not there yet (416jscq6); nobody. *)
-type who = Session | Opening | Nobody
+(** Who has the context of a task: its own session, registered; a visit's, on
+    the task itself only (42dfjdsj); one being opened, not there yet
+    (416jscq6); nobody. *)
+type who = Session | Visit | Opening | Nobody
 
 type facts = {
   kind : Coalesce_api.V1.Notification.kind;
@@ -15,6 +16,10 @@ type facts = {
   is_answer : bool;  (** the entry that answered a reply or closing already delivered *)
   awaiting_permission : bool;  (** the task's own session waits on a permission's answer *)
   here : who;  (** on the task itself *)
+  rightful : bool Lazy.t;
+      (** [here] is the session the board names for the task, this
+          principal's ({!Starts.rightful}; false if not read): not one about
+          to end *)
   nearest : who Lazy.t;
       (** on the task or on the nearest of its ancestors that has one (lazy:
           it may read the ancestors from the server, only for the rows that
@@ -35,7 +40,9 @@ type action =
   | Stop of string  (** the task's session, told why *)
   | Tell  (** to the session working on it or above *)
   | Resume  (** the session of an earlier run that owns it, resumed with it *)
-  | Later  (** held: it is for a session being opened, decided again once that is there *)
+  | Later
+      (** held, decided again: it is for a session being opened, or would start
+          one where another is about to end *)
   | Start_answer  (** a short session answering the question it owes there *)
 
 (** The row of the table for these facts. *)

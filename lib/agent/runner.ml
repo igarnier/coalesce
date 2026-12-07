@@ -222,7 +222,9 @@ let turn_over t s outcome =
   (* The agent completing its task notifies nobody it would hear from:
      look after each turn. *)
   match Host_ctx.task t.ctx.base s.task with
-  | None -> false
+  (* Not read: a visit, which nothing would come to wake, ends as after a turn
+     that failed, unless its link's end is awaited. *)
+  | None -> ( match (s.kind, outcome) with (Review | Answer), (`Ended | `Failed | `Earlier) -> true | Own, _ | _, `Gone -> false)
   | Some v -> (
       match s.kind with
       | Own ->
@@ -389,11 +391,13 @@ let turn_gate t s =
    delivered together as the next prompt. *)
 (* [earlier]: the turn an earlier run started that it is in ([register]). *)
 let run_session t s ~earlier =
-  (* The session done: forgotten; what was still queued will not be
-     delivered: acknowledged. *)
+  (* The session done: forgotten. What was still queued is kept, as what is
+     told to a session that has ended, to be decided with the task as it is by
+     then: over, it is acknowledged; reopened or given back, it may be what
+     starts the next session (42dfjdsj). *)
   let close () =
     forget_session t s;
-    ack t (List.concat_map (fun i -> i.acks) (drain s));
+    ignore (kept t s (drain s) ~feedback:(fun text -> ignore (give_feedback t s.task text)));
     t.ctx.base.log (Printf.sprintf "%s: session closed" (Id.to_string s.task))
   in
   (* The agent is gone (its sandbox stopped or was suspended): what was
@@ -427,6 +431,16 @@ let run_session t s ~earlier =
     in
     if not s.link.alive then gone items
     else
+    (* A stop goes alone: the session ends after it, and whatever else it was
+       told would be told to nobody. The rest, put back, is kept at its close
+       (42dfjdsj). Nothing came since the queue was drained. *)
+    let items =
+      match List.partition (fun i -> i.close) items with
+      | [], _ -> items
+      | stops, others ->
+          List.iter (push s) others;
+          stops
+    in
     let text = Shown.to_string (Shown.concat (Shown.literal "\n\n---\n\n") (List.map (fun i -> i.text) items)) in
     let acks = List.concat_map (fun i -> i.acks) items in
     (* While a turn runs, its sandbox is not suspended (the agent may be

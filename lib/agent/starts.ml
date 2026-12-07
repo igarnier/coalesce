@@ -539,8 +539,14 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
     principal's: a change of owner clears it. *)
 let start_session t task ~acks =
   if Sessions.mem t.sessions task then registered t acks
-  else one_opening t task ~resume:false ~acks ~none:() @@ fun () ->
+  else one_opening t task ~resume:true ~acks ~none:() @@ fun () ->
   let p = t.base.project in
+  (* With no notification to bring it back (a reopened task's feedback,
+     {!resume_pending}), asked for again. *)
+  let later () =
+    hold t acks;
+    if acks = [] then Waiting.want_resume t.waiting task
+  in
   match Host_ctx.errors t.base "task" (C.task t.base.client p task) with
   | None -> Runner.ack t.runner acks
   | Some v when not (Handle.equal v.task.owner t.base.me) -> Runner.ack t.runner acks
@@ -563,21 +569,21 @@ let start_session t task ~acks =
       in
       match match Task.status v.task with Task.Todo when v.leaf -> claim () | _ -> `Go with
       | `No -> Runner.ack t.runner acks
-      | `Later -> hold t acks
+      | `Later -> later ()
       | `Go -> (
           match ((t.agents ()).workdir task, (t.agents ()).link_for task) with
           (* Said by [workdir]; tried again, for a person to put it right. *)
-          | Error _, _ -> hold t acks
+          | Error _, _ -> later ()
           | _, None ->
               t.base.log (Printf.sprintf "%s: no agent to run it now" (Id.to_string task));
-              hold t acks
+              later ()
           | Ok cwd, Some link -> (
               (* Before the first prompt, what became of its earlier work
                  (coalesce-4c: where to start from, so first). *)
               let earlier = (t.earlier ()).check ~fresh:true v in
               let first = Sessions.item ~acks ?on_taken:(Option.map snd earlier) (first_prompt t v earlier) in
               match Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"" ~first:(Some first) with
-              | Error Gone -> hold t acks
+              | Error Gone -> later ()
               | Error Refused -> Runner.ack t.runner acks
               | Ok _ -> ())))
 
@@ -594,6 +600,10 @@ let resume_pending t task =
     Runner.drop_kept t.runner task
   in
   match C.task t.base.client t.base.project task with
+  (* Todo (reopened): a new session, its task claimed; not ready yet, its
+     feedback waits for the one [task_ready] starts (42dfjdsj). *)
+  | Ok v when Owed.mine ~me:t.base.me v && Owed.open_ v && v.leaf && Task.status v.task = Task.Todo ->
+      if Task_view.is_ready v.readiness then start_session t task ~acks:[]
   | Ok v when Owed.mine ~me:t.base.me v && Owed.open_ v -> ignore (resume_session t v ~prompt:None ~acks:[])
   | Ok _ | Error (C.Api { status = 404; _ }) -> drop ()
   | Error e ->
@@ -610,26 +620,52 @@ let guarded_resume t task f =
       t.base.log (Printf.sprintf "%s: to resume: %s" (Id.to_string task) (Printexc.to_string e));
       if not (Sessions.mem t.sessions task) then Waiting.want_resume t.waiting task
 
-(* The session of an earlier run that would see to [task]: its own, open,
-   recorded, at or above it. *)
+(* Whether the board names [s] as the session of its task, ours and open:
+   [None] if it is not read. Once false, false for good: a change of owner
+   clears the session recorded, and only a session's opening records one,
+   before it is registered (42dfjdsj). *)
+let rightful t s =
+  match s.kind with
+  | Review | Answer -> Some false
+  | Own -> (
+      match C.task t.base.client t.base.project s.task with
+      | Ok v ->
+          Some
+            (Owed.mine ~me:t.base.me v && Owed.open_ v
+            && match v.task.hosted.session with Some l -> String.equal (l :> string) s.sid | None -> false)
+      | Error (C.Api { status = 404; _ }) -> Some false
+      | Error e ->
+          t.base.log (Format.asprintf "%s: its session on the board: %a" (Id.to_string s.task) C.pp_error e);
+          None)
+
 let stop_session t s ~reason ~acks =
-  (* The session stops for good: its permission question, if any, is
-     closed (5cwtj0p0). *)
-  ignore (Sessions.resolve_permission s (Ended { final = true }));
-  Permissions.close_if_ours t.base ~sessions:t.sessions s.task ~why:reason;
-  if s.link.alive then Acp.cancel s.link.acp ~session:s.sid;
-  Runner.enqueue t.runner s
-    {
-      text =
-        Shown.concat Shown.empty
-          [
-            Shown.literal "[coalesce] ";
-            Shown.inline reason;
-            Shown.literal (Printf.sprintf ". Stop working on it: post a short handoff on %s, then end your turn." (Id.to_string s.task));
-          ];
-      acks;
-      feedback = None;
-      close = true;
-      on_taken = ignore;
-    }
+  match rightful t s with
+  (* Decided late: the task was given back since, and this session started
+     for it. *)
+  | Some true ->
+      t.base.log (Printf.sprintf "%s: %s: no longer so, its session goes on" (Id.to_string s.task) reason);
+      Runner.ack t.runner acks
+  | None -> hold t acks
+  (* Ended meanwhile: decided again without it. *)
+  | Some false when not (match Sessions.find t.sessions s.task with Some x -> x == s | None -> false) -> hold t acks
+  | Some false ->
+      (* The session stops for good: its permission question, if any, is
+         closed (5cwtj0p0). *)
+      ignore (Sessions.resolve_permission s (Ended { final = true }));
+      Permissions.close_if_ours t.base ~sessions:t.sessions s.task ~why:reason;
+      if s.link.alive then Acp.cancel s.link.acp ~session:s.sid;
+      Runner.enqueue t.runner s
+        {
+          text =
+            Shown.concat Shown.empty
+              [
+                Shown.literal "[coalesce] ";
+                Shown.inline reason;
+                Shown.literal (Printf.sprintf ". Stop working on it: post a short handoff on %s, then end your turn." (Id.to_string s.task));
+              ];
+          acks;
+          feedback = None;
+          close = true;
+          on_taken = ignore;
+        }
 

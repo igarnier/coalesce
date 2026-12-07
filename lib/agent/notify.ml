@@ -57,13 +57,20 @@ let here t task =
   | Some s -> Session s
   | None -> if Sessions.being_opened t.sessions task then Opening task else Nobody
 
-(* The nearest above [task] (agents create subtasks below their task). *)
+(* The nearest above [task] (agents create subtasks below their task). Not a
+   visit's: it is there for one question or one review, and knows nothing of
+   what is below (42dfjdsj). *)
 let rec above t task =
   match Host_ctx.errors t.base "task" (C.task t.base.client t.base.project task) with
-  | Some { task = { parent = Some p; _ }; _ } -> ( match here t p with Nobody -> above t p | w -> w)
+  | Some { task = { parent = Some p; _ }; _ } -> (
+      match here t p with Nobody | Session { kind = Review | Answer; _ } -> above t p | (Session { kind = Own; _ } | Opening _) as w -> w)
   | _ -> Nobody
 
-let fact = function Session _ -> Dispatch.Session | Opening _ -> Opening | Nobody -> Nobody
+let fact = function
+  | Session { kind = Own; _ } -> Dispatch.Session
+  | Session { kind = Review | Answer; _ } -> Visit
+  | Opening _ -> Opening
+  | Nobody -> Nobody
 
 (* Whether this principal owes an answer on [task] (Owed.owes_answer, the
    reconciler's rule too). *)
@@ -120,6 +127,7 @@ let handle t (n : Notification.t) =
           is_answer = Delivery.is_answer t.delivery n id;
           awaiting_permission = (match own with Some s -> Sessions.awaiting_permission s | None -> false);
           here = fact on_it;
+          rightful = lazy (match own with Some s -> Starts.rightful t.starts s = Some true | None -> false);
           nearest = lazy (fact (Lazy.force nearest));
           resumable = lazy (Option.is_some (Lazy.force resumed));
           owes_answer = lazy (owes_answer t id);
@@ -156,8 +164,8 @@ let handle t (n : Notification.t) =
           | Session s -> Runner.enqueue t.runner s (Sessions.item ~acks (describe t n))
           | Opening _ | Nobody -> Runner.ack t.runner acks)
       | Later ->
-          (* In the step that found it being opened: its end wakes the retry
-             loop for it. *)
+          (* Being opened: in the step that found it so, for its end to wake
+             the retry loop. Otherwise at the loop's own pace. *)
           List.iter (Runner.hold t.runner) acks;
           (match Lazy.force nearest with Opening task -> Sessions.ask_opening t.sessions task | Session _ | Nobody -> ())
       | Resume -> (

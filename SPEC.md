@@ -1579,6 +1579,7 @@ instruction to work on it; questions and answers go through the board
   | `owner_changed` (to the caller), the task ready or in progress | claims it if todo, starts a session (*One opening at a time*, below) |
   | `owner_changed` (to the caller), the task blocked | nothing yet; `task_ready` starts it |
   | `task_ready` for a task without a session | the same |
+  | either of them, on a task whose session is about to end (told to stop, or a visit's) | held until it has ended, then decided again (*A session about to end*, below) |
   | `owner_changed` away from the caller, `task_cancelled` | `session/cancel`, then a last prompt asking for a handoff; the session ends |
   | anything else about the task or a task below it | a prompt describing it; messages, mentions and answers quote the entry the notification names (§6.2), never another by its author; none named, or not found: nothing quoted |
   | a kind the host does not know (a newer server's) | its message (the server's own sentence) told to the session that has the context, or the earlier session owning the task resumed with it; otherwise acknowledged. Never a session started for it (no answer visit). The host says it in its log, once per kind. A newer server's kind is thus not lost to an older host's working session (e.g. a new kind about a question) |
@@ -1639,6 +1640,18 @@ instruction to work on it; questions and answers go through the board
     are held, and handled again at the next retry. Feedback goes to the
     task's own session if one is there, its agent reachable or not; otherwise
     it waits, and a resume is asked for.
+  - **A session about to end** (42dfjdsj) does not count as one that works on
+    its task. The session that does is the one the board names, on a task that
+    is the principal's and open: a change of owner clears it. A task given back
+    while its session is stopping, or assigned during a visit, gets a new
+    session once that one has ended.
+    - What is still queued when a session closes is kept as above. A task
+      reopened as its work is integrated is so started again: todo, by a new
+      session, its feedback with it.
+    - A stop goes alone in its prompt. One decided late, on the session the
+      board names by then, is acknowledged, and that session goes on.
+    - A visit has the context of its own task only: news of a task below it
+      goes past it.
   - **One answer, one delivery.** A reply to the agent's question, or its
     closing, comes as `replied` or `closed` plus the entry's
     `message_posted` (and `mentioned`), all from the same commit. Only the

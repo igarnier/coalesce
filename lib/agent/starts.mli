@@ -89,7 +89,8 @@ val resume_session : t -> Task_view.t -> prompt:Coalesce_core.Shown.t option -> 
 
 (** A resume asked for earlier ({!Waiting.want_resume}), its task read now:
     nothing when it is no longer this principal's, closed or gone, its
-    waiting feedback dropped with it. *)
+    waiting feedback dropped with it. Todo (reopened), a new session is
+    started if it is ready; if not, its feedback waits for that one. *)
 val resume_pending : t -> Coalesce_core.Id.t -> unit
 
 (** A resume of the task's session, [f], unless it has one registered. What
@@ -98,7 +99,14 @@ val resume_pending : t -> Coalesce_core.Id.t -> unit
     (it stops the host). *)
 val guarded_resume : t -> Coalesce_core.Id.t -> (unit -> unit) -> unit
 
-(** The session stopped, told why. *)
+(** Whether the session is the one the board names for its task, this
+    principal's and open (42dfjdsj): not a visit's, nor one whose task was
+    given to another since, even if it was given back. [None]: not read. *)
+val rightful : t -> Sessions.session -> bool option
+
+(** The session stopped, told why; unless it is {!rightful}, the stop being
+    late: [acks] are then acknowledged. Held when that is not known, or when
+    the session has ended meanwhile. *)
 val stop_session : t -> Sessions.session -> reason:string -> acks:string list -> unit
 
 (** A review of the task can still run: owed and pushed, not given up. *)
