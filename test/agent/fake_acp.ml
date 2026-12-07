@@ -312,6 +312,18 @@ let () =
           respond id (`Assoc [ ("sessionId", `String sid); ("configOptions", `List [ model_option sid ]) ])
       | "session/resume" ->
           let sid = str (member "sessionId" params) in
+          (* FAKE_ACP_HOLD_RESUME=FILE: while FILE names this session, its
+             resume is not answered; the rest is. *)
+          let held f = Sys.file_exists f && String.trim (In_channel.with_open_bin f In_channel.input_all) = sid in
+          Option.iter
+            (fun f ->
+              if held f then log "holding resume %s" sid;
+              while held f do
+                match read_line ~deadline:(Unix.gettimeofday () +. 0.1) () with
+                | Some l -> !dispatch (Yojson.Safe.from_string l)
+                | None -> ()
+              done)
+            (Sys.getenv_opt "FAKE_ACP_HOLD_RESUME");
           log "resume %s in %s" sid (str (member "cwd" params));
           Hashtbl.replace cwds sid (str (member "cwd" params));
           record_server sid params;

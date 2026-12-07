@@ -113,10 +113,11 @@ type t = {
   by_task : (Id.t, session) Hashtbl.t;
   by_sid : (string, session) Hashtbl.t;
   question_locks : (Id.t, Eio.Mutex.t) Hashtbl.t;
+  opening : (Id.t, bool ref) Hashtbl.t;  (** the tasks a session is being opened on; whether another fiber asked meanwhile *)
   log : string -> unit;
 }
 
-let create ~log = { by_task = Hashtbl.create 8; by_sid = Hashtbl.create 8; question_locks = Hashtbl.create 8; log }
+let create ~log = { by_task = Hashtbl.create 8; by_sid = Hashtbl.create 8; question_locks = Hashtbl.create 8; opening = Hashtbl.create 8; log }
 
 (* Read-only use: it guards no data here, so an exception must not poison
    it. *)
@@ -130,6 +131,20 @@ let with_question_lock t task f =
         m
   in
   Eio.Mutex.use_ro m f
+
+let one_opening t task f =
+  match Hashtbl.find_opt t.opening task with
+  | Some asked ->
+      (* Said once an opening: one that hangs is asked again at each retry. *)
+      if not !asked then t.log (Printf.sprintf "%s: its session is being opened: the rest later" (Id.to_string task));
+      asked := true;
+      None
+  | None ->
+      let asked = ref false in
+      Hashtbl.replace t.opening task asked;
+      let r = Fun.protect ~finally:(fun () -> Hashtbl.remove t.opening task) f in
+      Some (r, !asked)
+
 let sid_key conn sid = conn ^ "\n" ^ sid
 
 let make_link ~conn ~acp ~load_session ~resume_session ~mcp_mode ~root ~confined =

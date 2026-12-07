@@ -11033,6 +11033,150 @@ let test_host_resume_not_known () =
   Alcotest.(check int) "its question waits: told nothing" 0 (List.length (prompts "old-c"));
   Eio.Promise.resolve stopper ()
 
+(* A task of bob's with a session on the board, as an earlier host left it. *)
+let with_recorded admin bob_c ?deps title sid =
+  let t = create admin title ~owner:bob ?deps in
+  ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" t [ Set_session (Some (Result.get_ok (Hosted.line_of_string sid))) ]));
+  t
+
+let recorded admin t = Option.map (fun (l : Hosted.line) -> (l :> string)) (task admin t).task.hosted.session
+
+(* qehtqj3c: a resume that hangs. What comes for its task meanwhile opens no
+   second session: it is told to that one once it is there, without waiting
+   for the retry loop's next round. What comes for another task is told at
+   once: the inbox does not wait. Resumed by the retry loop (its path is
+   refused at the host's start, b7vre2z2), not in the host's own start. *)
+let test_host_one_opening () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let hold = Filename.concat tmp "hold" in
+  let base, lines, has = fake_host ~tmp ~resume:true () in
+  (* Allowed: the fake agent would wait for the answer inside the resume it holds. *)
+  let config = { base with env = ("FAKE_ACP_HOLD_RESUME", hold) :: base.env; permissions = policy `Allow } in
+  let a = with_recorded admin bob_c "Paint the shed" "old-a" and b = with_recorded admin bob_c "Paint the door" "old-b" in
+  List.iter (fun t -> ignore (ok (C.claim bob_c "demo" t ~steal:false))) [ a; b ];
+  ignore (ok (C.ack bob_c `All));
+  Unix.mkdir config.worktrees 0o755;
+  let dir = Filename.concat config.worktrees (Id.to_string a) in
+  Unix.mkdir dir 0o755;
+  Out_channel.with_open_bin hold (fun oc -> output_string oc "old-a");
+  let said = ref [] in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  let retry_every = 10. in
+  run_host ~log:(fun l -> said := l :: !said; Watchdog.host_log l) ~retry_every ~sw ~client:bob_c config stop;
+  eventually "the other resumed" (fun () -> has "prompt old-b:");
+  eventually "the path refused" (fun () -> entries_with admin a ~sub:"**Not started:**" <> []);
+  Unix.rmdir dir;
+  eventually "its resume, held" (fun () -> has "holding resume old-a");
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Mind the hinges."));
+  ignore (ok (C.post admin "demo" (Entry.Task b) Message "Mind the step."));
+  let told sid sub = List.length (List.filter (fun l -> contains l ("prompt " ^ sid ^ ":") && contains l sub) (lines ())) in
+  eventually "the other task's message told meanwhile" (fun () -> told "old-b" "Mind the step." = 1);
+  Alcotest.(check bool) "its resume still held" false (has "resume old-a in");
+  Sys.remove hold;
+  let released = Eio.Time.now (clock ()) in
+  eventually "its own told" (fun () -> told "old-a" "Mind the hinges." = 1);
+  Alcotest.(check bool) "at once" true (Eio.Time.now (clock ()) -. released < retry_every /. 2.);
+  Alcotest.(check int) "resumed once" 1 (List.length (List.filter (fun l -> contains l "resume old-a in") (lines ())));
+  Alcotest.(check bool) "no other session" false (has "session fake-");
+  Alcotest.(check bool) "none refused" false (List.exists (fun l -> contains l "a second session") !said);
+  Alcotest.(check (option string)) "on the board" (Some "old-a") (recorded admin a);
+  Eio.Promise.resolve stopper ()
+
+(* qehtqj3c: turned away by an opening of the inbox's, the retry loop is
+   woken once the session is there: a message held earlier is told at once,
+   not at its next round. *)
+let test_host_opening_wakes () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let hold = Filename.concat tmp "hold" in
+  let base, lines, has = fake_host ~tmp ~resume:true () in
+  let config = { base with env = ("FAKE_ACP_HOLD_RESUME", hold) :: base.env; permissions = policy `Allow } in
+  let a = with_recorded admin bob_c "Paint the shed" "old-a" and b = with_recorded admin bob_c "Paint the door" "old-b" in
+  List.iter (fun t -> ignore (ok (C.claim bob_c "demo" t ~steal:false))) [ a; b ];
+  ignore (ok (C.ack bob_c `All));
+  Unix.mkdir config.worktrees 0o755;
+  let dir = Filename.concat config.worktrees (Id.to_string a) in
+  Unix.mkdir dir 0o755;
+  Out_channel.with_open_bin hold (fun oc -> output_string oc "old-a");
+  let said = ref [] in
+  let says sub = List.length (List.filter (fun l -> contains l sub) !said) in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  let retry_every = 8. in
+  run_host ~log:(fun l -> said := l :: !said; Watchdog.host_log l) ~retry_every ~sw ~client:bob_c config stop;
+  eventually "refused at the start" (fun () -> says "no working directory" = 1);
+  (* "Spoof": the fake agent does not complete its task on it, or the first
+     told would leave no session for the other. *)
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Spoof: mind the hinges."));
+  (* The inbox is handled in order: once the other task's is told, the first
+     is held. *)
+  ignore (ok (C.post admin "demo" (Entry.Task b) Message "Mind the paint."));
+  eventually "the first message held" (fun () -> List.exists (fun l -> contains l "prompt old-b:" && contains l "Mind the paint.") (lines ()));
+  Unix.rmdir dir;
+  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Spoof: mind the step."));
+  eventually "resumed by the second, held" (fun () -> has "holding resume old-a");
+  eventually "the retry loop turned away" (fun () -> says "its session is being opened" = 1);
+  Sys.remove hold;
+  let released = Eio.Time.now (clock ()) in
+  eventually "both delivered" (fun () -> ok (C.inbox ~project:"demo" bob_c) = []);
+  Alcotest.(check bool) "at once" true (Eio.Time.now (clock ()) -. released < retry_every /. 2.);
+  Alcotest.(check int) "in that session" 2 (List.length (List.filter (fun l -> contains l "prompt old-a:" && contains l "wrote (message)") (lines ())));
+  Alcotest.(check bool) "no other session" false (has "session fake-");
+  Eio.Promise.resolve stopper ()
+
+(* qehtqj3c: a todo task with a session recorded (reopened) gets a new one,
+   also when its start is held after its claim: the retry finds it in
+   progress, the old session no longer on the board. *)
+let test_host_start_reopened () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let config, _, has = fake_host ~tmp ~resume:true () in
+  let a = with_recorded admin bob_c "Paint the shed" "old-a" in
+  Unix.mkdir config.worktrees 0o755;
+  let dir = Filename.concat config.worktrees (Id.to_string a) in
+  Unix.mkdir dir 0o755;
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~retry_every:0.5 ~sw ~client:bob_c config stop;
+  eventually "claimed, not started" (fun () -> status admin a = "in_progress" && entries_with admin a ~sub:"**Not started:**" <> []);
+  Alcotest.(check (option string)) "the old session cleared" None (recorded admin a);
+  Unix.rmdir dir;
+  eventually "a new one" (fun () -> has "prompt fake-1: begin");
+  Alcotest.(check bool) "the old one not resumed" false (has "resume old-a");
+  Alcotest.(check (option string)) "on the board" (Some "fake-1") (recorded admin a);
+  Eio.Promise.resolve stopper ()
+
+(* qehtqj3c: a start on a task in progress whose session the board names
+   resumes it. Here with no restart: the agent's question waits, its sandbox
+   suspended and its session ended with it; the task is blocked, then ready
+   again, and the agent's own principal closes the question, of which it is
+   not notified: only [task_ready] is left to bring a session. *)
+let test_host_start_recorded () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, agent, state_file, lines, _ = sandboxed_fake ~tmp ~resume:true () in
+  with_control ~agent @@ fun fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file; follow = 1. }; repo = None; permissions = policy `Allow }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~retry_every:0.5 ~sw ~client:bob_c config stop;
+  let before = create admin "before" in
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "suspended, its session ended" (fun () ->
+      is_suspended fake ("demo/" ^ Id.to_string a) && recorded admin a = Some "fake-1" && saved_prompted state_file a = None);
+  ignore (ok (C.dep_add admin "demo" ~dependent:a ~prereq:before));
+  ignore (ok (C.complete admin "demo" before ~force:true ()));
+  let ready () = List.exists (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind = "task_ready") (ok (C.inbox ~project:"demo" bob_c)) in
+  Alcotest.(check bool) "ready again: notified" true (ready ());
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Message ~resolve:true "Never mind: blue."));
+  eventually "delivered" (fun () -> not (ready ()));
+  let count sub = List.length (List.filter (fun l -> contains l sub) (lines ())) in
+  Alcotest.(check int) "its session resumed" 1 (count "resume fake-1");
+  (* Each agent process names its first session fake-1: those opened, counted. *)
+  Alcotest.(check int) "no other opened" 1 (count "session fake-");
+  Alcotest.(check (option string)) "on the board" (Some "fake-1") (recorded admin a);
+  Eio.Promise.resolve stopper ()
+
 (* 5ebk0g4g, with sandboxes: a session that ended with its sandbox's
    suspension, its question waiting, has no record left, but had its first
    prompt: the reply resumes it without the protocol, in the same run (a
@@ -13462,7 +13606,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "a task's path, checked (b7vre2z2)" `Quick test_local_workdir; Alcotest.test_case "a path refused, in a host (b7vre2z2)" `Quick test_host_workdir_refused; Alcotest.test_case "resumed by a local host (5ebk0g4g)" `Quick test_host_resume_not_known; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "a rewrite, what is pushed not known" `Quick test_code_receive_pushed_unknown; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the mirror's fetches back off" `Quick test_fetch_backoff; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "a task's path, checked (b7vre2z2)" `Quick test_local_workdir; Alcotest.test_case "a path refused, in a host (b7vre2z2)" `Quick test_host_workdir_refused; Alcotest.test_case "resumed by a local host (5ebk0g4g)" `Quick test_host_resume_not_known; Alcotest.test_case "one opening at a time (qehtqj3c)" `Quick test_host_one_opening; Alcotest.test_case "turned away, then woken (qehtqj3c)" `Quick test_host_opening_wakes; Alcotest.test_case "a reopened task's start held (qehtqj3c)" `Quick test_host_start_reopened; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "a rewrite, what is pushed not known" `Quick test_code_receive_pushed_unknown; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the mirror's fetches back off" `Quick test_fetch_backoff; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
@@ -13471,6 +13615,7 @@ let () =
           Alcotest.test_case "resumed, the state file lost (5ebk0g4g)" `Quick (test_host_resume_no_record `Lost);
           Alcotest.test_case "resumed, another session's record (5ebk0g4g)" `Quick (test_host_resume_no_record `Another);
           Alcotest.test_case "resumed after a suspension (5ebk0g4g)" `Quick test_host_resume_suspended;
+          Alcotest.test_case "a start on a recorded session (qehtqj3c)" `Quick test_host_start_recorded;
           Alcotest.test_case "idle, no response: its first prompt (p313z66r)" `Quick test_idle_first_prompt;
           Alcotest.test_case "idle, no response: its connection reopened" `Quick test_idle_reconnected;
           Alcotest.test_case "idle, no response: told to stop meanwhile" `Quick test_idle_stopped;

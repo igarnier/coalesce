@@ -1568,9 +1568,9 @@ instruction to work on it; questions and answers go through the board
 
   | Notification (to the caller) | The host |
   |---|---|
-  | `owner_changed` (to the caller), the task ready or in progress | claims it if todo, starts a session |
+  | `owner_changed` (to the caller), the task ready or in progress | claims it if todo, starts a session (*One opening at a time*, below) |
   | `owner_changed` (to the caller), the task blocked | nothing yet; `task_ready` starts it |
-  | `task_ready` for a task without a session | starts a session |
+  | `task_ready` for a task without a session | the same |
   | `owner_changed` away from the caller, `task_cancelled` | `session/cancel`, then a last prompt asking for a handoff; the session ends |
   | anything else about the task or a task below it | a prompt describing it; messages, mentions and answers quote the entry |
   | a kind the host does not know (a newer server's) | its message (the server's own sentence) told to the session that has the context, or the earlier session owning the task resumed with it; otherwise acknowledged. Never a session started for it (no answer visit). The host says it in its log, once per kind. A newer server's kind is thus not lost to an older host's working session (e.g. a new kind about a question) |
@@ -1579,6 +1579,17 @@ instruction to work on it; questions and answers go through the board
   kind added to §6.2 is not taken by any of these rows until the host is
   told what to do with it.
 
+- **One opening at a time** (qehtqj3c): a task's session is started or
+  resumed by one part of the host at a time (the inbox, the retries, the
+  visits). Another that comes to the same task meanwhile does not wait for
+  it, an agent's answer having no deadline: what it brings is held, and
+  handled again as soon as the session is there, or at the next retry (15 s)
+  if it did not open.
+  - **A start on a task that has a session** (the board names it) resumes
+    that session, unless the task is todo.
+  - **A todo task** gets a new session. One recorded from before (the task
+    was reopened) is first cleared, then the task claimed; if the clearing
+    fails, nothing is claimed and the start is tried again.
 - **Delivery:** one turn at a time per session; notifications arriving
   during a turn are delivered together as the next prompt. A notification
   is acknowledged once the turn that delivered it ends (at least once).

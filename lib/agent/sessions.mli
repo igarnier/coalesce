@@ -200,6 +200,14 @@ val may_await : t -> task:Id.t -> Entry.Key.t -> bool
     re-entrant: a nested take would block the fiber for good). *)
 val with_question_lock : t -> Id.t -> (unit -> 'a) -> 'a
 
+(** [f], which may open a session on [task], unless another fiber is at it:
+    then [None], at once (qehtqj3c). A session opened twice would be refused
+    by {!add} only once the agent has it and the board names it. Never a
+    wait: an agent's answer has no deadline, and the inbox's loop, waiting on
+    one task's, would stop for every task. With [f]'s result, whether another
+    fiber was turned away meanwhile. *)
+val one_opening : t -> Id.t -> (unit -> 'a) -> ('a * bool) option
+
 (** {1 The registry} *)
 
 (** Raised by {!add} for a second session on a task. *)

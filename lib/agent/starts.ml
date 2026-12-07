@@ -79,38 +79,18 @@ let first_prompt t (v : Task_view.t) earlier =
    session when the file was lost. *)
 type told = Prompted | Never_prompted | Not_known
 
-(** Start a session for [task]: claim it if it is still todo, then prompt
-    with the protocol. [acks] are delivered by that first turn. *)
-let start_session t task ~acks =
-  let p = t.base.project in
-  match Host_ctx.errors t.base "task" (C.task t.base.client p task) with
-  | None -> Runner.ack t.runner acks
-  | Some v when not (Handle.equal v.task.owner t.base.me) -> Runner.ack t.runner acks
-  (* Over since a start held below. *)
-  | Some v when not (Owed.open_ v) -> Runner.ack t.runner acks
-  | Some v -> (
-      let claimed =
-        match (Task.status v.task) with
-        | Task.Todo when v.leaf -> Option.is_some (Host_ctx.errors t.base "claim" (C.claim t.base.client p task ~steal:false))
-        | _ -> true
-      in
-      if not claimed then Runner.ack t.runner acks
-      else
-        match ((t.agents ()).workdir task, (t.agents ()).link_for task) with
-        (* Said by [workdir]; tried again, for a person to put it right. *)
-        | Error _, _ -> List.iter (fun id -> Runner.hold t.runner id) acks
-        | _, None ->
-            t.base.log (Printf.sprintf "%s: no agent to run it now" (Id.to_string task));
-            List.iter (fun id -> Runner.hold t.runner id) acks
-        | Ok cwd, Some link -> (
-            match Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"" with
-            | Error Gone -> List.iter (fun id -> Runner.hold t.runner id) acks
-            | Error Refused -> Runner.ack t.runner acks
-            | Ok s ->
-                (* Before the first prompt, what became of its earlier work
-                   (coalesce-4c: where to start from, so first). *)
-                let earlier = (t.earlier ()).check ~fresh:true v in
-                Runner.enqueue s (Sessions.item ~acks ?on_taken:(Option.map snd earlier) (first_prompt t v earlier))))
+(* [f], which may open a session on [task], one at a time (qehtqj3c);
+   [away] when another fiber is at it: to come back later. The retry loop is
+   woken for whoever was turned away once a session is registered, never
+   when the opening failed (17sz80q9). *)
+let one_opening t task ~away f =
+  match Sessions.one_opening t.sessions task f with
+  | None -> away ()
+  | Some (r, asked) ->
+      if asked && Sessions.mem t.sessions task then Runner.wake_retry t.runner;
+      r
+
+let hold t acks = List.iter (fun id -> Runner.hold t.runner id) acks
 
 (* Where a review finds the work: the round its host pushed, checked out;
    or, a round no host pushes (e576j2md), a branch pushed by hand if there
@@ -137,6 +117,7 @@ let where_the_work ~cwd ~id (v : Task_view.t) =
     review, and this principal owes a verdict on it. Its sandbox holds the
     reviewed branch, checked out as review/<task>. *)
 let start_review_session t task ~acks =
+  one_opening t task ~away:(fun () -> hold t acks) @@ fun () ->
   if not (t.agents ()).reviews then begin
     (* Reviews need a sandbox holding the reviewed branch: not the
        reviewer's own worktree. Said on the task, once a round (as a
@@ -221,6 +202,7 @@ let review_runs t v =
   && match Visits.verdict_owed ~me:t.base.me v with Some r -> not (Visit_end.given_up t.visit_end (Verdict r)) | None -> true
 
 let start_answer_session t task ~acks =
+  one_opening t task ~away:(fun () -> hold t acks) @@ fun () ->
   match Host_ctx.errors t.base "task" (C.task t.base.client t.base.project task) with
   | Some v when (not (Sessions.mem t.sessions task)) && Owed.owes_answer ~review_runs:(review_runs t) ~me:t.base.me ((Host_ctx.task t.base)) v -> (
       match Visits.reply_owed ~me:t.base.me v with
@@ -291,8 +273,8 @@ let start_answer_session t task ~acks =
     when the agent supports them, else start
     a new one primed to read the task's log. [prompt] is delivered first
     (with [acks]); without it, the session is told to carry on, unless its
-    task waits for an answer. *)
-let resume_session t (v : Task_view.t) ~prompt ~acks =
+    task waits for an answer. Inside {!one_opening}. *)
+let resume t (v : Task_view.t) ~prompt ~acks =
   let task = v.task.id in
   (* Review feedback waiting for this session (its sandbox was suspended):
      the prompt, told as it is. *)
@@ -448,6 +430,77 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           | None, (Prompted | Never_prompted | Not_known) -> Runner.ack t.runner acks);
           Some s)
 
+
+(* A start or a resume decided before the session now registered was: its
+   notifications are decided again, at once, with that session. *)
+let registered t acks =
+  if acks <> [] then begin
+    hold t acks;
+    Runner.wake_retry t.runner
+  end
+
+(** {!resume}, unless a session is registered or being opened. *)
+let resume_session t (v : Task_view.t) ~prompt ~acks =
+  let task = v.task.id in
+  if Sessions.mem t.sessions task then begin
+    registered t acks;
+    None
+  end
+  else
+    one_opening t task
+      ~away:(fun () ->
+        hold t acks;
+        if acks = [] then Waiting.want_resume t.waiting task;
+        None)
+      (fun () -> resume t v ~prompt ~acks)
+
+(** Start a session for [task]: claim it if it is still todo, then prompt
+    with the protocol. [acks] are delivered by that first turn. Not todo, with
+    a session recorded: that one is resumed (qehtqj3c). It is this
+    principal's: a change of owner clears it. *)
+let start_session t task ~acks =
+  if Sessions.mem t.sessions task then registered t acks
+  else one_opening t task ~away:(fun () -> hold t acks) @@ fun () ->
+  let p = t.base.project in
+  match Host_ctx.errors t.base "task" (C.task t.base.client p task) with
+  | None -> Runner.ack t.runner acks
+  | Some v when not (Handle.equal v.task.owner t.base.me) -> Runner.ack t.runner acks
+  (* Over since a start held below. *)
+  | Some v when not (Owed.open_ v) -> Runner.ack t.runner acks
+  | Some v when Task.status v.task <> Task.Todo && v.task.hosted.session <> None -> ignore (resume t v ~prompt:None ~acks)
+  | Some v -> (
+      let claim () =
+        (* Todo with a session recorded (reopened): a new one is started. The
+           old one is cleared first, or a start held after the claim would
+           find it and resume it. *)
+        let cleared =
+          v.task.hosted.session = None
+          || Option.is_some
+               (Host_ctx.errors t.base "clear the earlier session" (C.As_host.update_hosted t.base.poster p task [ Hosted.Set_session None ]))
+        in
+        if not cleared then `Later
+        else if Option.is_some (Host_ctx.errors t.base "claim" (C.claim t.base.client p task ~steal:false)) then `Go
+        else `No
+      in
+      match match Task.status v.task with Task.Todo when v.leaf -> claim () | _ -> `Go with
+      | `No -> Runner.ack t.runner acks
+      | `Later -> hold t acks
+      | `Go -> (
+          match ((t.agents ()).workdir task, (t.agents ()).link_for task) with
+          (* Said by [workdir]; tried again, for a person to put it right. *)
+          | Error _, _ -> hold t acks
+          | _, None ->
+              t.base.log (Printf.sprintf "%s: no agent to run it now" (Id.to_string task));
+              hold t acks
+          | Ok cwd, Some link -> (
+              match Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"" with
+              | Error Gone -> hold t acks
+              | Error Refused -> Runner.ack t.runner acks
+              | Ok s ->
+                  (* Before the first prompt, what became of its earlier work
+                     (coalesce-4c: where to start from, so first). *)
+                  let earlier = (t.earlier ()).check ~fresh:true v in
+                  Runner.enqueue s (Sessions.item ~acks ?on_taken:(Option.map snd earlier) (first_prompt t v earlier)))))
 
 (* The session asked for earlier ({!Waiting.want_resume}), its task as it is
    now: its question may have been closed since, e.g. by the attach
