@@ -101,6 +101,11 @@ val ending : t -> ending Eio.Promise.t
 (** The relay's channel, once a hello named it. *)
 val channel : t -> string option
 
+(** The connection up now, by its number: one more at each hello, so the
+    same number twice is one connection all along. [None] while it is down
+    (being reopened) or the channel has ended. *)
+val connection : t -> int option
+
 (** Send one message to the agent (numbered, and kept until a hello
     confirms it). *)
 val send : t -> json -> unit

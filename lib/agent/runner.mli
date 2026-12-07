@@ -94,9 +94,21 @@ val drop_kept : t -> Id.t -> unit
 
 (** {1 The turns an earlier run left running} *)
 
+(** How such a turn ended, for this run: its response came; it was lost
+    (its agent gone, or given up); or its agent is idle and no response
+    came, so none will (p313z66r). *)
+type earlier_end = [ `Response | `Lost | `Idle ]
+
 (** At start: each turn the saved state has in flight, awaited by an owner
-    of its own that asks for its link and gives it up after [timeout]. *)
-val await_earlier_turns : t -> timeout:float -> unit
+    of its own that asks for its link, looks every [every] seconds whether
+    its agent is idle ({!Agents.t}'s [idle], twice in a row), and gives it
+    up after [timeout]. *)
+val await_earlier_turns : t -> timeout:float -> every:float -> unit
+
+(** What such a turn of [task] delivered, kept from the inbox while its
+    session was to be resumed after an idle agent: handled again from now.
+    Nothing while the turn is awaited or the resume still to come. *)
+val release_delivered : t -> Id.t -> unit
 
 (** The response to such a turn, come as a stale one. *)
 val on_stale : t -> task:Id.t -> Yojson.Safe.t -> Yojson.Safe.t -> unit
@@ -105,7 +117,7 @@ val on_stale : t -> task:Id.t -> Yojson.Safe.t -> Yojson.Safe.t -> unit
 val end_stale : t -> Id.t -> unit
 
 (** Such a turn of [task], if any, until it ends. *)
-val stale_turn : t -> Id.t -> unit Eio.Promise.t option
+val stale_turn : t -> Id.t -> earlier_end Eio.Promise.t option
 
 (** Such a turn in the workstream of [root], still awaited. *)
 val stale_turn_in : t -> root_of:(Id.t -> Id.t) -> Id.t -> bool

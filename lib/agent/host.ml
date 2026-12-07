@@ -75,6 +75,7 @@ type t = {
   notify : Notify.t;  (** what is done with each notification (Notify) *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   stale_timeout : float;  (** how long an earlier run's turn is awaited at most *)
+  stale_every : float;  (** how often its agent is looked at meanwhile: idle, or not *)
       (** with sandboxes, after each turn: export and push the work of the
           session's workstream's tasks that are done (SPEC §10.4, Code) *)
   sessions : Sessions.t;  (** the registry (Sessions) *)
@@ -180,7 +181,7 @@ let migrate_state ~log ~legacy (sb : sandboxes) =
       with Sys_error e -> log ("renaming the mirror: " ^ e)
   end
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?(fetch_retry = (30., 300.)) ?collect_hold ?(retry_every = 15.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(stale_every = 15.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?(fetch_retry = (30., 300.)) ?collect_hold ?(retry_every = 15.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* Step 3.0's shadow, once made (below, with the sandboxes): asked by
      the reconciler's gate, poked by a turn's end and an export's outcome. *)
@@ -351,6 +352,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
       notify;
       poke;
       stale_timeout;
+      stale_every;
       sessions;
       visit_end;
       waiting;
@@ -537,7 +539,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
          or an earlier host's: from the start time, in milliseconds. *)
       let epochs = Epoch.generator ~now:Unix.gettimeofday in
       (* The turns an earlier run left running, each with its owner. *)
-      Runner.await_earlier_turns t.runner ~timeout:stale_timeout;
+      Runner.await_earlier_turns t.runner ~timeout:stale_timeout ~every:stale_every;
       let on_stale ~task id msg = Runner.on_stale t.runner ~task id msg in
       (* The server's identity (bcne8w4x): whose sandboxes are ours. An
          older server gives none: nothing is ours, nothing is stopped or
@@ -845,6 +847,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
           answers = true;
           link_for = Attach_links.link_for links;
           owed_in = Attach_links.owed_in links;
+          idle = Attach_links.idle links;
           workdir = (fun _ -> Ok "/workspace");
           after_turn = (fun _ -> poke_shadow ());
           finished = (fun _ _ -> ());
@@ -982,6 +985,26 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
           if v.task.hosted.session <> None && not (Sessions.mem t.sessions v.task.id) then
             ignore (Starts.resume_session t.starts v ~prompt:None ~acks:[]))
         l);
+  (* What an earlier run's turn delivered, kept until its session's resume
+     (p313z66r): handled here at once, while that session is registered. The
+     inbox looks again a second later: the session may have ended with its
+     agent by then (its question asked, its sandbox suspended), and the
+     assignment would start another. Not read: left to the inbox. *)
+  let release task =
+    match Delivery.delivered_on t.delivery task with
+    | [] -> ()
+    | ids ->
+        let l =
+          match C.inbox ~project:config.project client with
+          | Ok l -> List.filter (fun (n : Notification.t) -> List.mem n.id ids) l
+          | Error e ->
+              log (Format.asprintf "%s: what its earlier turn delivered: %a" (Id.to_string task) C.pp_error e);
+              []
+        in
+        Runner.release_delivered t.runner task;
+        (* Not released (still awaited, or to be resumed): not started. *)
+        List.iter (fun n -> if Delivery.start t.delivery n then handle_guarded t n) l
+  in
   (* Held notifications, handled again from time to time. *)
   Eio.Fiber.fork_daemon ~sw (fun () ->
       let rec retry () =
@@ -990,7 +1013,16 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
         (* Sessions of an earlier run whose agent was not reachable yet. *)
         let pending = Waiting.take_resumes t.waiting in
         List.iter
-          (fun task -> if not (Sessions.mem t.sessions task) then Starts.resume_pending t.starts task)
+          (fun task ->
+            (* Each guarded: one that fails loses none of the others, and
+               is asked for again unless another fiber (the inbox's)
+               registered the session meanwhile. *)
+            (try if not (Sessions.mem t.sessions task) then Starts.resume_pending t.starts task with
+            | (Eio.Cancel.Cancelled _ | Lease_lost _ | Agent_exited _) as e -> raise e
+            | e ->
+                t.log (Printf.sprintf "%s: to resume: %s" (Id.to_string task) (Printexc.to_string e));
+                if not (Sessions.mem t.sessions task) then Waiting.want_resume t.waiting task);
+            release task)
           pending;
         List.iter (handle_guarded t) (Delivery.take_held t.delivery);
         retry ()

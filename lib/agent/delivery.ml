@@ -114,8 +114,10 @@ let await_retry t ~clock ~every =
 
 let note_delivered t id task = Hashtbl.replace t.delivered id task
 
+let delivered_on t task = Hashtbl.fold (fun id task' acc -> if Id.equal task task' then id :: acc else acc) t.delivered []
+
 let settle_delivered t task ~ended =
-  let ids = Hashtbl.fold (fun id task' acc -> if Id.equal task task' then id :: acc else acc) t.delivered [] in
+  let ids = delivered_on t task in
   List.iter (Hashtbl.remove t.delivered) ids;
   if ended then ack t ids
 

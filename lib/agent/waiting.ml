@@ -28,6 +28,8 @@ let put_back t task text =
 let waiting t = Hashtbl.fold (fun task _ acc -> task :: acc) t.waiting []
 let want_resume t task = Hashtbl.replace t.pending task ()
 
+let resume_wanted t task = Hashtbl.mem t.pending task
+
 let take_resumes t =
   let l = Hashtbl.fold (fun task () acc -> task :: acc) t.pending [] in
   Hashtbl.reset t.pending;

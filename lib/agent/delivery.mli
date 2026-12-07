@@ -52,6 +52,10 @@ val await_retry : t -> clock:float Eio.Time.clock_ty Eio.Resource.t -> every:flo
     may still end. *)
 val note_delivered : t -> string -> Id.t -> unit
 
+(** What the turn an earlier run left running on [task] delivered, not
+    settled yet: the notifications' ids. *)
+val delivered_on : t -> Id.t -> string list
+
 (** That turn is over: what it delivered is acknowledged ([ended]: its
     response came), or handled again (it was lost). *)
 val settle_delivered : t -> Id.t -> ended:bool -> unit

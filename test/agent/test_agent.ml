@@ -321,7 +321,7 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
   (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
-let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_timeout ?push_wait ?push_retry ?(fetch_retry = (0.2, 1.)) ?legacy_state_file ?collect_hold ~sw ~client config stop =
+let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_timeout ?(stale_every = 0.5) ?push_wait ?push_retry ?(fetch_retry = (0.2, 1.)) ?legacy_state_file ?collect_hold ~sw ~client config stop =
   let server, _ = !last_server in
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
@@ -331,7 +331,7 @@ let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_ti
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ?retry_every ?profile_interval ?stale_timeout ?push_wait ?push_retry ~fetch_retry ?legacy_state_file ?collect_hold ~log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?retry_every ?profile_interval ?stale_timeout ~stale_every ?push_wait ?push_retry ~fetch_retry ?legacy_state_file ?collect_hold ~log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () ->
           Eio.Promise.await stop;
@@ -1090,6 +1090,7 @@ type fake = {
   mutable busy : (string * Yojson.Safe.t) list;  (** a sandbox's busy answer, by id; when absent, whether its agent is in a turn ([prompts]) *)
   mutable busy_route : bool;  (** the busy route exists (abscind since pt6w50dr) *)
   mutable on_busy : string -> unit;  (** called with the id after a busy read is answered *)
+  mutable drop : string -> unit;  (** drops the connection of the host attached to a sandbox, by id *)
   mutable on_export : string -> unit;
       (** called with the id in an export, after its commitDirty commit and
           before the bundle: a turn racing it *)
@@ -1136,6 +1137,7 @@ type relay_agent = {
       (** the prompts relayed to the agent and not answered, by id: busy, as
           agentd counts a turn in progress. Cleared as the agent answers, a
           host attached or not, or exits *)
+  mutable drop : unit -> unit;  (** drops the connection attached, if any *)
 }
 
 let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspend = true) ?export_gate ?import_gate ?agent ?workspaces f =
@@ -1143,7 +1145,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None; exit_ends = false } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; drop = ignore; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None; exit_ends = false } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1249,6 +1251,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
             last_host = 0;
             pending = Hashtbl.create 4;
             prompts;
+            drop = ignore;
           }
         in
         Hashtbl.replace agents id a;
@@ -1269,7 +1272,11 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
             `Stop_daemon);
         a
   in
+  fake.drop <- (fun id -> Option.iter (fun (a : relay_agent) -> a.drop ()) (Hashtbl.find_opt agents id));
   let relay_session (a : relay_agent) ic oc =
+    let dropped, drop = Eio.Promise.create () in
+    a.drop <- (fun () -> ignore (Eio.Promise.try_resolve drop ()));
+    Eio.Fiber.first (fun () -> Eio.Promise.await dropped) @@ fun () ->
     let module W = Coalesce_agent.Websocket in
     let ws =
       W.For_tests.server ~reader:ic ~write:(fun s ->
@@ -10769,6 +10776,167 @@ let test_host_silent_first_prompt () =
   Eio.Promise.resolve stopper3 ()
 
 
+(* p313z66r: an earlier run's turn whose response never comes, its agent
+   idle: given up once two reads in a row say so, long before the timeout,
+   and its session resumed. *)
+let idle_sandbox a = "abscind-demo-" ^ Id.to_string a
+let idle_said m = Watchdog.said_since m "its agent is idle and no response came; given up"
+let sessions_opened lines = List.length (List.filter (fun l -> contains l "session fake-") (lines ()))
+
+(* A first host stopped in its agent's first prompt, taken in silence: as
+   one that stopped before sending it, but for the control plane, busy
+   unless told otherwise. Its notification (the assignment) is unread.
+   [f]: with the second host awaiting that turn. *)
+let with_first_prompt_unsent ?(stale_every = 0.2) f =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, agent, state_file, lines, has = sandboxed_fake ~tmp ~env:[ ("FAKE_ACP_SILENT_BEGIN", "1") ] () in
+  with_control ~agent @@ fun fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file; follow = 1. }; repo = None; permissions = policy `Allow }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "taken in silence" (fun () -> has "silent begin fake-1");
+  Eio.Promise.resolve stopper1 ();
+  released admin bob;
+  let m = Watchdog.mark () in
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~stale_every ~retry_every:0.5 ~sw ~client:bob_c config stop2;
+  eventually "its turn awaited" (fun () -> Watchdog.said_since m "waiting for the turn an earlier run started");
+  f ~sw ~admin ~bob_c ~fake ~lines ~has ~m a;
+  Eio.Promise.resolve stopper2 ()
+
+(* What decides nothing: a busy agent, an answer that cannot tell, one idle
+   read alone, and idle reads with the connection down.
+   Then idle: its first prompt, in the same session, and the assignment
+   acknowledged. *)
+let test_idle_first_prompt () =
+  with_first_prompt_unsent @@ fun ~sw:_ ~admin:_ ~bob_c ~fake ~lines ~has ~m a ->
+  let id = idle_sandbox a in
+  let reads () = List.length (List.filter (( = ) ("BUSY " ^ id)) fake.calls) in
+  let awaited what n =
+    let before = reads () in
+    eventually (what ^ ": read") (fun () -> reads () >= before + n);
+    Alcotest.(check bool) (what ^ ": still awaited") false (idle_said m || has "prompt fake-1")
+  in
+  awaited "in its turn" 4;
+  fake.busy <- [ (id, `Null) ];
+  awaited "not known" 4;
+  fake.on_busy <- (fun i -> if i = id then fake.busy <- [ (id, `Bool (List.assoc_opt id fake.busy = Some (`Bool false))) ]);
+  awaited "idle every other read" 6;
+  fake.on_busy <- (fun i -> if i = id then fake.drop id);
+  fake.busy <- [ (id, `Bool false) ];
+  awaited "its connection dropped after each read" 3;
+  fake.on_busy <- ignore;
+  eventually "its first prompt" (fun () -> has "prompt fake-1: begin");
+  Alcotest.(check bool) "found idle" true (idle_said m);
+  Alcotest.(check bool) "not told to continue" false (has "left off");
+  eventually "the assignment acknowledged" (fun () -> ok (C.inbox bob_c) = []);
+  Alcotest.(check int) "one session" 1 (sessions_opened lines)
+
+(* The connection dropped after an idle read, and up again before the next:
+   each is the first on its connection, so none decides, until two are on
+   the same one. *)
+let test_idle_reconnected () =
+  with_first_prompt_unsent ~stale_every:1.5 @@ fun ~sw ~admin:_ ~bob_c:_ ~fake ~lines ~has ~m a ->
+  let id = idle_sandbox a in
+  let idle = ref 0 in
+  fake.on_busy <-
+    (fun i ->
+      if i = id then begin
+        incr idle;
+        if !idle <= 2 then
+          Eio.Fiber.fork_daemon ~sw (fun () ->
+              Eio.Time.sleep (clock ()) 0.2;
+              fake.drop id;
+              `Stop_daemon)
+      end);
+  fake.busy <- [ (id, `Bool false) ];
+  eventually "a third idle read" (fun () -> !idle >= 3);
+  Alcotest.(check int) "just that" 3 !idle;
+  Eio.Time.sleep (clock ()) 0.3;
+  Alcotest.(check bool) "still awaited" false (idle_said m || has "prompt fake-1");
+  eventually "its first prompt" (fun () -> has "prompt fake-1: begin");
+  Alcotest.(check bool) "found idle" true (idle_said m);
+  Alcotest.(check int) "one session" 1 (sessions_opened lines)
+
+(* Told to stop while its turn was awaited: told so, not resumed. *)
+let test_idle_stopped () =
+  with_first_prompt_unsent @@ fun ~sw:_ ~admin ~bob_c:_ ~fake ~lines ~has ~m a ->
+  ignore (ok (C.cancel admin "demo" a ~reason:"no shed"));
+  eventually "its stop queued" (fun () -> has "cancel");
+  fake.busy <- [ (idle_sandbox a, `Bool false) ];
+  eventually "told to stop" (fun () -> has "Stop working");
+  Alcotest.(check bool) "found idle" true (idle_said m);
+  eventually "its handoff" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Handoff) (ok (C.entries admin "demo" (Entry.Task a))));
+  Alcotest.(check bool) "no first prompt" false (has "prompt fake-1: begin");
+  Alcotest.(check int) "one session" 1 (sessions_opened lines)
+
+(* Its task done meanwhile: the session closed, nothing prompted. *)
+let test_idle_done () =
+  with_first_prompt_unsent @@ fun ~sw:_ ~admin:_ ~bob_c ~fake ~lines ~has ~m a ->
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  fake.busy <- [ (idle_sandbox a, `Bool false) ];
+  eventually "closed" (fun () -> Watchdog.said_since m "session closed");
+  Alcotest.(check bool) "nothing prompted" false (has "prompt fake-1");
+  Alcotest.(check int) "one session" 1 (sessions_opened lines)
+
+(* A session already prompted, its next prompt recorded and no response to
+   come. [`Continue]: the prompt delivered nothing, told to continue.
+   [`Message]: it delivered a reply, told again. [`Waiting]: its question
+   waits on someone, told nothing until the reply. *)
+let test_idle_prompted case () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, agent, state_file, lines, has = sandboxed_fake ~tmp () in
+  with_control ~agent @@ fun fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file; follow = 1. }; repo = None; permissions = policy `Allow }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop1, stopper1 = Eio.Promise.create () in
+  (* Never suspended while its question waits: the same agent throughout. *)
+  fake.on_put <- (fun key -> fake.refuse_suspend <- List.init 1000 (fun _ -> "abscind-" ^ String.map (function '/' -> '-' | c -> c) key));
+  run_host ~sw ~client:bob_c config stop1;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let m = Watchdog.mark () in
+  eventually "its question" (fun () -> (ok (C.task admin "demo" a)).task.waiting <> None);
+  eventually "its turn over" (fun () -> Watchdog.said_since m "turn ended");
+  eventually "nothing unread" (fun () -> ok (C.inbox bob_c) = []);
+  Eio.Promise.resolve stopper1 ();
+  released admin bob;
+  if case <> `Waiting then answer admin a "Blue.";
+  let acks = if case = `Message then List.map (fun (n : V1.Notification.t) -> n.id) (ok (C.inbox bob_c)) else [] in
+  if case = `Message then Alcotest.(check bool) "the reply, unread" true (acks <> []) else ignore (ok (C.ack bob_c `All));
+  (match Yojson.Safe.from_file state_file with
+  | `Assoc l ->
+      Yojson.Safe.to_file state_file
+        (`Assoc
+           (List.map
+              (function
+                | k, `Assoc r when k = Id.to_string a ->
+                    let r = List.filter (fun (f, _) -> f <> "prompt" && f <> "acks") r in
+                    (k, `Assoc (("prompt", `String "\"1:99\"") :: ("acks", `List (List.map (fun i -> `String i) acks)) :: r))
+                | x -> x)
+              l))
+  | _ -> Alcotest.fail "no state file");
+  let m = Watchdog.mark () in
+  let stop2, stopper2 = Eio.Promise.create () in
+  run_host ~stale_every:0.2 ~retry_every:0.5 ~sw ~client:bob_c config stop2;
+  eventually "found idle" (fun () -> idle_said m);
+  (match case with
+  | `Continue -> eventually "told to continue" (fun () -> has "left off")
+  | `Message -> eventually "told the reply again" (fun () -> has "Blue.")
+  | `Waiting ->
+      Eio.Time.sleep (clock ()) 2.;
+      Alcotest.(check int) "told nothing" 1 (List.length (List.filter (fun l -> contains l "prompt fake-1") (lines ())));
+      answer admin a "Blue.";
+      eventually "told the reply" (fun () -> has "Blue."));
+  eventually "nothing unread" (fun () -> ok (C.inbox bob_c) = []);
+  Alcotest.(check int) "one session" 1 (sessions_opened lines);
+  Eio.Promise.resolve stopper2 ()
+
 (* An attach's epoch at [n] ms: from a generator of its own, started then
    (half a millisecond in, so that no rounding gives n - 1). *)
 let epoch_at n = Coalesce_agent.Epoch.(next (generator ~now:(fun () -> (float n +. 0.5) /. 1000.)))
@@ -12927,6 +13095,13 @@ let () =
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
           Alcotest.test_case "restart in a turn" `Quick test_host_sandboxes_restart;
           Alcotest.test_case "a session resumed before its first prompt (e9qa1d9t)" `Quick test_host_resume_unprompted;
+          Alcotest.test_case "idle, no response: its first prompt (p313z66r)" `Quick test_idle_first_prompt;
+          Alcotest.test_case "idle, no response: its connection reopened" `Quick test_idle_reconnected;
+          Alcotest.test_case "idle, no response: told to stop meanwhile" `Quick test_idle_stopped;
+          Alcotest.test_case "idle, no response: its task done meanwhile" `Quick test_idle_done;
+          Alcotest.test_case "idle, no response: told to continue" `Quick (test_idle_prompted `Continue);
+          Alcotest.test_case "idle, no response: a reply told again" `Quick (test_idle_prompted `Message);
+          Alcotest.test_case "idle, no response: its question waits" `Quick (test_idle_prompted `Waiting);
           Alcotest.test_case "a first prompt taken in silence (e9qa1d9t)" `Quick test_host_silent_first_prompt;
           Alcotest.test_case "the saved state's prompted (e9qa1d9t)" `Quick test_host_state_prompted;
           Alcotest.test_case "the code in, following main" `Quick (host_code ~forge:true);

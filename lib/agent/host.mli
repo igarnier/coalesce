@@ -84,7 +84,9 @@ val agent_lines : ?prefix:string -> (string -> unit) -> string -> unit
     exiting): its lease taken and renewed, its sandboxes reconciled (with
     sandboxes), its notifications handled (long-polled, held ones retried),
     its profile followed. [stale_timeout]: how long a turn an earlier run
-    left running is awaited (default 30 minutes). [push_wait]: how long a
+    left running is awaited (default 30 minutes). [stale_every]: how often
+    its agent is looked at meanwhile, to give it up sooner once idle
+    (default 15 s, p313z66r). [push_wait]: how long a
     review waits for its round's push before the host says so (default 30
     minutes, e576j2md). [git_ceiling]: the longest a git command of the
     mirror may run (default an hour, 28c7mr40). [push_retry]: the backoff
@@ -107,6 +109,7 @@ val run :
   ?legacy_state_file:string ->
   ?profile_interval:float ->
   ?stale_timeout:float ->
+  ?stale_every:float ->
   ?push_wait:float ->
   ?git_ceiling:float ->
   ?push_retry:float * float * float ->

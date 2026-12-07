@@ -25,6 +25,10 @@ type t = {
       (** before each prompt of a workstream [root]'s own session: the
           branches owed to its sandbox there, else why not (ckp0nwm0;
           Attach_links.owed_in); always [Ok ()] without sandboxes *)
+  idle : Id.t -> channel:string -> [ `Idle of int | `Not_idle ];
+      (** whether nothing of the agent on [channel] runs, for the task's
+          sandbox, read now ({!Attach_links.idle}); always [`Not_idle]
+          without sandboxes *)
   workdir : Id.t -> (string, string) result;  (** a session's working directory *)
   after_turn : Sessions.session -> unit;  (** after each turn (the exports) *)
   finished : Sessions.session -> Task_view.t -> unit;  (** once its task is done (the integration) *)

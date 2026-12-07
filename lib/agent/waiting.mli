@@ -27,6 +27,9 @@ val waiting : t -> Id.t list
     again then ({!Starts.resume_pending}). *)
 val want_resume : t -> Id.t -> unit
 
+(** Whether it is among those still to resume. *)
+val resume_wanted : t -> Id.t -> bool
+
 (** Those, taken. *)
 val take_resumes : t -> Id.t list
 

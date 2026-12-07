@@ -1610,6 +1610,18 @@ instruction to work on it; questions and answers go through the board
     run), and gives the turn up after 30 minutes. Once the turn has ended,
     the host forgets its prompt, so a later restart does not await it
     again.
+    The response may never come: the earlier host received it and stopped
+    before recording it, or stopped before sending the prompt it had
+    recorded. So the new host also asks the control plane, every 15
+    seconds, whether anything of that agent still runs (*busy*; a turn
+    waiting for a permission does). Two answers in a row that nothing does,
+    on one connection to the agent the prompt went to, end the wait. The
+    session is then resumed as after any restart: its first prompt if it
+    was never prompted, else told to continue, unless its own question
+    waits on someone. Only then are the turn's notifications handled again,
+    so the agent may be told something twice, and nothing is lost. An
+    answer that cannot tell ends nothing, nor does a process the agent left
+    running: the 30 minutes remain.
 - **Integration** (local mode; with sandboxes, *Code out* below): after
   each turn the host looks at the session's task.
   Once it is done (`eff = done`, including through subtasks), the host

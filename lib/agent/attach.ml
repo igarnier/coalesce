@@ -73,6 +73,7 @@ type t = {
   state : state;
   ticket : int;  (** This attach's, in [state.taken] while it lives. *)
   mutable greeted : bool;  (** A hello came on this attach. *)
+  mutable connection : int;  (** The connections whose hello was taken, counted. *)
   mutable seen : int;
       (** The highest seq this attach delivered: a frame at or below it,
           sent again on a reconnect, is not delivered twice. This relies
@@ -120,6 +121,7 @@ let resource t =
 
 let ending t = fst t.ending
 let channel t = t.state.channel
+let connection t = if t.ws = None || Eio.Promise.is_resolved (fst t.ending) then None else Some t.connection
 
 (* The sandbox's state left for the next attach; only by this one, if it
    still holds it. *)
@@ -308,6 +310,7 @@ let handle_hello t ws hello =
       if confirms_nothing then `Confirms_nothing t.unconfirmed_bytes
       else (
         t.ws <- Some ws;
+        t.connection <- t.connection + 1;
         Queue.iter (fun (_, frame) -> write t frame) t.unconfirmed;
         `Same))
 
@@ -518,6 +521,7 @@ let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout =
       confirmed = 0;
       progressed = false;
       odd_ack_said = false;
+      connection = 0;
       max_unconfirmed;
       confirming = false;
       incoming = Eio.Stream.create max_int;

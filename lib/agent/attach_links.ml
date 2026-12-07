@@ -56,6 +56,7 @@ type t = {
   ctx : ctx;
   links : (slot, Sessions.link) Hashtbl.t;
   sandbox_of : (slot, string) Hashtbl.t;  (** a live link's sandbox, by id: set as it is handed out *)
+  attached : (slot, Attach.t) Hashtbl.t;  (** a live link's attach, with it *)
   code_locks : (slot, Eio.Mutex.t) Hashtbl.t;
       (** a sandbox's code changed by one fiber at a time (ckp0nwm0): the
           attach's and the follow's seeds, and the gate's {!owed_in} *)
@@ -75,6 +76,7 @@ let create ctx =
     ctx;
     links = Hashtbl.create 8;
     sandbox_of = Hashtbl.create 8;
+    attached = Hashtbl.create 8;
     code_locks = Hashtbl.create 8;
     fetched_absent = Hashtbl.create 8;
     attaching = Hashtbl.create 4;
@@ -514,7 +516,8 @@ let attach t ((kind, task) : slot) =
                   (match Hashtbl.find_opt t.links (kind, task) with
                   | Some l when l == link ->
                       Hashtbl.remove t.links (kind, task);
-                      Hashtbl.remove t.sandbox_of (kind, task)
+                      Hashtbl.remove t.sandbox_of (kind, task);
+                      Hashtbl.remove t.attached (kind, task)
                   | _ -> ());
                   ctx.on_link_end ~root:task ~exited link why;
                   `Stop_daemon);
@@ -544,7 +547,8 @@ let attach t ((kind, task) : slot) =
               | Ok () ->
                   if link.alive then begin
                     Hashtbl.replace t.links (kind, task) link;
-                    Hashtbl.replace t.sandbox_of (kind, task) r.id
+                    Hashtbl.replace t.sandbox_of (kind, task) r.id;
+                    Hashtbl.replace t.attached (kind, task) a
                   end;
                   Some link))
 
@@ -582,3 +586,21 @@ let link_for t task =
                 `Stop_daemon)
           end;
           None)
+
+(* The sandbox is the one the prompt went to only if its link is on that
+   prompt's channel: the slot is the task's now, and may have changed. The
+   connection up before the read and the same after it: while it is down,
+   the relay keeps a response that this host has not seen. *)
+let idle t task ~channel =
+  match slot_for t.ctx task with
+  | None -> `Not_idle
+  | Some slot -> (
+      match (Hashtbl.find_opt t.links slot, Hashtbl.find_opt t.sandbox_of slot, Hashtbl.find_opt t.attached slot) with
+      | Some l, Some id, Some a when l.alive && l.conn = channel -> (
+          match Attach.connection a with
+          | None -> `Not_idle
+          | Some n -> (
+              match Control_plane.busy t.ctx.control id with
+              | `Busy (Some false) when Attach.connection a = Some n -> `Idle n
+              | `Busy _ | `Not_found | `Failed _ -> `Not_idle))
+      | _ -> `Not_idle)
