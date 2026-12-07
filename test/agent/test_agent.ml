@@ -1087,7 +1087,7 @@ type fake = {
   mutable calls : string list;  (** "PUT key", "DELETE id keep", newest first *)
   mutable on_put : string -> unit;  (** called with a PUT's key before it is answered (7b2's order) *)
   mutable refuse_put : string list;  (** keys whose next create is refused (once per occurrence), nothing made *)
-  mutable busy : (string * Yojson.Safe.t) list;  (** a sandbox's busy answer, by id ([`Bool false] when absent) *)
+  mutable busy : (string * Yojson.Safe.t) list;  (** a sandbox's busy answer, by id; when absent, whether its agent is in a turn ([prompts]) *)
   mutable busy_route : bool;  (** the busy route exists (abscind since pt6w50dr) *)
   mutable on_busy : string -> unit;  (** called with the id after a busy read is answered *)
   mutable on_export : string -> unit;
@@ -1132,6 +1132,10 @@ type relay_agent = {
   pending : (string, string) Hashtbl.t;
       (** the agent's requests the host has not answered, by id: sent again
           on every attach, as abscind's relay does *)
+  prompts : (string, unit) Hashtbl.t;
+      (** the prompts relayed to the agent and not answered, by id: busy, as
+          agentd counts a turn in progress. Cleared as the agent answers, a
+          host attached or not, or exits *)
 }
 
 let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspend = true) ?export_gate ?import_gate ?agent ?workspaces f =
@@ -1215,13 +1219,23 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
         Eio.Flow.close child_in;
         Eio.Flow.close child_out;
         let lines = Eio.Stream.create max_int in
+        let prompts = Hashtbl.create 4 in
+        let answered line =
+          match Yojson.Safe.from_string line with
+          | `Assoc l when not (List.mem_assoc "method" l) ->
+              Option.iter (fun id -> Hashtbl.remove prompts (Yojson.Safe.to_string id)) (List.assoc_opt "id" l)
+          | _ | (exception Yojson.Json_error _) -> ()
+        in
         Eio.Fiber.fork_daemon ~sw (fun () ->
             let r = Eio.Buf_read.of_flow from_child ~max_size:(16 * 1024 * 1024) in
             (try
                while true do
-                 Eio.Stream.add lines (Some (Eio.Buf_read.line r))
+                 let line = Eio.Buf_read.line r in
+                 answered line;
+                 Eio.Stream.add lines (Some line)
                done
              with End_of_file | Eio.Io _ -> ());
+            Hashtbl.reset prompts;
             Eio.Stream.add lines None;
             `Stop_daemon);
         let a =
@@ -1234,6 +1248,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
             epoch = 0;
             last_host = 0;
             pending = Hashtbl.create 4;
+            prompts;
           }
         in
         Hashtbl.replace agents id a;
@@ -1297,6 +1312,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
                   (* An answer to one of the agent's requests. *)
                   (match (member "id" msg, member "method" msg) with
                   | (`Int _ | `String _) as id, `Null -> Hashtbl.remove a.pending (j id)
+                  | id, `String "session/prompt" -> Hashtbl.replace a.prompts (j id) ()
                   | _ -> ());
                   Eio.Flow.copy_string (j msg ^ "\n") a.stdin
               | _ -> ());
@@ -1400,7 +1416,8 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           r
       | `GET, [ "v1"; "sandboxes"; id; "busy" ] ->
           fake.calls <- ("BUSY " ^ id) :: fake.calls;
-          let b = Option.value (List.assoc_opt id fake.busy) ~default:(`Bool false) in
+          let in_turn = match Hashtbl.find_opt agents id with Some a -> Hashtbl.length a.prompts > 0 | None -> false in
+          let b = Option.value (List.assoc_opt id fake.busy) ~default:(`Bool in_turn) in
           let r = respond 200 (Some (`Assoc [ ("busy", b); ("activity", `Null) ])) in
           fake.on_busy id;
           r
@@ -6961,7 +6978,9 @@ let test_host_restart_after_complete () =
   Eio.Promise.resolve stopper1 ();
   released admin bob;
   let stop2, stopper2 = Eio.Promise.create () in
-  run_host ~stale_timeout:4. ~sw ~client:bob_c config stop2;
+  (* Given up with its agent still in it: its sandbox is busy until it
+     ends, and a later pass exports (30 s apart by default). *)
+  run_host ~profile_interval:0.5 ~stale_timeout:4. ~sw ~client:bob_c config stop2;
   eventually "the new host pushes the work" (fun () -> exported_typed admin a);
   (* The awaited turn, with no session and nothing attaching, given up by
      its own timer: its saved prompt cleared, for no later run to await. *)
