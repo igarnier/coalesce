@@ -5029,8 +5029,10 @@ let told_earlier admin a short =
    was merged (a merge commit, no forge) and is gone from the repository.
    Its agent's first prompt leads with what became of it, before the
    protocol; it is told once (the mark), not again when its session is
-   resumed; and its new work, started from the base, is pushed. *)
-let test_host_earlier_work () =
+   resumed; an agent that cannot resume has a new session after its
+   sandbox was suspended, which knows nothing, and is told again; and its
+   new work, started from the base, is pushed. *)
+let test_host_earlier_work ~resume () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let q = Filename.quote and out = sh_out in
   let origin, work = project_repository ~tmp admin in
@@ -5039,7 +5041,7 @@ let test_host_earlier_work () =
   let short = merged_round admin ~work a in
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
-  let base, lines, has = fake_host ~tmp () in
+  let base, lines, has = fake_host ~resume ~tmp () in
   with_control ~agent:(base.argv, base.env) ~workspaces @@ fun _ control ->
   let config =
     {
@@ -5050,6 +5052,7 @@ let test_host_earlier_work () =
   in
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
+  let m = Watchdog.mark () in
   run_host ~sw ~client:bob_c config stop;
   let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a) in
   eventually "the agent's question" (fun () -> has "begin");
@@ -5069,14 +5072,18 @@ let test_host_earlier_work () =
     (v.task.hosted.session <> None
     && List.exists (function Hosted.Told.Earlier_work _ -> true | _ -> false) (Hosted.Told.elements v.task.hosted.told));
   (* The agent starts afresh from the base (its branch rewritten: it is no
-     longer pushed), then is resumed by the answer and finishes. *)
+     longer pushed), its sandbox suspended while its question waits, then
+     is resumed by the answer and finishes. The suspension waited for: an
+     answer before it finds the first session still there. *)
   sh (Printf.sprintf "cd %s && git reset -q --hard refs/remotes/upstream/main && echo door > door && git add door && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Door" (q dir));
+  eventually ~timeout:40. "suspended, its session ended" (fun () -> Watchdog.said_since m (Id.to_string a ^ ": session ended with its agent"));
   answer admin a "Blue.";
   let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
   eventually "the permission question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ()));
   ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
   eventually "done, exported" (fun () -> status admin a = "done" && exported_typed admin a);
-  Alcotest.(check int) "told once" 1 (List.length (told ()));
+  Alcotest.(check bool) "its session resumed, if it can" resume (has "resume fake-1");
+  Alcotest.(check int) "told once a session" (if resume then 1 else 2) (List.length (told ()));
   Alcotest.(check string) "only the new work" "Door" (out (Printf.sprintf "git -C %s log --format=%%s main..refs/heads/%s" (q origin) branch));
   Alcotest.(check bool) "no failure said" true (entries_with admin a ~sub:"Push failed" = []);
   Eio.Promise.resolve stopper ()
@@ -10588,8 +10595,8 @@ let test_host_state_prompted () =
   List.iter (fun k -> Alcotest.(check bool) ("took: " ^ k) true (HS.took_kind k)) [ "agent_message_chunk"; "agent_thought_chunk"; "tool_call"; "tool_call_update"; "plan" ];
   List.iter (fun k -> Alcotest.(check bool) ("not took: " ^ k) false (HS.took_kind k)) [ "available_commands_update"; "current_mode_update"; "" ]
 
-let sandboxed_fake ~tmp ?(env = []) () =
-  let base, lines, has = fake_host ~tmp () in
+let sandboxed_fake ~tmp ?resume ?(env = []) () =
+  let base, lines, has = fake_host ?resume ~tmp () in
   let agent = (base.argv, env @ base.env) in
   let state_file = Filename.concat tmp "host-state.json" in
   (base, agent, state_file, lines, has)
@@ -10599,7 +10606,9 @@ let sandboxed_fake ~tmp ?(env = []) () =
    given its first prompt on resume, not told to continue. *)
 let test_host_resume_unprompted () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
-  let base, agent, state_file, lines, has = sandboxed_fake ~tmp () in
+  (* It can resume its session: its sandbox may be suspended before the
+     reply (its question waits), and its agent gone with it. *)
+  let base, agent, state_file, lines, has = sandboxed_fake ~tmp ~resume:true () in
   with_control ~agent @@ fun _fake control ->
   let config =
     { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file; follow = 1. }; repo = None; permissions = policy `Allow }
@@ -12718,7 +12727,8 @@ let () =
           Alcotest.test_case "the state file, named after the principal" `Quick test_state_file_name;
           Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "the branches owed, before every prompt" `Quick test_host_owed_prompt; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held;
           Alcotest.test_case "one task, two sandboxes, in a host" `Quick test_host_two_slots;
-          Alcotest.test_case "the earlier work told, in a host" `Quick test_host_earlier_work; Alcotest.test_case "the six's form: an old session field not resumed" `Quick test_host_old_session_field;
+          Alcotest.test_case "the earlier work told, in a host" `Quick (test_host_earlier_work ~resume:true);
+          Alcotest.test_case "the earlier work told again to a new session" `Quick (test_host_earlier_work ~resume:false); Alcotest.test_case "the six's form: an old session field not resumed" `Quick test_host_old_session_field;
           Alcotest.test_case "reopened after its export, exported again" `Quick test_host_reopened;
           Alcotest.test_case "the code before any session" `Quick test_host_seed_first;
           Alcotest.test_case "the Exporter on its own" `Quick test_exporter;
