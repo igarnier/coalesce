@@ -101,7 +101,11 @@ val agent_lines : ?prefix:string -> (string -> unit) -> string -> unit
     lease is taken, if the new one is absent. The typed value is always
     written (80f2dfbq, B1a): the shadow pass ({!Shadow}) runs each
     [profile_interval]. [retry_every]: how often what waits for an agent is
-    tried again, besides when one becomes reachable (default 15 s). *)
+    tried again, besides when one becomes reachable (default 15 s).
+    [held_wait]: the wait between two attaches to a sandbox whose code
+    cannot be given, the first and the longest (default 15 s and 5 minutes,
+    53fz0s4n, {!Seed_hold.create}); [held_said]: how long that lasts before
+    it is said on the board (default 10 minutes). *)
 val run :
   ?log:(string -> unit) ->
   ?lease_ttl:int ->
@@ -116,6 +120,8 @@ val run :
   ?fetch_retry:float * float ->
   ?collect_hold:float ->
   ?retry_every:float ->
+  ?held_wait:float * float ->
+  ?held_said:float ->
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Resource.t ->
   fs:[> Eio.Fs.dir_ty ] Eio.Path.t ->

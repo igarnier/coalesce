@@ -145,6 +145,10 @@ type t = {
       (** [run]'s clock, for a duration kept in memory (an outage's floor,
           the collector's hold). A time kept across runs (the recreate
           log's) is the wall clock's, [Unix.gettimeofday]. *)
+  code_in : root:Id.t -> record -> Seed_hold.known;
+      (** what is known of the code in a sandbox of the root's, asked once a
+          pass of each of ours ({!Attach_links.code_in}) *)
+  held_said : float;  (** how long its code is not given before it is said *)
   visit_said : (Id.t * int, string list) Hashtbl.t;
       (** a visit sandbox's problems said on the visited task, by its task
           and round, oldest first, at most [Hosted.Told.problems_max]
@@ -317,12 +321,38 @@ let tell_problem t (v : Task_view.t) add k =
   | Ok p -> ignore (tell t v.task.id [ (if add then Hosted.Add_told (Sandbox_problem p) else Hosted.Remove_told (Sandbox_problem p)) ])
   | Error e -> t.log (Printf.sprintf "%s: sandbox problem not told: %s" (Id.to_string v.task.id) e)
 
+(* The host's own problem of a sandbox whose code cannot be given
+   (53fz0s4n), before the record's: the first of those tracked. Only once it
+   has been held for [held_said]: most are over within a minute. [standing]:
+   it was said and not cleared, so it stands until the code is in, whatever
+   is known meanwhile (nothing yet after a restart, a hold that began
+   again). *)
+let with_not_seeded t ~standing (r : record) =
+  match Sandbox_rules.slot_of r with
+  | None -> r
+  | Some s ->
+      let key = Problem_kind.to_string Not_seeded in
+      let add message = { r with problems = { pkey = key; pkind = Not_seeded; message } :: r.problems } in
+      let root = Id.to_string s.task in
+      let whose =
+        match s.purpose with
+        | Work -> Printf.sprintf "no session of the workstream of %s can start" root
+        | Review -> Printf.sprintf "the review of %s cannot start" root
+        | Answer -> Printf.sprintf "the answer on %s cannot start" root
+      in
+      match t.code_in ~root:s.task r with
+      | Seed_hold.Held { since; why } when t.now () -. since >= t.held_said ->
+          add (Printf.sprintf "%s: %s. The host goes on trying." whose why)
+      | Held _ | Not_known -> if standing key then add "" else r
+      | Handed_out -> r
+
 (* What changed in [r]'s problems since they were last reported on [v],
    the work sandbox's carrier (the invariant in sandbox.mli, fzjz78pg):
    said on it. Returns the keys tracked now, for write_problems; writes
    nothing else. *)
 let report_problems t ?refused (v : Task_view.t) (r : record) =
   let reported = List.filter (fun k -> not (is_reassigned_key k)) (told_problems v) in
+  let r = with_not_seeded t ~standing:(fun k -> List.mem k reported) r in
   (* Those tracked: at most the told set's bound for them, less one for
      the host's own (say_root_reassigned's, one a task), the blocking ones first;
      only keys a told mark can hold (bounded text: Hosted.Told.problem).
@@ -525,18 +555,6 @@ let remove t ?(why = "removed") (o : Owned.t) =
   (match outcome with Ok () -> t.log (Printf.sprintf "%s: %s" r.id why) | Error e -> t.log (Printf.sprintf "%s: %s" r.id e));
   outcome
 
-(* The task that carries a workstream's sandbox's field and notes
-   (twfe5hap): its root, if it is a task of ours; else (a root deleted, or
-   another's: rows 5b, 6, 11) its first member. One answer for every
-   writer: the creation, a suspension, a resume, a removal, a recreate's
-   note, a refusal, the sandbox's problems (fzjz78pg). Deterministic: the
-   members in task-id order (Workstreams.members), so the carrier holds
-   from pass to pass while the workstream does. *)
-let carrier t idx root =
-  match Id.Map.find_opt root (Workstreams.views idx) with
-  | Some v when Handle.equal v.task.owner t.me -> Some v
-  | _ -> ( match Workstreams.members idx root with m :: _ -> Some m | [] -> None)
-
 (* A11 (80f2dfbq, 7b2a): a work sandbox that makes a new volume (none
    under its key) on a root with no mark writes its first mark before
    the create ([Host_needs.first_mark]: clean at turn 1, no occupants),
@@ -607,7 +625,7 @@ let make t idx (slot : Sandbox_rules.slot) =
   | (Review | Answer) as purpose -> Option.iter (create t ~purpose) (Id.Map.find_opt task views)
   | Work when not (marked_first t idx task) -> ()
   | Work -> (
-      match carrier t idx task with
+      match Workstreams.carrier idx task with
       | Some v when Id.equal v.task.id task -> create t ~holders ~purpose:Work v
       | Some m -> create t ~root:task ~holders ~purpose:Work m
       | None -> ())
@@ -682,7 +700,7 @@ let max_problem_recreates = 2
    own task (another's, so logged only by [note]'s rule). *)
 let said_on t idx (slot : Sandbox_rules.slot) =
   match slot.purpose with
-  | Work -> Option.fold ~none:slot.task ~some:(fun (v : Task_view.t) -> v.task.id) (carrier t idx slot.task)
+  | Work -> Option.fold ~none:slot.task ~some:(fun (v : Task_view.t) -> v.task.id) (Workstreams.carrier idx slot.task)
   | Review | Answer -> slot.task
 
 let sandbox_name (r : record) = Option.value r.key ~default:r.id
@@ -839,19 +857,19 @@ let execute t idx = function
       (* The task's field speaks of its workstream's sandbox only; from
          the outcome: a suspend not done leaves it as it is (1dqpgk8y),
          and the next pass's plan tries again. *)
-      if done_ && slot.purpose = Work then Option.iter (fun v -> set_field t v (Some Suspended)) (carrier t idx task)
+      if done_ && slot.purpose = Work then Option.iter (fun v -> set_field t v (Some Suspended)) (Workstreams.carrier idx task)
   | Resume (slot, r) -> (
       let task = slot.task in
       match resume t.control r.id with
       | Ok () ->
           t.log (Printf.sprintf "%s: resumed" r.id);
-          if slot.purpose = Work then Option.iter (fun v -> set_field t v (Some Running)) (carrier t idx task)
+          if slot.purpose = Work then Option.iter (fun v -> set_field t v (Some Running)) (Workstreams.carrier idx task)
       | Error e -> t.log (Printf.sprintf "%s: resume: %s" r.id e))
   | Remove o -> (
       (* Cleared only once the deletion is done (1dqpgk8y): one refused
          leaves the sandbox there, and the field with it. *)
       match (remove t o, Sandbox_rules.slot_of (Owned.record o)) with
-      | Ok (), Some { purpose = Work; task } -> Option.iter (fun v -> set_field t v None) (carrier t idx task)
+      | Ok (), Some { purpose = Work; task } -> Option.iter (fun v -> set_field t v None) (Workstreams.carrier idx task)
       | _ -> ())
 
 (* ---------- Kept volumes (xjqryv5a) ---------- *)
@@ -1342,6 +1360,7 @@ let acted actions =
    worst a problem said again, never one said no more). Clearing is not
    said: a visit ends with its round. *)
 let report_visit t ?refused (kind : [ `Review | `Answer ]) (v : Task_view.t) (r : record) =
+  let r = with_not_seeded t ~standing:(fun _ -> false) r in
   let max = Hosted.Told.problems_max in
   let key = (v.task.id, v.task.round) in
   let said = Option.value (Hashtbl.find_opt t.visit_said key) ~default:[] in
@@ -1378,7 +1397,7 @@ let after t idx ~reassigned ~refused ~tasks ~acted records =
         (fun ((s : Sandbox_rules.slot), d) ->
           if d = Running && not (List.exists (fun rec_ -> Sandbox_rules.slot_of rec_ = Some s) records) then
             Option.iter (fun v -> refuse t v why)
-              (if s.purpose = Work then carrier t idx s.task else Id.Map.find_opt s.task views))
+              (if s.purpose = Work then Workstreams.carrier idx s.task else Id.Map.find_opt s.task views))
         tasks
   | _ -> ());
   (* The sandboxes' problems, by the invariant (sandbox.mli, fzjz78pg): a
@@ -1390,7 +1409,7 @@ let after t idx ~reassigned ~refused ~tasks ~acted records =
       (fun rec_ ->
         match Sandbox_rules.slot_of rec_ with
         | Some s when s.purpose = Work -> (
-            match carrier t idx s.task with Some v when Handle.equal v.task.owner t.me -> Some (v, rec_) | _ -> None)
+            match Workstreams.carrier idx s.task with Some v when Handle.equal v.task.owner t.me -> Some (v, rec_) | _ -> None)
         | _ -> None)
       records
   in
@@ -1406,7 +1425,7 @@ let after t idx ~reassigned ~refused ~tasks ~acted records =
       (fun id (v : Task_view.t) acc ->
         if Handle.equal v.task.owner t.me && not (List.exists (Id.equal id) carrying) then
           let keys = List.filter (fun k -> not (is_reassigned_key k)) (told_problems v) in
-          let carries = match carrier t idx (Sandbox_rules.root_of idx id) with Some c -> Id.equal c.task.id id | None -> false in
+          let carries = match Workstreams.carrier idx (Sandbox_rules.root_of idx id) with Some c -> Id.equal c.task.id id | None -> false in
           if keys <> [] && not carries then begin
             t.log (Printf.sprintf "%s: carries its workstream no more: its sandbox problems' marks taken back (%d)" (Id.to_string id) (List.length keys));
             List.iter (tell_problem t v false) keys;
@@ -1464,7 +1483,7 @@ let after t idx ~reassigned ~refused ~tasks ~acted records =
     (fun (rec_ : Control_plane.record) ->
       match Sandbox_rules.slot_of rec_ with
       | Some { purpose = Work; task = root } -> (
-          match carrier t idx root with
+          match Workstreams.carrier idx root with
           | Some c when not (Id.Set.mem root acted) -> (
               match (Host_fields.Sandbox_state.get c, record_field rec_) with
               | (None | Some (Running | Suspended)), (Some _ as want) when not (Host_fields.Sandbox_state.is c want) -> set_field t c want
@@ -1479,7 +1498,7 @@ let after t idx ~reassigned ~refused ~tasks ~acted records =
         Handle.equal v.task.owner t.me
         && (not (Id.equal root id))
         && (not (Host_fields.Sandbox_state.is v None))
-        && not (match carrier t idx root with Some c -> Id.equal c.task.id id | None -> false)
+        && not (match Workstreams.carrier idx root with Some c -> Id.equal c.task.id id | None -> false)
       then set_field t v None)
     views;
   (* A task whose sandbox went away for a reason no action covers
@@ -1562,7 +1581,7 @@ let default_log = Log_text.sink ~prefix:"coalesce agent sandboxes: "
 (* [collecting]: the memory of collectable volumes, for a caller that runs
    single passes ([once]) and wants it kept across them (tests); a run
    otherwise keeps its own. *)
-let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?info_outage ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?push ?wake ?current ~sw ~clock ~client ~control config =
+let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?info_outage ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?(code_in = fun ~root:_ _ -> Seed_hold.Not_known) ?(held_said = 600.) ?push ?wake ?current ~sw ~clock ~client ~control config =
   let collecting = match collecting with Some c -> c | None -> new_collecting () in
   let me =
     match C.whoami client with
@@ -1584,7 +1603,7 @@ let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
   let acts_on_problems = recreates <> None in
   let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
-  let t = { now = (fun () -> Eio.Time.now clock); config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; visit_said = (match visit_said with Some v -> v | None -> Hashtbl.create 4); info_outage = (match info_outage with Some o -> o | None -> info_outage_create ()); log; gate } in
+  let t = { now = (fun () -> Eio.Time.now clock); config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; code_in; held_said; visit_said = (match visit_said with Some v -> v | None -> Hashtbl.create 4); info_outage = (match info_outage with Some o -> o | None -> info_outage_create ()); log; gate } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

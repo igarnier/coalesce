@@ -58,3 +58,8 @@ let members t r =
   let l = Id.Map.fold (fun id (v : Task_view.t) acc -> if own t v && open_ v && Id.equal (root_of t id) r then v :: acc else acc) t.views [] in
   let root, rest = List.partition (fun (v : Task_view.t) -> Id.equal v.task.id r) (List.rev l) in
   root @ rest
+
+let carrier t r =
+  match Id.Map.find_opt r t.views with
+  | Some v when own t v -> Some v
+  | _ -> ( match members t r with m :: _ -> Some m | [] -> None)

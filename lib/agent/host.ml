@@ -179,7 +179,7 @@ let migrate_state ~log ~legacy (sb : sandboxes) =
       with Sys_error e -> log ("renaming the mirror: " ^ e)
   end
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(stale_every = 15.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?(fetch_retry = (30., 300.)) ?collect_hold ?(retry_every = 15.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(stale_every = 15.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?(fetch_retry = (30., 300.)) ?collect_hold ?(retry_every = 15.) ?(held_wait = (15., 300.)) ?held_said ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* Step 3.0's shadow, once made (below, with the sandboxes): asked by
      the reconciler's gate, poked by a turn's end and an export's outcome. *)
@@ -500,6 +500,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
       (* Whether the project has code to push: known once the mirror is set
          up (below). *)
       let has_code = ref (fun () -> false) in
+      (* What is known of the code in a sandbox: once the links are made
+         (below). *)
+      let code_in = ref (fun ~root:_ _ -> Seed_hold.Not_known) in
       (* The shadow's gate on a destroy, set once the shadow is made below. *)
       let shadow_collect = ref None in
       (* The exporter's [export_tasks], set once it is made below: the
@@ -536,6 +539,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
                busy three passes in a row: its agent, removed mid-turn. *)
             ~attached:(fun r -> on_root r (fun _ -> true) || stale_turn_in r)
             ~code:(fun () -> !has_code ()) ~push
+            ~code_in:(fun ~root r -> !code_in ~root r)
+            ?held_said
             ~ended:(fun v ->
               let given_up kind = match Visits.owed ~me:me.handle kind v with Some o -> Visit_end.given_up t.visit_end o | None -> false in
               given_up Review || given_up Answer)
@@ -649,19 +654,24 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
          again with it beside the checkout (twfe5hap, row 8): read from the
          sandbox itself (upstream/coalesce/<id> there, no local branch of
          that name), so nothing to remember, a restart forgetting nothing;
-         said at each start while it holds. *)
+         said at each start while it holds. Or not there yet, and in the
+         mirror (53fz0s4n): the session opens while the branch is owed, and
+         the gate brings it in before any prompt goes
+         ({!Attach_links.owed_in}), so it is there when this is read. *)
       let pushed_beside (v : Task_view.t) =
         let idx = Workstreams.index ~me:me.handle (views ()) in
         let root = Sandbox_rules.root_of idx v.task.id in
         if Id.equal root v.task.id then None
         else
-          let b = (Code.Task_branch.of_task v.task.id :> string) in
+          let branch = Code.Task_branch.of_task v.task.id in
+          let b = (branch :> string) in
+          let in_mirror () = match get_code () with Some c -> Code.has_branch c branch = Ok true | None -> false in
           match sandboxes root with
           | Ok rs -> (
               match List.find_opt (fun (r : Control_plane.record) -> (not (Control_plane.is_visit r)) && Control_plane.State.is_running r.state) rs with
               | Some r -> (
                   match Control_plane.git_status sb.control r.id with
-                  | Ok (Some g) when List.mem_assoc b g.upstream && not (List.mem_assoc b g.branches) ->
+                  | Ok (Some g) when (not (List.mem_assoc b g.branches)) && (List.mem_assoc b g.upstream || in_mirror ()) ->
                       Some
                         (Shown.literal
                            (Printf.sprintf
@@ -786,10 +796,12 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
                 log (Printf.sprintf "%s: %s" (Id.to_string root) why);
                 (* Wake its sessions, which then end. *)
                 Sessions.iter sessions (fun s -> if s.link == link then Runner.enqueue t.runner s (Sessions.item Shown.empty)));
+            held_wait;
             on_attached = (fun () -> Runner.wake_retry t.runner);
             log;
           }
       in
+      code_in := Attach_links.code_in links;
       Eio.Fiber.fork_daemon ~sw (fun () ->
           let rec loop () =
             Eio.Time.sleep clock sb.follow;

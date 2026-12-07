@@ -42,3 +42,9 @@ val list : t -> (Id.t * V1.Task_view.t list) list
 
 (** [me]'s open tasks whose root is [r]. *)
 val members : t -> Id.t -> V1.Task_view.t list
+
+(** The task that stands for the workstream of root [r] (twfe5hap): the
+    root, if it is a task of [me]'s; else (a root deleted, or another's) its
+    first member; [None] with no member. The same from pass to pass while
+    the workstream is the same. *)
+val carrier : t -> Id.t -> V1.Task_view.t option

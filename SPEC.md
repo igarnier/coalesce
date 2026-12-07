@@ -1972,6 +1972,8 @@ instruction to work on it; questions and answers go through the board
   | One message on MCP's stdio | `coalesce mcp` | 64 MiB (one line): past it, answered `-32700` and skipped (c3cq15ma) | `Mcp.max_line` |
   | A git command of the project's mirror | host (Code) | a stalled transfer with the forge (fetch, push) ends after 60 s without progress, by git's own instruments: over http(s) its low-speed limit (below 1 KB/s for 60 s), over ssh the connection's keep-alive, unless the operator chose the ssh command (`GIT_SSH_COMMAND`, `GIT_SSH`, `core.sshCommand`); a slow transfer goes on. Any command at most an hour, a last resort (`agent host --git-timeout`). Each in a process group of its own, so that its end takes git's helpers (git-remote-https, ssh) with it (28c7mr40) | `Deadline.stall`, `Deadline.git_ceiling` |
   | Fetches of the project's mirror while they fail | host (Code) | one wait for all of them: 30 s after a failure, doubled after each in a row, 5 minutes at most; ended by a fetch or a push that the repository answers (2yngrpsp) | `Host.run`'s `fetch_retry` |
+  | Attaches to a sandbox whose code cannot be given | host (Seed_hold) | 15 s after one held, doubled after each in a row, 5 minutes at most; due when the mirror's wait ends if its fetch is what failed; said on the board after 10 minutes (53fz0s4n) | `Host.run`'s `held_wait`, `held_said` |
+  | A prompt held (a branch owed, a volume being collected or reset) | host (Runner) | tried again after 5 s, doubled after each in a row, 1 minute at most | constant |
   | A line to a local agent's stdin | host (ACP stdio) | bounded by progress: the agent reading nothing of it for 10 minutes is stuck, and its whole process group is killed (the client then ends as for an agent that exited); a slow agent, reading late, goes on. The agent runs in a process group of its own, so that this and the host's stop end what the operator's `/bin/sh -c` started, exec'd or not (28c7mr40) | `Acp.start ?stall` (`Deadline.file`), `Process_group` |
   | One frame's write to the relay | host | 60 s; past it, or on any failed write, the socket is broken (never written to again), the connection dropped, and the attach reattaches, sending again what is unconfirmed. No write is protected from cancellation: a stop always ends one (3ezk3hn1; a protected write on a closed peer was the agent tests' stall, 19d5msdz). A sender waits behind a blocked one for up to that long | `Deadline.request` (`Websocket.connect ?write_deadline`) |
   | Our frames to the relay, unconfirmed | host | 16 MiB sent since the last hello and not acked: then a reattach, whose hello confirms them; nothing confirmed since (by an ack or that hello) while frames wait ends the attach (nyr516cx). Against a relay that acks (9kp0ym67), never reached. Whatever the progress, 64 MiB unconfirmed (4 × the bound, plus one frame) ends it ("the relay confirms too little") | `Attach.default_max_unconfirmed`, `Attach.ceiling` |
@@ -2285,8 +2287,8 @@ reconciler does the same when it writes the typed value (`shadow`).
   never left down, or a whole hour went by between them) means it
   recovered, and the next time it is left down is said again. Problems
   follow the same rule, "left down" read as "came back after its
-  recreate". Meanwhile a session wanted there waits for a running sandbox,
-  then is held (53fz0s4n). `coalesce agent sandboxes`, which keeps no
+  recreate". Meanwhile a session wanted there waits for a running sandbox.
+  `coalesce agent sandboxes`, which keeps no
   record, recreates it each time, without bound. So is a running one
   carrying a problem only a recreate fixes (*Problems* below). A
   recreate always keeps the volumes (`?keepVolume=1`), a visit's too, so
@@ -2598,6 +2600,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   earlier configuration's, or not this host's). One classification decides both
   who is told and what the host does:
   - **Needing a person**, since the work stops until someone acts:
+    `not-seeded` (the host's own, in no record, and counted among the
+    record's 15, the first of them: its code could not be given for 10
+    minutes, so no session can start in it, 53fz0s4n; once said it stands
+    until the code is in, a restart or a suspension clearing nothing),
     `proxy-down`, `egress-policy-unread` (the proxy, from an image older
     than control, cannot read its policy: the image is to be rebuilt),
     `model-credential-rejected`, `model-quota`. A note on the root task,
@@ -2690,10 +2696,19 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     else the task's last commit link's (`coalesce/<task>@<head>`), which a
     change of owner leaves. Another branch, pushed meanwhile, is absent
     from the mirror, and so not owed, until a fetch brings it (but see
-    each prompt, below). The reason a link is held is logged with it
-    (its saying on the board is 53fz0s4n). Otherwise it sends an incremental
-    bundle since the sandbox's `upstream/<base>`, or a complete one if the
+    each prompt, below). A branch owed beside the code that cannot be
+    brought in does not hold the link: the session opens, and its prompts
+    are held (below). Otherwise it sends an incremental bundle since the sandbox's `upstream/<base>`, or a complete one if the
     mirror does not have that commit.
+  - **A link that is held** (53fz0s4n) is tried again, by another attach,
+    15 seconds later, then twice as long after each one held in a row, 5
+    minutes at most; when the mirror's fetch is what failed, as soon as the
+    mirror's own wait (below) is over. The reason is logged each time. A
+    sandbox made again (another `createdAt`: its id is the same) does not
+    wait, nor does one that was suspended meanwhile. Held for 10 minutes, it
+    is a problem of the sandbox, `not-seeded` (*Problems*, above), said on
+    the board, and cleared once the code is in. An attach that fails before
+    its seed says nothing of the code, and changes neither.
   - **Following:** every 120 seconds each live sandbox is seeded again:
     the mirror fetched for it, its `upstream/<base>` and the branches owed
     to it brought to the mirror's heads. A review's or an answer's sandbox
@@ -2729,7 +2744,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     the host (a new head is). A fetch that fails or waits (the mirror's
     backoff, above), an import refused, or
     a git state unreadable holds the prompt: kept unacknowledged,
-    prompted again every 5 seconds in front of what arrived meanwhile,
+    prompted again in front of what arrived meanwhile (after 5 seconds,
+    then twice as long after each one held in a row, a minute at most),
     and said once on the task (the told mark `start_held:owed`, "Prompt
     held", with why), the mark taken back without a note once the prompt
     goes. The cost of the rule: while the forge cannot be fetched, a

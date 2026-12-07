@@ -70,6 +70,10 @@ val branch : t -> string
     a fetch that succeeds says that the mirror is up to date ({!receive}). *)
 val fetch : t -> (unit, string) result
 
+(** In how many seconds a fetch is tried again, the last having failed (0 if
+    it may be now); [None] if it did not, or with no backoff. *)
+val fetch_due : t -> float option
+
 (** The tip of [branch] (default: the base branch) in the mirror; [Error]
     when it has no such branch. *)
 val tip : ?branch:Task_branch.t -> t -> (string, string) result

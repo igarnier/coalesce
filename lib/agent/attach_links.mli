@@ -36,6 +36,9 @@ type ctx = {
       (** the link's agent is gone (the link already marked so and
           forgotten), and why: what becomes of its sessions. [exited]: the
           attach ended with its agent's exit ([Exited]), not lost *)
+  held_wait : float * float;
+      (** after an attach held by its seed, the wait before the next: the
+          first and the longest ({!Seed_hold.create}) *)
   on_attached : unit -> unit;  (** an agent became reachable *)
   log : string -> unit;
 }
@@ -47,8 +50,16 @@ val create : ctx -> t
 (** The live link of the task's workstream, if any; otherwise [None], and
     an attach started in the background (one at a time per workstream):
     waiting for its sandbox to run if it should, connecting, the code
-    seeded; {!ctx.on_attached} once reachable. *)
+    seeded; {!ctx.on_attached} once reachable. Its code not given, it is not
+    handed out, and the next attaches are further and further apart
+    ({!Seed_hold}). *)
 val link_for : t -> Id.t -> Sessions.link option
+
+(** What is known of the code in a sandbox of [root]'s, [r] its record as
+    read now (53fz0s4n). One that does not run has its hold forgotten, and
+    its wait: nobody is trying to use it, and it is tried at once when it
+    runs again. *)
+val code_in : t -> root:Id.t -> Control_plane.record -> Seed_hold.known
 
 (** The task's link asked for again (an attach that failed, a link lost), in
     the background as {!link_for}: if there is none, none is being attached,

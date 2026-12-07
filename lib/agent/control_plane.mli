@@ -53,6 +53,9 @@ module Problem_kind : sig
     | Log_unbounded
     | Model_credential_rejected
     | Model_quota
+    | Not_seeded
+        (** The host's own, in no record: the code cannot be given to the
+            sandbox, so no session starts in it (53fz0s4n) *)
     | Unknown of string
 
   val of_string : string -> t
@@ -105,6 +108,9 @@ type record = {
   suspended : string option;
       (** "stop" or "pause": set aside on purpose (abscind's suspend), not
           crashed; [None] otherwise *)
+  created : string option;
+      (** its [createdAt], as given: tells a sandbox from one made again
+          under the same key, which has the same id (53fz0s4n) *)
 }
 
 (** {1 Labels and keys} *)

@@ -264,7 +264,7 @@ let held_start = function
   | `Owed why ->
       ( owed_kind,
         "**Prompt held**: a branch owed to this workstream's sandbox (a member's or a prerequisite's pushed work) is not in it: "
-        ^ why ^ ". The prompt goes once it is brought in; the host tries again every few seconds." )
+        ^ why ^ ". The prompt goes once it is brought in; the host tries again at least once a minute." )
 
 let turn_gate t s =
   match (s.kind, s.link.root) with
@@ -421,16 +421,17 @@ let run_session t s ~earlier =
   in
   (* [held]: the items of a prompt held (step 3.0's shadow), kept by the
      loop itself: after a while, prompted again in front of whatever
-     arrived meanwhile, so the session's order is kept. *)
-  let held_delay = 5. in
-  let rec loop held =
+     arrived meanwhile, so the session's order is kept. [delay]: how long,
+     doubled at each one held in a row (53fz0s4n). *)
+  let first_delay = 5. and longest_delay = 60. in
+  let rec loop ?(delay = first_delay) held =
     let items =
       match held with
       | [] ->
           let first = Eio.Stream.take s.queue in
           first :: drain s
       | _ ->
-          Eio.Time.sleep t.ctx.clock held_delay;
+          Eio.Time.sleep t.ctx.clock delay;
           held @ drain s
     in
     if not s.link.alive then gone items
@@ -458,7 +459,7 @@ let run_session t s ~earlier =
        (always, since 80f2dfbq's B1a). *)
     if not (turn_gate t s) then begin
       ignore (Sessions.end_turn s);
-      loop items
+      loop ~delay:(match held with [] -> first_delay | _ -> Float.min longest_delay (delay *. 2.)) items
     end
     else begin
     Sessions.Transcript.add s.transcript ("\n\n## Prompt\n\n" ^ text ^ "\n\n## Agent\n\n");

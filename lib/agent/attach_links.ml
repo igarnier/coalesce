@@ -35,6 +35,9 @@ type ctx = {
       (** the link's agent is gone (the link already marked so and
           forgotten), and why: what becomes of its sessions. [exited]: the
           attach ended with its agent's exit ([Exited]), not lost *)
+  held_wait : float * float;
+      (** after an attach held by its seed, the wait before the next: the
+          first and the longest ({!Seed_hold.create}) *)
   on_attached : unit -> unit;  (** an agent became reachable *)
   log : string -> unit;
 }
@@ -65,6 +68,7 @@ type t = {
           branch lacked after a fetch that answered (merged, deleted,
           moved at the forge): not fetched for again this run *)
   attaching : (slot, unit) Hashtbl.t;
+  seed_hold : slot Seed_hold.t;  (** what its attaches found of the code in each sandbox (53fz0s4n) *)
   states : (string, Attach.State.t) Hashtbl.t;
       (** each sandbox's, by id, for the run (Attach.State): never
           dropped, as few as the run's sandboxes; one made again under the
@@ -80,6 +84,9 @@ let create ctx =
     code_locks = Hashtbl.create 8;
     fetched_absent = Hashtbl.create 8;
     attaching = Hashtbl.create 4;
+    seed_hold =
+      (let first, longest = ctx.held_wait in
+       Seed_hold.create ~now:(fun () -> Eio.Time.now ctx.clock) ~first ~longest);
     states = Hashtbl.create 8;
   }
 
@@ -167,15 +174,18 @@ let running ctx task purpose =
 
 (* The project's code (SPEC §10.4, Code) in a sandbox: the base branch, kept
    up to date; for a review, the reviewed branch, checked out to read. *)
-(* Why a link is not handed out (1zqf8d7w): its sandbox's git state could
-   not be read; its code could not be given and it did not hold it
-   already; a branch owed beside it (a member's or a prerequisite's pushed
-   work) not brought in. *)
-type held = No_status of string | Not_seeded of { checkout : string; why : string } | Owed of string
+(* What a seed could not do. The link is not handed out (1zqf8d7w) when its
+   sandbox's git state could not be read, or its code could not be given and
+   it did not hold it already ([due]: the mirror's fetch is what failed, and
+   in how many seconds it is tried again). It is when only a branch owed
+   beside the code (a member's or a prerequisite's pushed work) was not
+   brought in: the gate before each prompt holds for it, and says so
+   ({!owed_in}, 53fz0s4n). *)
+type held = No_status of string | Not_seeded of { checkout : string; why : string; due : float option } | Owed of string
 
 let held_to_string = function
   | No_status e -> "its sandbox's git state cannot be read (" ^ e ^ "): its code cannot be told in it"
-  | Not_seeded { checkout; why } -> Printf.sprintf "its code is not in its sandbox yet (%s, with the base beside it): %s" checkout why
+  | Not_seeded { checkout; why; _ } -> Printf.sprintf "its code is not in its sandbox yet (%s, with the base beside it): %s" checkout why
   | Owed e -> "a branch owed to its sandbox (a member's or a prerequisite's pushed work) is not in it yet: " ^ e
 
 (* What a session needs in its sandbox (1zqf8d7w, coalesce-52): the branch
@@ -227,8 +237,8 @@ let bring_in ctx c ~import ~root ~upstream ~skip what (b : Code.Task_branch.t) =
                (if had = None then "in" else "brought up to date in"));
           Ok ()
 
-(* [Ok ()]: seeded, the link may be handed out. A fetch of the mirror
-   that fails is logged, and the sandbox is seeded from the mirror as it
+(* [Ok ()]: seeded, the link may be handed out (and with [Owed]: above). A
+   fetch of the mirror that fails is logged, and the sandbox is seeded from the mirror as it
    is (the host's copy of the base): a forge down does not stop work from
    starting. But not a sandbox without code whose task was pushed at a
    commit the mirror lacks ([seen], 2yngrpsp): started from the base, its
@@ -240,9 +250,10 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
   | None -> Ok ()
   | Some c -> (
       let taken_over = ref false in
-      (* A member's pushed branch not brought in: the link is not handed
-         out, and the next attach tries again (twfe5hap). *)
+      (* An owed branch not brought in: the code itself is. *)
       let member_failed = ref false in
+      (* The mirror cannot tell, its fetch having failed ([seen]). *)
+      let due = ref None in
       (* What is checked out, for the log: never another's branch named as
          ours (rows 6, 11). *)
       let checked_out = ref ("coalesce/" ^ Id.to_string root) in
@@ -271,6 +282,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
           match (fetched, upstream, pushed) with
           | Ok (), _, _ | Error _, Some _, _ -> Ok ()
           | Error e, None, Some (b, head) when not (Code.has_commit c head) ->
+              due := Code.fetch_due c;
               Error
                 (Printf.sprintf "%s was pushed at %s, which the mirror lacks, and the mirror's fetch failed: %s" (b :> string) head
                    (Log_text.bounded ~max:1000 e))
@@ -316,7 +328,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
            is believed absent only from a mirror that can tell ([seen]),
            listed: any doubt leaves the sandbox unseeded, for the next
            attach. *)
-        | Own, rv -> (
+        | Own, _ -> (
             (* The workstream's own branches (twfe5hap, row 8). Checked out
                in a new sandbox: the root's if the root is ours, else its
                first member's (another's branch is its work, not ours:
@@ -326,13 +338,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
                locally: by the sandbox's own refs, so a failed import is
                tried again at the next attach. *)
             let idx = Workstreams.index ~me:ctx.me (ctx.views ()) in
-            let ours = match rv with Some v -> Handle.equal v.task.owner ctx.me | None -> false in
-            let members =
-              List.filter_map
-                (fun (m : Task_view.t) -> if Id.equal m.task.id root then None else Some (m.task.id, Code.Task_branch.of_task m.task.id))
-                (Workstreams.members idx root)
-            in
-            let first = if ours then Some root else match members with (m, _) :: _ -> Some m | [] -> None in
+            let first = Option.map (fun (v : Task_view.t) -> v.task.id) (Workstreams.carrier idx root) in
             let start = Option.map Code.Task_branch.of_task first in
             (match start with Some b -> checked_out := (b :> string) | None -> checked_out := Code.branch c);
             let* () = seen first in
@@ -348,11 +354,11 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
             in
             (* Every branch the seed owes the sandbox beside its checkout
                (owed_set, bring_in): by the sandbox's own refs, so a failed
-               import is tried again at the next attach; and any failure
-               holds the link (member_failed), for a dep as for a member:
-               an agent finding no ref would take it for "not pushed" and
-               start from elsewhere. Its checkout is skipped by name too:
-               the state was read before a first import made it. *)
+               import is tried again, at the next seed or by the gate before
+               the next prompt, which a failure holds, for a dep as for a
+               member: an agent finding no ref would take it for "not
+               pushed" and start from elsewhere. Its checkout is skipped by
+               name too: the state was read before a first import made it. *)
             let has_local b = match state with Some g -> List.mem_assoc b g.branches | None -> false in
             let skip name = Option.map (fun (b : Code.Task_branch.t) -> (b :> string)) start = Some name || has_local name in
             let* () =
@@ -379,7 +385,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
           if holds_code ~base:(Code.branch c) ~checkout:!checked_out state then (
             ctx.log (Printf.sprintf "%s: handed out with the code it held already" (Id.to_string root));
             Ok ())
-          else Error (Not_seeded { checkout = !checked_out; why })
+          else Error (Not_seeded { checkout = !checked_out; why; due = !due })
       | Ok _, Ok _ -> Ok ())
 
 let follow_main t =
@@ -470,10 +476,12 @@ let owed_in t root =
         (Ok ()) owed
       |> Result.map_error (Log_text.shown ~max:1000)
 
-let attach t ((kind, task) : slot) =
+let attach t ((kind, task) as slot : slot) =
   let ctx = t.ctx in
   match running ctx task kind with
   | None -> None
+  (* Held by its seed not long ago, the same sandbox (53fz0s4n). *)
+  | Some r when Seed_hold.waits t.seed_hold slot ~made:r.created -> None
   | Some r -> (
       let cfg = { Attach.base = Uri.of_string (Control_plane.base ctx.control); token = Control_plane.token ctx.control; sandbox = r.id; epoch = Epoch.next ctx.epochs } in
       match ctx.connect ~log:(fun m -> ctx.log (Id.to_string task ^ ": " ^ m)) ~state:(state_of t r.id) cfg with
@@ -533,13 +541,13 @@ let attach t ((kind, task) : slot) =
                  handed out (in the table, which link_for answers from) only
                  once seeded, so that no session starts in an empty
                  workspace or under an import. *)
-              (* A member's pushed work not brought in (an import refused):
-                 tried again in place, a few times, before the link is given
-                 up: cheaper than closing it and attaching again, which a
-                 later notification does once it is given up. *)
+              (* Not done (an import refused): tried again in place, a few
+                 times, before the link is given up: cheaper than closing it
+                 and attaching again. But not when the mirror's fetch is what
+                 failed: it is not tried again so soon. *)
               let rec seeded n =
                 match with_code_lock t (kind, task) (fun () -> seed ctx ~kind ~root:task r.id) with
-                | Error _ when n > 0 ->
+                | Error (No_status _ | Not_seeded { due = None; _ } | Owed _) when n > 0 ->
                     Eio.Time.sleep ctx.clock 2.;
                     seeded (n - 1)
                 | r -> r
@@ -548,11 +556,18 @@ let attach t ((kind, task) : slot) =
               | exception e ->
                   Attach.close a;
                   raise e
-              | Error h ->
-                  ctx.log (Printf.sprintf "%s: not handed out: %s" (Id.to_string task) (held_to_string h));
+              | Error ((No_status _ | Not_seeded _) as h) ->
+                  let why = held_to_string h in
+                  ctx.log (Printf.sprintf "%s: not handed out: %s" (Id.to_string task) why);
+                  let due = match h with Not_seeded { due; _ } -> due | No_status _ | Owed _ -> None in
+                  Seed_hold.held t.seed_hold slot ~made:r.created ?due (Log_text.shown ~max:1000 why);
                   Attach.close a;
                   None
-              | Ok () ->
+              | (Ok () | Error (Owed _)) as seeded ->
+                  (match seeded with
+                  | Error h -> ctx.log (Printf.sprintf "%s: handed out, its prompts held: %s" (Id.to_string task) (held_to_string h))
+                  | Ok () -> ());
+                  Seed_hold.handed_out t.seed_hold slot ~made:r.created;
                   if link.alive then begin
                     Hashtbl.replace t.links (kind, task) link;
                     Hashtbl.replace t.sandbox_of (kind, task) r.id;
@@ -594,6 +609,11 @@ let link_for t task =
                 `Stop_daemon)
           end;
           None)
+
+let code_in t ~root (r : Control_plane.record) =
+  let slot : slot = (purpose_of r, root) in
+  if not (Control_plane.State.is_running r.state) then Seed_hold.set_aside t.seed_hold slot;
+  Seed_hold.known t.seed_hold slot ~made:r.created
 
 (* Only for a sandbox the listing shows running: [running] waits two minutes
    for one that is not, which asked for at each look would never stop. *)

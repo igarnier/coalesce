@@ -188,6 +188,12 @@ let fetch t =
           t.failing <- Some { error; wait };
           Error error)
 
+let fetch_due t =
+  locked t @@ fun () ->
+  match (t.backoff, t.failing) with
+  | Some b, Some { wait = Some (_, until) as wait; _ } -> Some (if waits b wait then until -. b.now () else 0.)
+  | _ -> None
+
 (** The tip of [branch] (default: the base branch) in the mirror. *)
 let tip ?branch t =
   let b = match branch with Some (b : Task_branch.t) -> (b :> string) | None -> t.branch in

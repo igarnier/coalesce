@@ -110,7 +110,11 @@ type gate = {
     until something new is owed there); [push]: whose rounds a host will
     push (the host's own, shared with its sessions; else one read from
     [client]), refreshed each pass; [current]: the settings now, followed
-    when they change. [collecting]: for a caller that runs single passes
+    when they change. [code_in]: what is known of the code in a sandbox of
+    the root's ({!Attach_links.code_in}; by default nothing), and
+    [held_said]: how long it cannot be given before it is said as a problem
+    of the sandbox (default 10 minutes, 53fz0s4n). [collecting]: for a
+    caller that runs single passes
     and wants the memory kept across them (tests); a run otherwise keeps
     its own. Marks (model.md's A11; 80f2dfbq, 7b2a; always since B1a): a
     work sandbox that makes a new volume (none under its key) on a root
@@ -134,6 +138,8 @@ val run :
   ?attached:(Id.t -> bool) ->
   ?code:(unit -> bool) ->
   ?ended:(Task_view.t -> bool) ->
+  ?code_in:(root:Id.t -> record -> Seed_hold.known) ->
+  ?held_said:float ->
   ?push:Push_expected.t ->
   ?wake:unit Eio.Stream.t ->
   ?current:(unit -> config) ->

@@ -24,6 +24,7 @@ module Problem_kind = struct
     | Log_unbounded
     | Model_credential_rejected
     | Model_quota
+    | Not_seeded
     | Unknown of string
 
   let of_string = function
@@ -37,6 +38,7 @@ module Problem_kind = struct
     | "log-unbounded" -> Log_unbounded
     | "model-credential-rejected" -> Model_credential_rejected
     | "model-quota" -> Model_quota
+    | "not-seeded" -> Not_seeded
     | s -> Unknown s
 
   let to_string = function
@@ -50,6 +52,7 @@ module Problem_kind = struct
     | Log_unbounded -> "log-unbounded"
     | Model_credential_rejected -> "model-credential-rejected"
     | Model_quota -> "model-quota"
+    | Not_seeded -> "not-seeded"
     | Unknown s -> s
 
   (* A problem's key is its kind, then ":" and its subject, if any. *)
@@ -74,7 +77,7 @@ module Problem_kind = struct
      stale policy (raised on every sandbox at once, most unaffected; it
      heals by itself), a kind not known yet. *)
   let handling = function
-    | Proxy_down | Egress_policy_unread | Model_credential_rejected | Model_quota -> Needs_person
+    | Proxy_down | Egress_policy_unread | Model_credential_rejected | Model_quota | Not_seeded -> Needs_person
     | Proxy_token_lost -> Recreate Token_lost
     | Egress_policy_invalid -> Recreate Policy_invalid
     | Log_unbounded -> Recreate Log_unbounded
@@ -171,6 +174,9 @@ type record = {
   suspended : string option;
       (** "stop" or "pause": set aside on purpose (abscind's suspend), not
           crashed; [None] otherwise *)
+  created : string option;
+      (** its [createdAt], as given: tells a sandbox from one made again
+          under the same key, which has the same id (53fz0s4n) *)
 }
 
 let record_of_json (j : Yojson.Safe.t) =
@@ -189,6 +195,7 @@ let record_of_json (j : Yojson.Safe.t) =
           | `Assoc l -> List.filter_map (function k, `String v -> Some (k, v) | _ -> None) l
           | _ -> []);
         suspended = (match j |> member "suspended" with `String s -> Some s | _ -> None);
+        created = (match j |> member "createdAt" with `String s -> Some s | _ -> None);
         problems =
           (match j |> member "problems" with
           | `List l ->
@@ -441,7 +448,7 @@ type volume = { vid : string; vkey : string; vlabels : (string * string) list; i
 
 (* A kept volume as the record of its (gone) sandbox, to classify it. *)
 let record_of_volume (v : volume) =
-  { id = v.vid; key = Some v.vkey; state = Gone; detail = ""; exit_status = None; egress = Unknown ""; labels = v.vlabels; problems = []; suspended = None }
+  { id = v.vid; key = Some v.vkey; state = Gone; detail = ""; exit_status = None; egress = Unknown ""; labels = v.vlabels; problems = []; suspended = None; created = None }
 
 (* A visit's volume: by its labels, or by its key's shape
    (<project>/<task>/review/<who>, …/answer/<who>) for one labelled before

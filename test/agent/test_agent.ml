@@ -321,7 +321,7 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
   (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
-let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_timeout ?(stale_every = 0.5) ?push_wait ?push_retry ?(fetch_retry = (0.2, 1.)) ?legacy_state_file ?collect_hold ~sw ~client config stop =
+let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_timeout ?(stale_every = 0.5) ?push_wait ?push_retry ?(fetch_retry = (0.2, 1.)) ?(held_wait = (1., 4.)) ?held_said ?legacy_state_file ?collect_hold ~sw ~client config stop =
   let server, _ = !last_server in
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
@@ -331,7 +331,7 @@ let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_ti
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ?retry_every ?profile_interval ?stale_timeout ~stale_every ?push_wait ?push_retry ~fetch_retry ?legacy_state_file ?collect_hold ~log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?retry_every ?profile_interval ?stale_timeout ~stale_every ?push_wait ?push_retry ~fetch_retry ~held_wait ?held_said ?legacy_state_file ?collect_hold ~log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () ->
           Eio.Promise.await stop;
@@ -685,7 +685,7 @@ let rec_ ?(state = "running") ?(egress = "allowlist") ?task ?(server = Some "srv
     labels =
       (match task with Some t -> [ (CP.label_task, t) ] | None -> [])
       @ (match server with Some s -> [ (CP.label_server, s) ] | None -> []);
-    problems = []; suspended;
+    problems = []; suspended; created = None;
   }
 
 let actions =
@@ -1483,7 +1483,8 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           | Some _ -> respond 409 (Some (`Assoc [ ("error", `String "another spec") ]))
           | None ->
               let fields =
-                [ ("id", `String (id_of key)); ("state", `String "running"); ("detail", `String "Up"); ("exitStatus", `Null); ("egress", `String egress) ]
+                [ ("id", `String (id_of key)); ("state", `String "running"); ("detail", `String "Up"); ("exitStatus", `Null); ("egress", `String egress);
+                  ("createdAt", `String (Printf.sprintf "made %d" (List.length fake.calls))) ]
               in
               fake.sandboxes <- (key, (spec, fields)) :: fake.sandboxes;
               (* Its volumes: made now, with these labels, unless kept ones
@@ -3085,6 +3086,250 @@ let test_problems_said_somewhere () =
   Alcotest.(check int) "said again for round 2" 2 (said a);
   Alcotest.(check int) "naming round 2" 1 (List.length (on_log (Printf.sprintf "the review of %s (round 2)" (Id.to_string a))));
   ignore pass
+
+(* What a run knows of the code in a sandbox (53fz0s4n): the waits between
+   the attaches held by their seed, and since when. *)
+let test_seed_hold () =
+  let module H = Coalesce_agent.Seed_hold in
+  let now = ref 0. in
+  let h = H.create ~now:(fun () -> !now) ~first:15. ~longest:60. in
+  let made = Some "1" in
+  let wait () =
+    let from = !now in
+    while H.waits h `A ~made do now := !now +. 1. done;
+    !now -. from
+  in
+  let since () = match H.known h `A ~made with H.Held { since; _ } -> Some since | _ -> None in
+  Alcotest.(check bool) "nothing known, no wait" true (H.known h `A ~made = Not_known && wait () = 0.);
+  now := 100.;
+  let waits = List.map (fun _ -> H.held h `A ~made "no"; wait ()) [ 1; 2; 3; 4 ] in
+  Alcotest.(check (list (float 0.1))) "doubled, up to the longest" [ 15.; 30.; 60.; 60. ] waits;
+  Alcotest.(check (option (float 0.))) "held since the first of them" (Some 100.) (since ());
+  Alcotest.(check bool) "another slot's is its own" true (H.known h `B ~made = Not_known);
+  (* The mirror's wait, when that is what it waits for. *)
+  H.held h `A ~made ~due:7. "the forge";
+  Alcotest.(check (float 0.1)) "due when the mirror's wait ends" 7. (wait ());
+  Alcotest.(check (option (float 0.))) "still since the first" (Some 100.) (since ());
+  H.held h `A ~made ~due:0. "the forge";
+  Alcotest.(check (float 0.1)) "or at once" 0. (wait ());
+  (* A sandbox made again under the same key. *)
+  H.held h `A ~made "no";
+  now := !now -. 1000.;
+  Alcotest.(check bool) "a clock set back: no wait" false (H.waits h `A ~made);
+  now := !now +. 1000.;
+  Alcotest.(check bool) "the wait, the clock right" true (H.waits h `A ~made);
+  Alcotest.(check bool) "made again: neither held nor waiting" true (H.known h `A ~made:(Some "2") = Not_known && not (H.waits h `A ~made:(Some "2")));
+  (* Set aside: the hold forgotten, with its wait. *)
+  H.set_aside h `A;
+  Alcotest.(check bool) "set aside: not known, no wait" true (H.known h `A ~made = Not_known && not (H.waits h `A ~made));
+  now := 1000.;
+  H.held h `A ~made "no";
+  Alcotest.(check (option (float 0.))) "held again: since then" (Some 1000.) (since ());
+  Alcotest.(check (float 0.1)) "from the first wait" 15. (wait ());
+  (* The code in: it stays in while its sandbox is set aside. *)
+  H.handed_out h `A ~made;
+  H.set_aside h `A;
+  Alcotest.(check bool) "the code in" true (H.known h `A ~made = Handed_out && not (H.waits h `A ~made))
+
+(* A sandbox whose code cannot be given (53fz0s4n), said as a problem of it:
+   only once it has lasted, once, across restarts and a carrier that
+   changes; cleared when the code is in. What is known of the code is the
+   test's. *)
+let test_not_seeded_said () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let module H = Coalesce_agent.Seed_hold in
+  let known = ref H.Not_known in
+  let asked = ref [] in
+  let code_in ~root (_ : CP.record) = asked := root :: !asked; !known in
+  let held_for s = H.Held { since = Eio.Time.now (clock ()) -. s; why = "its git state cannot be read" } in
+  let pass k = known := k; S.run ~code_in ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let is_told t = List.exists (fun k -> Hosted.Told.key_to_string k = "sandbox_problem:not-seeded") (Hosted.Told.elements (task admin t).task.hosted.told) in
+  let said t = List.length (entries_with admin t ~sub:"**Sandbox problem** (`not-seeded`)") in
+  let cleared t = List.length (entries_with admin t ~sub:"cleared** (`not-seeded`)") in
+  let on_log sub = List.length (List.filter (fun (e : Entry.t) -> e.kind = Entry.Message && contains e.body sub) (ok (C.entries admin "demo" Entry.Project))) in
+  let state = Alcotest.(triple int int bool) in
+  let of_ t = (said t, cleared t, is_told t) in
+  let a = create admin ~owner:bob "a" in
+  pass Not_known;
+  pass Not_known;
+  Alcotest.check state "nothing known: nothing said" (0, 0, false) (of_ a);
+  pass (held_for 590.);
+  Alcotest.check state "held for less than 10 minutes: nothing said" (0, 0, false) (of_ a);
+  pass (held_for 601.);
+  pass (held_for 700.);
+  Alcotest.check state "held for 10 minutes: said once" (1, 0, true) (of_ a);
+  Alcotest.(check int) "with its root and why" 1
+    (List.length (entries_with admin a ~sub:(Printf.sprintf "no session of the workstream of %s can start: its git state cannot be read" (Id.to_string a))));
+  Alcotest.(check int) "and to the sponsor, once" 1 (on_log "`not-seeded`");
+  (* A restart: nothing known, then a hold of this run's. *)
+  pass Not_known;
+  pass (held_for 1.);
+  pass (held_for 601.);
+  Alcotest.check state "a restart: neither cleared nor said again" (1, 0, true) (of_ a);
+  pass Handed_out;
+  pass Handed_out;
+  Alcotest.check state "the code in: cleared, once" (1, 1, false) (of_ a);
+  Alcotest.(check int) "to the sponsor too" 2 (on_log "`not-seeded`");
+  (* The record's own problems at the bound: it is said and marked all the
+     same, the first of them. *)
+  let with_refused_hosts key n =
+    let problem i =
+      let h = Printf.sprintf "egress-refused:h%d" i in
+      `Assoc [ ("key", `String h); ("kind", `String "egress-refused"); ("message", `String h) ]
+    in
+    fake.sandboxes <-
+      List.map (fun (k, (sp, f)) -> if k <> key then (k, (sp, f)) else (k, (sp, f @ [ ("problems", `List (List.init n problem)) ]))) fake.sandboxes
+  in
+  with_refused_hosts ("demo/" ^ Id.to_string a) 15;
+  pass Handed_out;
+  let marks () = List.length (List.filter (function Hosted.Told.Sandbox_problem _ -> true | _ -> false) (Hosted.Told.elements (task admin a).task.hosted.told)) in
+  Alcotest.(check int) "15 of the record's" 15 (marks ());
+  pass (held_for 601.);
+  Alcotest.check state "said and marked among them" (2, 1, true) (of_ a);
+  Alcotest.(check int) "still 15" 15 (marks ());
+  ignore (ok (C.cancel admin "demo" a ~reason:"not needed"));
+  (* A workstream whose root is another's, its carrier closed while it is
+     held: said once on the next one, without a word of it cleared. *)
+  let r = create admin ~owner:bob "r" in
+  let m1 = create admin ~owner:bob ~parent:r "m1" and m2 = create admin ~owner:bob ~parent:r "m2" in
+  let first, second = if Id.compare m1 m2 < 0 then (m1, m2) else (m2, m1) in
+  List.iter
+    (fun m -> ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" m [ Hosted.Set_pin { expected = None; next = Some r } ])))
+    [ m1; m2 ];
+  ignore (ok (C.assign admin "demo" r ~owner:ilias ~steal:false ()));
+  pass Not_known;
+  asked := [];
+  pass (held_for 601.);
+  Alcotest.(check bool) "asked of the sandbox's root" true (List.exists (Id.equal r) !asked);
+  Alcotest.check state "said on the carrier" (1, 0, true) (of_ first);
+  Alcotest.check state "not on the other member" (0, 0, false) (of_ second);
+  ignore (ok (C.cancel admin "demo" first ~reason:"not needed"));
+  pass (held_for 700.);
+  pass (held_for 700.);
+  Alcotest.check state "the former: its mark gone, nothing cleared" (1, 0, false) (of_ first);
+  Alcotest.check state "the new one: said once" (1, 0, true) (of_ second);
+  (* A visit's: on the visited task, once a run, its record's own problems
+     at the bound. *)
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let server, _ = !last_server in
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  ignore (ok (C.set_reviewers admin "demo" [ rev ]));
+  let b = create admin ~owner:bob "b" in
+  ignore (ok (C.claim bob_c "demo" b ~steal:false));
+  ignore (ok (C.complete bob_c "demo" b ~force:false ()));
+  push_round ~client:bob_c b;
+  let visit_said = S.visit_said () in
+  let rev_pass k = known := k; S.run ~visit_said ~code_in ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:rev_c ~control sandbox_config in
+  rev_pass Not_known;
+  with_refused_hosts ("demo/" ^ Id.to_string b ^ "/review/rev") 16;
+  rev_pass (held_for 590.);
+  Alcotest.check state "a review held for less: nothing said" (0, 0, false) (of_ b);
+  rev_pass (held_for 601.);
+  rev_pass (held_for 700.);
+  Alcotest.check state "said on the visited task, once, no mark" (1, 0, false) (of_ b);
+  Alcotest.(check int) "naming the review" 1 (List.length (entries_with admin b ~sub:(Printf.sprintf "the review of %s cannot start" (Id.to_string b))))
+
+(* The same in a host (53fz0s4n): its attaches to a sandbox whose code
+   cannot be given wait, but for a sandbox made again, one that was set
+   aside, and the mirror's own wait; said, across a restart. *)
+let test_held_in_host () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _lines, _has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = { sandbox_config with interval = 1. }; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let log = ref [] in
+  let count sub = List.length (List.filter (fun l -> contains l sub) !log) in
+  let host ?held_wait ~held_said () =
+    let stop, stopper = Eio.Promise.create () in
+    run_host ~log:(fun l -> log := l :: !log; Watchdog.host_log l) ~retry_every:0.3 ?held_wait ~held_said ~sw ~client:bob_c config stop;
+    stopper
+  in
+  let long = (3600., 3600.) in
+  let sid t = "abscind-demo-" ^ Id.to_string t in
+  let unreadable t = fake.refuse_status <- List.init 1000 (fun _ -> sid t) in
+  let held t = count (Id.to_string t ^ ": not handed out") and attached t = count (Id.to_string t ^ ": attached to sandbox") in
+  let started t = count (Id.to_string t ^ ": session ") > 0 in
+  let said t = List.length (entries_with admin t ~sub:"**Sandbox problem** (`not-seeded`)") in
+  let cleared t = List.length (entries_with admin t ~sub:"cleared** (`not-seeded`)") in
+  let record t f = fake.sandboxes <- List.map (fun (k, (sp, r)) -> if k = "demo/" ^ Id.to_string t then (k, (sp, f r)) else (k, (sp, r))) fake.sandboxes in
+  (* 1. Held, said; not attached again meanwhile. *)
+  let stopper = host ~held_wait:long ~held_said:1. () in
+  let a = create admin "a" in
+  unreadable a;
+  ignore (ok (C.assign admin "demo" a ~owner:bob ~steal:false ()));
+  eventually ~timeout:40. "a held" (fun () -> held a = 1);
+  eventually "said" (fun () -> said a = 1);
+  Eio.Time.sleep (clock ()) 2.;
+  Alcotest.(check int) "attached once" 1 (attached a);
+  Eio.Promise.resolve stopper ();
+  released admin bob;
+  (* 2. Another run, held again: neither cleared nor said again. *)
+  let stopper = host ~held_wait:long ~held_said:3600. () in
+  eventually ~timeout:40. "held again" (fun () -> held a = 2);
+  Eio.Time.sleep (clock ()) 2.;
+  Alcotest.(check (pair int int)) "neither cleared nor said again" (1, 0) (said a, cleared a);
+  Alcotest.(check int) "attached once more" 2 (attached a);
+  (* 3. Its sandbox made again, under the same id: attached without the
+     wait, its code in, cleared once. *)
+  fake.refuse_status <- [];
+  fake.sandboxes <- List.remove_assoc ("demo/" ^ Id.to_string a) fake.sandboxes;
+  eventually ~timeout:40. "a started in the one made again" (fun () -> started a);
+  eventually "cleared" (fun () -> cleared a = 1);
+  Alcotest.(check int) "said once in all" 1 (said a);
+  (* 4. Held, then set aside and resumed: attached without the wait. *)
+  let b = create admin "b" in
+  unreadable b;
+  ignore (ok (C.assign admin "demo" b ~owner:bob ~steal:false ()));
+  eventually ~timeout:40. "b held" (fun () -> held b = 1);
+  fake.refuse_status <- [];
+  Eio.Time.sleep (clock ()) 2.;
+  Alcotest.(check int) "b waits" 1 (attached b);
+  record b (fun r -> ("state", `String "exited") :: ("suspended", `String "stop") :: List.remove_assoc "state" (List.remove_assoc "suspended" r));
+  eventually ~timeout:40. "b started once resumed" (fun () -> started b);
+  Alcotest.(check int) "never said" 0 (said b);
+  (* 5. The forge away, c's work pushed where the mirror never saw it: the
+     next attach is the mirror's to give, not this wait's. *)
+  let away = origin ^ ".away" in
+  Sys.rename origin away;
+  let c = create admin "c" in
+  let bc = "coalesce/" ^ Id.to_string c in
+  sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m theirs && git -C %s push -q %s %s" git_c bc git_c (q work) (q away) bc);
+  let head = String.trim (In_channel.with_open_bin (Filename.concat work (".git/refs/heads/" ^ bc)) In_channel.input_all) in
+  ignore (ok (C.edit_task admin "demo" c { Op.empty_patch with links = Some [ { Task.rel = Commit; target = bc ^ "@" ^ head } ] }));
+  ignore (ok (C.assign admin "demo" c ~owner:bob ~steal:false ()));
+  eventually ~timeout:40. "c held" (fun () -> held c >= 1);
+  Sys.rename away origin;
+  eventually ~timeout:40. "c started, the forge back" (fun () -> started c);
+  Eio.Promise.resolve stopper ();
+  released admin bob;
+  (* 6. Held once, then no attach comes to its seed: said all the same. *)
+  let stopper = host ~held_wait:(0.1, 0.1) ~held_said:4. () in
+  let d = create admin "d" in
+  unreadable d;
+  ignore (ok (C.assign admin "demo" d ~owner:bob ~steal:false ()));
+  eventually ~timeout:40. "d held" (fun () -> held d >= 1);
+  fake.refuse_attach <- 100_000;
+  eventually ~timeout:40. "d's attaches fail" (fun () -> count (Id.to_string d ^ ": cannot attach") > 0);
+  Alcotest.(check int) "not said yet" 0 (said d);
+  eventually ~timeout:40. "d said" (fun () -> said d = 1);
+  Eio.Promise.resolve stopper ()
 
 (* Row 6 of twfe5hap: a root reassigned while a task of its former owner
    is pinned to its sandbox. The former owner's host keeps the sandbox for
@@ -6792,25 +7037,28 @@ let test_host_pinned_move () =
   let pushed_head = out (Printf.sprintf "git -C %s rev-parse refs/heads/%s" (q origin) branch) in
   eventually "r1's sandbox gone once nothing is workable" (fun () -> not (List.mem ("demo/" ^ Id.to_string r1) (keys fake)));
   ignore (Sys.command (Printf.sprintf "rm -rf %s" (q dir)));
-  (* Its import refused four times: tried again in place three times
-     before the link is handed out (no session in the sandbox without it),
-     then given up; attached again later, and brought in. *)
-  fake.refuse_import <- [ branch; branch; branch; branch ];
+  (* Its import refused five times (53fz0s4n): tried again in place three
+     times, then the link is handed out without it: the session opens, and
+     its prompt is held, said once, until the branch is in. *)
+  fake.refuse_import <- [ branch; branch; branch; branch; branch ];
   let m = Watchdog.mark () in
   ignore (ok (C.reopen admin "demo" t ~reason:"one more coat"));
-  eventually "refused four times" (fun () -> fake.refuse_import = [] && Watchdog.said_since m "control plane: 500 refused by the test");
-  eventually "given up" (fun () -> Watchdog.said_since m "not handed out: a branch owed to its sandbox (a member's or a prerequisite's pushed work) is not in it yet");
+  eventually "refused five times" (fun () -> fake.refuse_import = [] && Watchdog.said_since m "control plane: 500 refused by the test");
+  eventually "handed out" (fun () ->
+      Watchdog.said_since m "handed out, its prompts held: a branch owed to its sandbox (a member's or a prerequisite's pushed work) is not in it yet");
+  Alcotest.(check bool) "the link never held" false (Watchdog.said_since m ": not handed out");
+  eventually "its prompt held" (fun () -> Watchdog.said_since m "prompt held, a branch owed not in its sandbox");
   Alcotest.(check (option string)) "t's pin kept out of done" (Some (Id.to_string r1)) (pin_of t);
   eventually "a fresh sandbox of r1's for it" (fun () -> List.mem ("demo/" ^ Id.to_string r1) (keys fake) && Sys.file_exists dir);
   Alcotest.(check bool) "still none of its own" false (List.mem ("PUT demo/" ^ Id.to_string t) fake.calls);
   (* An import only updates upstream refs (abscind's, and the fake's): r1's
      branch is checked out, t's pushed work beside it under upstream/. *)
   let up = "refs/remotes/upstream/" ^ branch in
-  eventually "its pushed work there" (fun () ->
-      Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify %s >/dev/null 2>&1" (q dir) up) = 0);
-  Alcotest.(check string) "at its pushed head" pushed_head (out (Printf.sprintf "git -C %s rev-parse %s" (q dir) up));
-  (* Its session told so, before its first prompt: where to start from. *)
+  (* Its session told so, in its first prompt: where to start from; and by
+     then it is there, though it was not when the session opened. *)
   eventually "told where its work is" (fun () -> has ("is not checked out: this sandbox was made again, and your pushed branch is beside it, at upstream/" ^ branch));
+  Alcotest.(check string) "its pushed work there by then, at its head" pushed_head (out (Printf.sprintf "git -C %s rev-parse %s" (q dir) up));
+  Alcotest.(check int) "held, said once" 1 (List.length (entries_with admin t ~sub:"**Prompt held**"));
   (* Read from the sandbox, not remembered: a host started again, without
      the first one's state (as if it had stopped before t's session was
      opened), opens t's session again and tells it again, while it holds
@@ -14455,7 +14703,7 @@ let () =
           Alcotest.test_case "the head the board says was pushed" `Quick test_pushed_head;
           Alcotest.test_case "what became of the earlier work" `Quick test_earlier_work;
           Alcotest.test_case "the state file, named after the principal" `Quick test_state_file_name;
-          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "the branches owed, before every prompt" `Quick test_host_owed_prompt; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held;
+          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "the branches owed, before every prompt" `Quick test_host_owed_prompt; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held; Alcotest.test_case "what is known of the code in a sandbox, and its waits" `Quick test_seed_hold; Alcotest.test_case "a sandbox whose code cannot be given, said" `Quick test_not_seeded_said; Alcotest.test_case "a sandbox whose code cannot be given, in a host" `Quick test_held_in_host;
           Alcotest.test_case "one task, two sandboxes, in a host" `Quick test_host_two_slots;
           Alcotest.test_case "the earlier work told, in a host" `Quick (test_host_earlier_work ~resume:true);
           Alcotest.test_case "the earlier work told again to a new session" `Quick (test_host_earlier_work ~resume:false); Alcotest.test_case "the six's form: an old session field not resumed" `Quick test_host_old_session_field;
