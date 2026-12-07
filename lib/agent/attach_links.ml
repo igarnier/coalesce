@@ -208,12 +208,27 @@ let holds_code ~base ~checkout (g : Control_plane.git_state option) =
    pushed branch of each task a member depends on (the instructions
    say to start a subtask from it) that is not itself a member, whatever
    its owner and status: a member with an open prerequisite is not ready,
-   so no session starts from it yet. Each with what it is, for the log,
-   and its task. *)
+   so no session starts from it yet. And, of our closed tasks of the same
+   root, those whose push was refused as not on top of what others pushed, or
+   by the repository: their agent is told to merge that work, and that it is
+   there ([Code.kept_pushed], coalesce-aa on 0d2dd12). Each with what it is,
+   for the log, and its task. *)
 let owed_set ctx ~views root =
   let idx = Workstreams.index ~me:ctx.me views in
   let ms = Workstreams.members idx root in
   let members = List.filter_map (fun (m : Task_view.t) -> if Id.equal m.task.id root then None else Some m.task.id) ms in
+  let refused =
+    Id.Map.fold
+      (fun id (v : Task_view.t) acc ->
+        match v.task.hosted.work with
+        | Refused { refusal = Ours _ | Repositorys _; _ }
+          when Handle.equal v.task.owner ctx.me && (not (Owed.open_ v)) && (not (Id.equal id root)) && Id.equal (Workstreams.root_of idx id) root ->
+            id :: acc
+        | _ -> acc)
+      views []
+    |> List.rev
+  in
+  let members = members @ refused in
   let member_ids = Id.Set.of_list (root :: members) in
   let own_root = match Id.Map.find_opt root views with Some (v : Task_view.t) when Handle.equal v.task.owner ctx.me -> [ root ] | _ -> [] in
   let deps =
@@ -354,10 +369,8 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
                in a new sandbox: the root's if the root is ours, else its
                first member's (another's branch is its work, not ours:
                rows 6, 11), else, with no member open, the base (never
-               another's taken over). Beside it, under upstream/, every
-               member's pushed branch the sandbox has neither there nor
-               locally: by the sandbox's own refs, so a failed import is
-               tried again at the next attach. *)
+               another's taken over). Beside it, under upstream/, what is
+               owed (below). *)
             let idx = Workstreams.index ~me:ctx.me views in
             let first = Option.map (fun (v : Task_view.t) -> v.task.id) (Workstreams.carrier idx root) in
             let start = Option.map Code.Task_branch.of_task first in

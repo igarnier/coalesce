@@ -2711,7 +2711,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     (a pinned task reopened in a sandbox made again finds its work there,
     and the agent protocol says to start from it), and the pushed branches
     of the tasks the members depend on, whatever their owner (the protocol
-    says a subtask may start from one). Each is imported when missing and
+    says a subtask may start from one), and of the caller's closed tasks of
+    that root whose push was refused, by the host or by the repository (their
+    agent is told to merge what was pushed). Each is imported when missing and
     brought to the mirror's head when it differs, at each attach, each
     follow (below) and before each prompt (below), so that
     such a ref absent means not pushed, or merged into the base and its

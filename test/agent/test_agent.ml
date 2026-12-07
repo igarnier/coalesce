@@ -7094,9 +7094,10 @@ let with_pushed_by_another f =
   sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
   sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
   ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  (* The task in the message: else two pushed in one second are one commit. *)
   let push_one x ~checkout =
     let b = "coalesce/" ^ Id.to_string x in
-    sh (Printf.sprintf "%s checkout -q %s && %s commit -q --allow-empty -m theirs && git -C %s push -q origin %s" git_c checkout git_c (q work) b);
+    sh (Printf.sprintf "%s checkout -q %s && %s commit -q --allow-empty -m theirs-%s && git -C %s push -q origin %s" git_c checkout git_c (Id.to_string x) (q work) b);
     (b, String.trim (In_channel.with_open_bin (Filename.concat work (".git/refs/heads/" ^ b)) In_channel.input_all))
   in
   let p_further x = snd (push_one x ~checkout:("coalesce/" ^ Id.to_string x)) in
@@ -7231,7 +7232,9 @@ let test_host_tasks_unread () =
   (* Its agent, a new one, takes its first prompt in silence. *)
   eventually ~timeout:60. "x's session" (fun () -> Watchdog.said_since m (Id.to_string x ^ ": session "));
   Alcotest.(check int) "on its pushed work" 0
-    (Sys.command (Printf.sprintf "git -C %s merge-base --is-ancestor %s HEAD" (Filename.quote (Filename.concat p.p_workspaces sandbox)) head))
+    (Sys.command (Printf.sprintf "git -C %s merge-base --is-ancestor %s HEAD" (Filename.quote (Filename.concat p.p_workspaces sandbox)) head));
+  Alcotest.(check bool) "its checkout not brought in again" false
+    (Watchdog.said_since m (Printf.sprintf "%s: coalesce/%s, its pushed work, in its sandbox" (Id.to_string x) (Id.to_string x)))
 
 (* Where [sub] is in [l], and how many times. *)
 let places l sub =
@@ -7295,7 +7298,10 @@ let test_host_root_behind () =
    2. with commits the mirror never saw: told to look;
    3. our own push, with commits on top: nothing said, nor brought in;
    4. a commit pushed by hand on top of our own push, the owner the same: behind;
-   5. a prerequisite, another agent's, pushed further by its host: brought in. *)
+   5. a prerequisite, another agent's, pushed further by its host: brought in;
+   6. a subtask done, its push refused for what others pushed: brought in, as
+      its refusal says, at the next prompt in the sandbox. One done and not
+      refused is not. *)
 let test_host_member_behind () =
   with_pushed_by_another @@ fun p ->
   let admin = p.p_admin in
@@ -7375,7 +7381,27 @@ let test_host_member_behind () =
   let t5 = create admin ~parent:p.p_r ~owner:bob ~deps:[ d ] "t5" in
   prompted_not_gone p t5;
   Alcotest.(check bool) "its work typed, at the forge" true (match (task admin d).task.hosted.work with At_forge _ -> true | _ -> false);
-  Alcotest.(check (option string)) "a prerequisite's, in" (Some h) (upstream_of p d)
+  Alcotest.(check (option string)) "a prerequisite's, in" (Some h) (upstream_of p d);
+  (* 6. *)
+  let finished title =
+    let x = create bob_c ~parent:p.p_r ~owner:bob title in
+    local x;
+    on_top x;
+    let h = p.p_pushed x in
+    ignore (ok (C.claim bob_c "demo" x ~steal:false));
+    ignore (ok (C.complete bob_c "demo" x ~force:false ()));
+    (x, h)
+  in
+  let t6, h6 = finished "t6" in
+  let t7, _ = finished "t7" in
+  ignore
+    (ok
+       (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" t6
+          [ Set_work { expected = (task admin t6).task.hosted.work; next = Refused { head = None; refusal = Ours (Result.get_ok (Hosted.line_of_string "not on top")) } } ]));
+  (* What is owed is in before a prompt is given. *)
+  prompted_not_gone p (create admin ~parent:p.p_r ~owner:bob "t8");
+  Alcotest.(check (option string)) "a done one's, refused: in" (Some h6) (upstream_of p t6);
+  Alcotest.(check (option string)) "a done one's, not refused" None (upstream_of p t7)
 
 (* rtfvdnq5: the project's mirror cannot be made: a task whose work the board
    says was pushed is held, said once, until it can; another is not. *)

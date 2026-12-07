@@ -455,7 +455,6 @@ let count t head =
   | Ok n -> Option.value (int_of_string_opt (String.trim n)) ~default:0
   | Error _ -> 0
 
-(* The push of what the mirror keeps for [ref_], at [head]: not forced. *)
 (* What was pushed to [ref_], at [tip], that is not in the work exported: said
    to its agent, which finds it under upstream/ (the gate before its next
    prompt brings it in from this mirror, hwxkwtg1). *)
@@ -465,6 +464,7 @@ let kept_pushed (ref_ : Task_branch.t) ~tip =
     (String.sub tip 0 (min 12 (String.length tip)))
     (ref_ :> string)
 
+(* The push of what the mirror keeps for [ref_], at [head]: not forced. *)
 let push_unlocked t ~(ref_ : Task_branch.t) ~head =
   let full = "refs/heads/" ^ (ref_ :> string) and pending = pending_ref ref_ in
   match git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; pending ^ "^{commit}" ] with
