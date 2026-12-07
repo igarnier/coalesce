@@ -76,8 +76,6 @@ type t = {
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   stale_timeout : float;  (** how long an earlier run's turn is awaited at most *)
   stale_every : float;  (** how often its agent is looked at meanwhile: idle, or not *)
-      (** with sandboxes, after each turn: export and push the work of the
-          session's workstream's tasks that are done (SPEC §10.4, Code) *)
   sessions : Sessions.t;  (** the registry (Sessions) *)
   visit_end : Visit_end.t;  (** reviews and answers on others' tasks: their ends and bounds (Visit_end) *)
   waiting : Waiting.t;  (** what waits for a task's session: feedback, resumes (Waiting) *)

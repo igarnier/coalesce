@@ -1603,8 +1603,8 @@ instruction to work on it; questions and answers go through the board
     delivers are recorded with its prompt in flight (*Sessions in
     sandboxes*). If the host restarts during that turn, the new host does
     not deliver them again. It acknowledges them when that turn ends, and
-    handles them again only if the turn was lost (another agent, or the
-    timeout).
+    handles them again only if the turn was lost (another agent, the
+    timeout, or an idle agent with no response, below).
     The new host awaits that turn whether or not a session for its task
     resumes. It asks for the sandbox's link (only if that sandbox should
     run), and gives the turn up after 30 minutes. Once the turn has ended,
