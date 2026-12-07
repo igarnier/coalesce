@@ -652,3 +652,42 @@ sh, reports the killed job on stderr when waiting for it; dash does not.)
   [7]
   $ head -1 err | cut -d: -f1-2
   coalesce: cannot reach the server
+
+Checking a store
+----------------
+
+`admin validate` on a copy of the stopped server's data: no problem, then a
+store that cannot be opened (vjkjk7vw). The problem on one line, as any
+other, with what the parser says of the file, escaped; status 5.
+
+  $ cp -r data checked
+  $ STORE=checked/projects/demo/store.git
+  $ validate() { run coalesce admin validate --data checked --project demo; }
+  $ validate
+  ok
+  $ settings() {
+  >   export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+  >   tree=$( { git -C $STORE ls-tree coalesce | grep -v coalesce.toml
+  >             [ ! -f "$1" ] || printf '100644 blob %s\tcoalesce.toml\n' $(git -C $STORE hash-object -w --stdin < "$1"); } |
+  >           git -C $STORE mktree)
+  >   git -C $STORE update-ref refs/heads/coalesce $(git -C $STORE commit-tree $tree -p coalesce -m settings)
+  > }
+  $ git -C $STORE show coalesce:coalesce.toml > good.toml
+  $ sed 's/^id = .*/id = "de\\u001b[31mmo"/' good.toml > bad.toml
+  $ settings bad.toml
+  $ validate
+  <rev>: invalid coalesce.toml: id: invalid project id "de\027[31mmo"
+  [5]
+  $ echo 'name = ' > unparsed.toml
+  $ settings unparsed.toml
+  $ validate
+  <rev>: invalid coalesce.toml: invalid TOML: Syntax error on line 1, character 8: Malformed key-value pair (missing value?)
+  [5]
+  $ settings none.toml
+  $ validate
+  <rev>: missing coalesce.toml
+  [5]
+  $ git -C $STORE update-ref -d refs/heads/coalesce
+  $ validate
+  branch coalesce does not exist
+  [5]

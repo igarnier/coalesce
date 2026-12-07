@@ -173,7 +173,12 @@ let load_snapshot git commit =
           | Error (path, Task_file.Refused vs) -> refused := (path, vs) :: !refused))
     wanted contents;
   match !project with
-  | None -> Error (Printf.sprintf "%s: missing or invalid %s" (commit :> string) Layout.project_file)
+  | None ->
+      (* The parser's reason as it is: escaped where it is printed. *)
+      Error
+        (match List.assoc_opt Layout.project_file !errors with
+        | Some msg -> Printf.sprintf "%s: invalid %s: %s" (commit :> string) Layout.project_file msg
+        | None -> Printf.sprintf "%s: missing %s" (commit :> string) Layout.project_file)
   | Some project ->
       let state = State.of_tasks !tasks and parse_errors = List.rev !errors and refused = List.rev !refused in
       Ok

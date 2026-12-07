@@ -1912,7 +1912,13 @@ let admin_cmds =
        let git = Coalesce_store.Git.v (Eio.Stdenv.process_mgr env) ~git_dir:(Coalesce_server.Datadir.store_dir dd pid) in
        (* Read-only: no principals needed. *)
        (* Read-only: the sizes bound writes, of which there are none here. *)
-       let store = Coalesce_store.Store.open_ ~sizes:Coalesce_core.Sizes.default ~principals:Coalesce_store.Store.anyone git ~branch:"coalesce" in
+       let store =
+         try Coalesce_store.Store.open_ ~sizes:Coalesce_core.Sizes.default ~principals:Coalesce_store.Store.anyone git ~branch:"coalesce"
+         with Coalesce_store.Store.Invalid_store problem ->
+           (* Not even opened: that is the problem, said as the others. *)
+           line [ esc problem ];
+           raise (Exit_with 5)
+       in
        let snap = Coalesce_store.Store.snapshot store in
        (* The warnings too (W1–W4, without the registry: membership and known
           principals are the server's): said, not failing. *)

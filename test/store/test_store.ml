@@ -961,7 +961,7 @@ let test_hook_install () =
   Alcotest.(check (option string)) "hooks path" (Some "hooks") (Git.get_config git "core.hooksPath");
   let repo = clone store in
   let c = commit_on repo ~parent:(head store) [ (Layout.project_file, None) ] in
-  rejected store "no project file" ~expect:[ "missing or invalid coalesce.toml" ] (push repo store (c :> string))
+  rejected store "no project file" ~expect:[ "missing coalesce.toml" ] (push repo store (c :> string))
 
 (* Two stores on the same repository writing concurrently: one loses the
    compare-and-swap on the branch and must re-apply its operation (§8.2). *)
