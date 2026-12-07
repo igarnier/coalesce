@@ -203,8 +203,9 @@ let holds_code ~base ~checkout (g : Control_plane.git_state option) =
   match g with Some g -> List.mem_assoc base g.upstream && List.mem_assoc checkout g.branches | None -> false
 
 (* Every branch a workstream's sandbox is owed beside its checkout
-   (twfe5hap, esvbg7a3): each member's pushed work (but the root's), and
-   the pushed branch of each task a member depends on (the instructions
+   (twfe5hap, esvbg7a3): each member's pushed work, the root's too if it is
+   ours (hwxkwtg1: it may have been pushed further from elsewhere), and the
+   pushed branch of each task a member depends on (the instructions
    say to start a subtask from it) that is not itself a member, whatever
    its owner and status: a member with an open prerequisite is not ready,
    so no session starts from it yet. Each with what it is, for the log,
@@ -214,20 +215,28 @@ let owed_set ctx ~views root =
   let ms = Workstreams.members idx root in
   let members = List.filter_map (fun (m : Task_view.t) -> if Id.equal m.task.id root then None else Some m.task.id) ms in
   let member_ids = Id.Set.of_list (root :: members) in
+  let own_root = match Id.Map.find_opt root views with Some (v : Task_view.t) when Handle.equal v.task.owner ctx.me -> [ root ] | _ -> [] in
   let deps =
     List.fold_left (fun acc (m : Task_view.t) -> Id.Set.union acc m.task.depends_on) Id.Set.empty ms
     |> fun s -> Id.Set.diff s member_ids |> Id.Set.elements
   in
-  List.map (fun m -> ("its pushed work", m)) members @ List.map (fun d -> ("a prerequisite's pushed work", d)) deps
+  List.map (fun m -> ("its pushed work", m)) (own_root @ members) @ List.map (fun d -> ("a prerequisite's pushed work", d)) deps
+
+(* The sandbox's own branches, by name: their heads. *)
+let local_in (state : Control_plane.git_state option) name = Option.bind state (fun g -> List.assoc_opt name g.branches)
 
 (* One owed branch into the sandbox, under upstream/, which is the host's
    to move: imported when missing, and brought to the mirror's head when
    it differs (pushed again since: reopened, fixed), so that an
    upstream/coalesce/<t> absent means "not pushed", never "not brought in
-   yet". Never when [skip] says the sandbox is its source (it has a local
-   branch of that name, or has it checked out). *)
-let bring_in ctx c ~import ~root ~upstream ~skip what (b : Code.Task_branch.t) =
+   yet", or that the sandbox's own branch of that name has it. Such a branch
+   ([local]) is the sandbox's source only as far as it holds what was pushed:
+   another may have pushed it further (hwxkwtg1). One once in follows the
+   mirror all the same, as a task that depends on it starts from it. Not when
+   [skip]: the branch just checked out, which [local] does not show yet. *)
+let bring_in ctx c ~import ~root ~views ~upstream ~local ~skip what task =
   let ( let* ) = Result.bind in
+  let b = Code.Task_branch.of_task task in
   let name = (b :> string) in
   if skip name then Ok ()
   else
@@ -237,6 +246,11 @@ let bring_in ctx c ~import ~root ~upstream ~skip what (b : Code.Task_branch.t) =
       let* tip = Result.map_error (fun e -> name ^ ": " ^ e) (Code.tip ~branch:b c) in
       match List.assoc_opt name (Option.value upstream ~default:[]) with
       | Some h when h = tip -> Ok ()
+      | None
+        when match local name with
+             | Some l -> Earlier_work.standing c ~me:ctx.me (Id.Map.find_opt task views) ~local:l ~pushed:tip = Has_it
+             | None -> false ->
+          Ok ()
       | had ->
           let* () = Result.map_error (fun e -> name ^ ": " ^ e) (Code.import_branch c ~import ~branch:b) in
           ctx.log
@@ -263,7 +277,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
       let due = ref None in
       (* What is checked out, for the log: never another's branch named as
          ours (rows 6, 11). *)
-      let checked_out = ref ("coalesce/" ^ Id.to_string root) in
+      let checked_out = ref ((match kind with Review -> "review/" | Answer -> "answer/" | Own -> "coalesce/") ^ Id.to_string root) in
       let owed = ref "" in
       (* The sandbox's state first: a fetch that fails must not stop a
          sandbox that holds its code. *)
@@ -303,7 +317,6 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
         (* By the sandbox's own purpose (its slot, twfe5hap row 11): a
            workstream's sandbox whose root is another's, or one this host
            also reviews, is seeded for its work all the same. *)
-        (match kind with Review -> checked_out := "review/" ^ id | Answer -> checked_out := "answer/" ^ id | Own -> ());
         let* () = match kind with Review | Answer -> seen (Some root) | Own -> Ok () in
         match (kind, Id.Map.find_opt root views) with
         (* A review: the reviewed branch, checked out to read. *)
@@ -365,15 +378,15 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
                import is tried again, at the next seed or by the gate before
                the next prompt, which a failure holds, for a dep as for a
                member: an agent finding no ref would take it for "not
-               pushed" and start from elsewhere. Its checkout is skipped by
-               name too: the state was read before a first import made it. *)
-            let has_local b = match state with Some g -> List.mem_assoc b g.branches | None -> false in
-            let skip name = Option.map (fun (b : Code.Task_branch.t) -> (b :> string)) start = Some name || has_local name in
+               pushed" and start from elsewhere. At a first seed its checkout
+               is skipped by name: the state was read before the import made
+               it. *)
+            let skip name = upstream = None && Option.map (fun (b : Code.Task_branch.t) -> (b :> string)) start = Some name in
             let* () =
               List.fold_left
                 (fun acc (what, task) ->
                   let* () = acc in
-                  bring_in ctx c ~import ~root ~upstream ~skip what (Code.Task_branch.of_task task))
+                  bring_in ctx c ~import ~root ~views ~upstream ~local:(local_in state) ~skip what task)
                 (Ok ()) (owed_set ctx ~views root)
               |> Result.map_error (fun e -> member_failed := true; owed := e; e)
             in
@@ -424,8 +437,8 @@ let follow_main t =
    one that answered decides (a branch gone from it is merged or deleted
    at the forge: not owed), and the (task, head) it still lacked is
    remembered for the run, so not fetched for again; one that failed holds
-   the prompt. The sandbox's own refs alone say what it is the source of
-   (its local branches, the checkout among them): its state is read now. *)
+   the prompt. The sandbox's own refs alone say what it has (its local
+   branches, the checkout among them): its state is read now. *)
 let owed_in t root =
   let ctx = t.ctx in
   let slot : slot = (Own, root) in
@@ -478,12 +491,11 @@ let owed_in t root =
         Result.map_error (fun e -> "its sandbox's git state cannot be read: " ^ Log_text.shown ~max:1000 e) (Control_plane.git_status ctx.control id)
       in
       let upstream = Option.map (fun (g : Control_plane.git_state) -> g.upstream) state in
-      let skip b = match state with Some g -> List.mem_assoc b g.branches | None -> false in
       let import ~branch ?start file = Control_plane.import ctx.control ~fs:ctx.fs id ~branch ?start file in
       List.fold_left
         (fun acc (what, task) ->
           let* () = acc in
-          bring_in ctx c ~import ~root ~upstream ~skip what (Code.Task_branch.of_task task))
+          bring_in ctx c ~import ~root ~views ~upstream ~local:(local_in state) ~skip:(fun _ -> false) what task)
         (Ok ()) owed
       |> Result.map_error (Log_text.shown ~max:1000)
 

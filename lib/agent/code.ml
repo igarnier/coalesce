@@ -167,8 +167,7 @@ let waits b = function
    hanging in turn. The error is given again word for word: a caller may
    put it in what it compares from one pass to the next. A cancelled fetch
    raises, and leaves it as it was. *)
-let fetch t =
-  locked t @@ fun () ->
+let fetch_unlocked t =
   match (t.backoff, t.failing) with
   | Some b, Some f when waits b f.wait -> Error f.error
   | _ -> (
@@ -187,6 +186,8 @@ let fetch t =
           in
           t.failing <- Some { error; wait };
           Error error)
+
+let fetch t = locked t @@ fun () -> fetch_unlocked t
 
 let fetch_due t =
   locked t @@ fun () ->
@@ -455,6 +456,15 @@ let count t head =
   | Error _ -> 0
 
 (* The push of what the mirror keeps for [ref_], at [head]: not forced. *)
+(* What was pushed to [ref_], at [tip], that is not in the work exported: said
+   to its agent, which finds it under upstream/ (the gate before its next
+   prompt brings it in from this mirror, hwxkwtg1). *)
+let kept_pushed (ref_ : Task_branch.t) ~tip =
+  Printf.sprintf
+    "Nothing is pushed and the pushed work (%s) is kept: it is under upstream/%s in the sandbox, as of the next prompt. Merge it into your branch, with new commits on top"
+    (String.sub tip 0 (min 12 (String.length tip)))
+    (ref_ :> string)
+
 let push_unlocked t ~(ref_ : Task_branch.t) ~head =
   let full = "refs/heads/" ^ (ref_ :> string) and pending = pending_ref ref_ in
   match git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; pending ^ "^{commit}" ] with
@@ -472,7 +482,18 @@ let push_unlocked t ~(ref_ : Task_branch.t) ~head =
           | Some why ->
               answered t;
               ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending ]);
-              Error (Rejected ("the repository refused it: " ^ why))
+              (* Perhaps for what another pushed since our last fetch, which
+                 the mirror then lacks: fetched, so that the agent is given it
+                 (hwxkwtg1). Promised only if the mirror has it. *)
+              let others =
+                match fetch_unlocked t with
+                | Error _ -> ""
+                | Ok () -> (
+                    match tip ~branch:ref_ t with
+                    | Ok tip when not (contains t ~ancestor:tip ~descendant:head) -> ". Others pushed to the branch. " ^ kept_pushed ref_ ~tip
+                    | Ok _ | Error _ -> "")
+              in
+              Error (Rejected ("the repository refused it: " ^ why ^ others))
           | None -> Error (In_mirror { head; error = "pushing it: " ^ e; tried = true })))
   | Ok _ | Error _ ->
       Error (not_in_mirror (Printf.sprintf "the mirror no longer keeps %s at %s: exported again" (ref_ :> string) head))
@@ -547,9 +568,8 @@ let receive ?(push = true) ?waiting t ~(ref_ : Task_branch.t) file =
                 Error
                   (Refused
                      (Printf.sprintf
-                        "not a fast-forward of %s as already pushed (%s): that work was rewritten. Nothing is pushed and the \
-                         pushed work is kept; new commits go on top of it"
-                        (ref_ :> string) short)))
+                        "not a fast-forward of %s as already pushed (%s): that work was rewritten, or others pushed to the branch. %s"
+                        (ref_ :> string) short (kept_pushed ref_ ~tip:old))))
     in
     let* head = passing (Result.map String.trim (git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; incoming ^ "^{commit}" ])) in
     (* Over the head waiting in the mirror too (F2 of coalesce-e8's review

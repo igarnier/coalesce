@@ -645,8 +645,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
       (* What leads a session's first prompt, now that the mirror and the forge
          are known: what became of its earlier work (76bc52rg), and where its
          pushed work is when its sandbox was made again with it beside the
-         checkout (twfe5hap, row 8): read from the sandbox itself
-         (upstream/coalesce/<id> there, no local branch of that name), so
+         checkout (twfe5hap, row 8), or that its sandbox's branch lacks some
+         of it (hwxkwtg1): read from the sandbox itself
+         (upstream/coalesce/<id> there, and the local branch of that name), so
          nothing to remember, a restart forgetting nothing; said at each start
          while it holds. Made as the prompt goes, after its gate has brought
          in the branches owed ({!Attach_links.owed_in}, rtfvdnq5): one absent
@@ -654,37 +655,59 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
          it, the agent may start again from the base. Nothing to read without
          a repository; and its mirror not ready, a task whose work the board
          says was pushed waits for it. *)
-      let pushed_beside ~root task =
-        if Id.equal root task then Ok None
-        else
-          let ( let* ) = Result.bind in
-          let b = (Code.Task_branch.of_task task :> string) in
-          let* rs = Result.map_error (fun e -> "its sandbox cannot be read: " ^ e) (sandboxes root) in
-          let* r =
-            Option.to_result ~none:"its sandbox is not running"
-              (List.find_opt (fun (r : Control_plane.record) -> (not (Control_plane.is_visit r)) && Control_plane.State.is_running r.state) rs)
-          in
-          let* g = Result.map_error (fun e -> "its sandbox's git state cannot be read: " ^ e) (Control_plane.git_status sb.control r.id) in
-          match g with
-          | Some g when (not (List.mem_assoc b g.branches)) && List.mem_assoc b g.upstream ->
-              Ok
-                (Some
-                   (Shown.literal
-                      (Printf.sprintf
-                         "Your earlier work on this task is not checked out: this sandbox was made again, and your pushed branch is beside it, at upstream/%s. Start from it, not from the base: git switch -c %s upstream/%s."
-                         b b b)))
-          | _ -> Ok None
+      let pushed_beside ?code ~root (v : Task_view.t) =
+        let ( let* ) = Result.bind in
+        let branch = Code.Task_branch.of_task v.task.id in
+        let b = (branch :> string) in
+        let* rs = Result.map_error (fun e -> "its sandbox cannot be read: " ^ e) (sandboxes root) in
+        let* r =
+          Option.to_result ~none:"its sandbox is not running"
+            (List.find_opt (fun (r : Control_plane.record) -> (not (Control_plane.is_visit r)) && Control_plane.State.is_running r.state) rs)
+        in
+        let* g = Result.map_error (fun e -> "its sandbox's git state cannot be read: " ^ e) (Control_plane.git_status sb.control r.id) in
+        let local = Option.bind g (fun g -> List.assoc_opt b g.branches) and pushed = Option.bind g (fun g -> List.assoc_opt b g.upstream) in
+        match (local, pushed, code) with
+        | _, None, _ | Some _, Some _, None -> Ok None
+        | None, Some _, _ ->
+            Ok
+              (Some
+                 (Shown.literal
+                    (Printf.sprintf
+                       "Your earlier work on this task is not checked out: your pushed branch is beside what is, at upstream/%s. Start from it, not from the base: git switch -c %s upstream/%s."
+                       b b b)))
+        (* Its own branch, which may be behind what another pushed on it
+           (hwxkwtg1). Not once that is gone from the repository: what became
+           of it is said above. *)
+        | Some local, Some pushed, Some c -> (
+            let* there = Code.has_branch c branch in
+            match if there then Earlier_work.standing c ~me:me.handle (Some v) ~local ~pushed else Has_it with
+            | Has_it -> Ok None
+            | Behind ->
+                Ok
+                  (Some
+                     (Shown.literal
+                        (Printf.sprintf
+                           "Your branch %s is behind the work pushed on it, by another or from elsewhere, which is at upstream/%s. Take that in before going on: git switch %s && git merge --ff-only upstream/%s."
+                           b b b b)))
+            | May_lack_it ->
+                Ok
+                  (Some
+                     (Shown.literal
+                        (Printf.sprintf
+                           "Work was pushed on your branch %s that it may not have, at upstream/%s. Look at: git log %s..upstream/%s. If it lists none, go on. If it lists commits, merge them before going on, and never rewrite what is pushed: git switch %s && git merge upstream/%s."
+                           b b b b b b))))
       in
       (lead :=
          fun ~fresh ~root task ->
            let ( let* ) = Result.bind in
            let* v = Result.map_error (Format.asprintf "the task cannot be read: %a" C.pp_error) (C.task client config.project task) in
-           match get_source () with
+           let source = get_source () in
+           match source with
            | No_repository -> Ok None
            | Not_ready why when Earlier_work.pushed_head v <> None -> Error ("the project's code is not known: " ^ why)
            | Mirror _ | Not_ready _ -> (
                let* earlier = Earlier_work.check ws ~fresh v in
-               let* beside = match root with Some root -> pushed_beside ~root task | None -> Ok None in
+               let* beside = match root with Some root -> pushed_beside ?code:(Shadow.mirror_of source) ~root v | None -> Ok None in
                let told () = Option.iter (fun (head, _) -> Earlier_work.mark ws v head) earlier in
                match List.filter_map Fun.id [ Option.map snd earlier; beside ] with
                | [] -> Ok None

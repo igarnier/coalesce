@@ -38,6 +38,17 @@ type case = Merged of Coalesce_forge.Forge.change option | Kept of Coalesce_forg
     never pushed. [None]: never pushed, as far as the board says. *)
 val pushed_head : Task_view.t -> string option
 
+(** How a sandbox's own branch of a task, at [local], stands to the work
+    pushed on it, at [pushed] in the mirror (hwxkwtg1): it has it; it is
+    behind it; or it may lack some (neither holds the other, or the mirror
+    lacks [local], with commits never exported). A head that the task's typed
+    work records at the forge is our own push, from this sandbox, if the task
+    is [me]'s: a change of owner empties it. For another's task, it is their
+    host's. *)
+type standing = Has_it | Behind | May_lack_it
+
+val standing : Code.t -> me:Coalesce_core.Handle.t -> Task_view.t option -> local:string -> pushed:string -> standing
+
 (** The earlier head and what to tell the agent, if there is something to
     tell and the session starting has not been told of that head: a new
     session ([fresh]) always is; a session resumed with its history, unless

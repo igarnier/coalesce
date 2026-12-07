@@ -41,6 +41,20 @@ let pushed_head (v : Task_view.t) =
   | Unknown | Nothing_to_push _ | Waiting _ | Refused _ ->
       Option.map (fun (h : Head.t) -> (h :> string)) (earlier_head v (Code.Task_branch.of_task v.task.id :> string))
 
+type standing = Has_it | Behind | May_lack_it
+
+let standing c ~me (v : Task_view.t option) ~local ~pushed =
+  let ours =
+    match v with
+    | Some v -> (
+        Handle.equal v.task.owner me
+        && match v.task.hosted.work with At_forge { head; _ } -> Hosted.head_to_string head = pushed | _ -> false)
+    | None -> false
+  in
+  if ours || Code.contains c ~ancestor:pushed ~descendant:local then Has_it
+  else if Code.contains c ~ancestor:local ~descendant:pushed then Behind
+  else May_lack_it
+
 (* A recorded head (12 hex at least) against a tip: a full id (40 or 64)
    by equality, an older 12-character prefix (or any shorter than a full
    one) as a prefix. Once host.export's rule (gone at 80f2dfbq's B6). *)

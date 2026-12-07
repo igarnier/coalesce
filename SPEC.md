@@ -2702,9 +2702,19 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     brought to the mirror's head when it differs, at each attach, each
     follow (below) and before each prompt (below), so that
     such a ref absent means not pushed, or merged into the base and its
-    branch deleted (the agent protocol says to start from the base then);
-    never when the sandbox has a
-    branch of that name itself (then it is its source). A branch owed that
+    branch deleted (the agent protocol says to start from the base then),
+    or that the sandbox's own branch of that name has it.
+    The sandbox is the source of such a branch only as far as it holds what
+    was pushed (hwxkwtg1): another owner, or a person by hand, may have
+    pushed it further. The mirror compares the two heads, but for a head the
+    typed work of a task of ours records at the forge (our own push, from
+    there: a change of owner empties it). The sandbox's branch holds the
+    pushed head: nothing is brought in. It is behind it, or neither holds the
+    other, or the mirror lacks the sandbox's head (commits never exported):
+    the pushed branch is brought in under `upstream/`, and the sandbox's own
+    is never moved. The root's branch is owed in the same way, if the root is
+    ours. A ref once in follows the mirror, whatever the sandbox has, since a
+    task that depends on that work starts from it. A branch owed that
     cannot be brought in holds the link: the attach seeds again up to 3
     times, 2 s apart (for any reason that holds it), then the session does
     not start without it, and the next attach tries again. So does a sandbox that
@@ -2727,9 +2737,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     change of owner leaves. So is a sandbox without code while the project's
     tasks cannot be read: they say which branch it starts on. Another
     branch, pushed meanwhile, is absent from the mirror, and so not owed,
-    until a fetch brings it (but see each prompt, below). A branch owed beside the code that cannot be
-    brought in does not hold the link: the session opens, and its prompts
-    are held (below). Otherwise it sends an incremental bundle since the
+    until a fetch brings it (but see each prompt, below). A branch owed
+    beside the code that cannot be brought in does not hold the link: the
+    session opens, and its prompts are held (below). Otherwise it sends an incremental bundle since the
     sandbox's `upstream/<base>`, or a complete one if the mirror does not
     have that commit.
   - **A link that is held** (53fz0s4n) is tried again, by another attach,
@@ -2765,8 +2775,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     a session of the workstream's own work (not a review's or an
     answer's, which are owed no branch), the host reads the sandbox's git
     state and brings in every branch owed that is missing or at another
-    head, by the sandbox's own refs (its local branches, the checkout
-    among them, are its sources). What is owed is the mirror's; the board
+    head, by the sandbox's own refs (its local branches, the checkout among
+    them, compared as above). What is owed is the mirror's; the board
     only decides a fetch first: a member or prerequisite whose work it
     records pushed by a host (`at_forge`) at a head the mirror's branch
     lacks (none, or one not containing it: pushed after the mirror's last
@@ -2794,7 +2804,13 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     first of a session resumed, starts with what became of its earlier work
     (*Earlier work*, below) and, when its sandbox was made again with its
     pushed branch beside the checkout (`upstream/coalesce/<task>` there,
-    and no local branch of that name), with where that branch is. The host
+    and no local branch of that name), with where that branch is. When there
+    is a local branch, and work pushed on it that it lacks or may lack
+    (hwxkwtg1, above), it starts with the commands that take that work in: a
+    fast-forward if the branch is behind; else a look at what it lacks, and a
+    merge if that lists commits. Work pushed by another in the middle of a
+    session is brought in before its next prompt, and said at the next
+    resume, or by the refusal of the push. The host
     makes it as the prompt goes, once the branches owed are in, and once
     for a prompt that delivers several things; a prompt tried or told again
     has it made again. What cannot be read for it (the task, the sandbox or
@@ -2863,7 +2879,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
      instructions' "never rewrite" is this: a bundle that is not a
      fast-forward of the branch as already pushed (its own work, or a
      previous owner's) is refused, the note saying so, and the pushed work
-     is kept. Nor of a head the mirror keeps waiting for its push (taken
+     is kept: the note names its place under `upstream/`, where it is as of
+     the agent's next prompt (hwxkwtg1). Nor of a head the mirror keeps waiting for its push (taken
      into the mirror and recorded waiting, it is exported as far as the
      agent is concerned; 80f2dfbq, F2 of b9f6750's review): then nothing
      moves, the task's typed value stays waiting at that head, which is
@@ -2909,7 +2926,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     pushed, as a fetch that succeeded says), on git's plain answer only (a non-zero exit: git killed, or
     cut by its ceiling, decided nothing), or the repository's (its status
     line `!` for the branch in `git push --porcelain`: rejected, a hook's
-    refusal, someone else's push), which trying again does not change;
+    refusal, someone else's push), which trying again does not change. The
+    mirror is fetched after the repository's refusal: if others pushed to the
+    branch, the note says so, and where that work is (hwxkwtg1);
   - a failure that may pass (t56b6ag3; every other one: the repository
     unreachable, an authentication, the forge's server, git's ceiling or
     stall, a fetch from the bundle, the mirror's own git; or a bundle that

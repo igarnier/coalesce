@@ -6819,8 +6819,8 @@ let test_seed_held () =
    (esvbg7a3): a member's pushed work, by the members' rule, and the
    pushed branch of a task a member depends on, another's; an import
    refused holds the link until it is in; a prerequisite pushed again is
-   brought up to date at the next attach; one the sandbox has a branch of
-   itself is left alone. *)
+   brought up to date at the next attach, also when the sandbox has a branch
+   of that name itself, which is left alone (hwxkwtg1). *)
 let test_host_prerequisite () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let q = Filename.quote in
@@ -6897,16 +6897,16 @@ let test_host_prerequisite () =
   let t = (List.find (fun (v : V1.Task_view.t) -> v.task.title = "t") (ok (C.tasks admin "demo" C.no_filter))).task.id in
   eventually "t's question" (fun () -> match C.task admin "demo" t with Ok v -> v.task.waiting <> None | Error _ -> false);
   eventually "set aside for t's question" (fun () -> field admin r = Some "suspended");
-  (* 3. A branch of that name in the sandbox itself: its source, left
-     alone at the next attach. *)
+  (* 3. A branch of that name in the sandbox itself: left alone at the next
+     attach, and the pushed one, which went further, brought up to date. *)
   sh (Printf.sprintf "git -C %s branch %s refs/remotes/upstream/%s" (q dir) bd bd);
-  ignore (push bd "Dep three");
+  let head3 = push bd "Dep three" in
   let m2 = Watchdog.mark () in
   answer admin t "Go on.";
   eventually "attached again" (fun () -> Watchdog.said_since m2 "attached to sandbox");
   eventually "a session again" (fun () -> Watchdog.said_since m2 "session");
-  Alcotest.(check string) "left at its head" head2 (up bd);
-  Alcotest.(check bool) "nothing said of it" false (Watchdog.said_since m2 (bd ^ ", a prerequisite's"));
+  Alcotest.(check string) "the pushed one, followed" head3 (up bd);
+  Alcotest.(check int) "its own, left alone" 0 (Sys.command (Printf.sprintf "test \"$(git -C %s rev-parse refs/heads/%s)\" = %s" (q dir) bd head2));
   Eio.Promise.resolve stopper ();
   released admin bob
 
@@ -7056,10 +7056,9 @@ let tasks_proxy ~sw unread =
       let up = Eio.Net.connect ~sw net (loopback (Option.get (Uri.port (Uri.of_string server)))) in
       Eio.Flow.copy_string (line ^ "\r\n") up;
       Eio.Fiber.first
-        (fun () ->
-          Eio.Flow.copy (Eio.Buf_read.as_flow from) up;
-          Eio.Flow.shutdown up `Send;
-          Eio.Fiber.await_cancel ())
+        (* Over once the client closes: the server ends an event stream only at
+           its next write. *)
+        (fun () -> Eio.Flow.copy (Eio.Buf_read.as_flow from) up)
         (fun () -> Eio.Flow.copy up flow)
   in
   Eio.Fiber.fork_daemon ~sw (fun () ->
@@ -7077,6 +7076,8 @@ type pushed_by_another = {
   p_w : Id.t;
   p_workspaces : string;
   p_pushed : Id.t -> string;  (** its branch pushed by another, and recorded by its commit link only: its head *)
+  p_further : Id.t -> string;  (** one more commit pushed on it, recorded nowhere: its head *)
+  p_work : string;  (** their clone, which pushes *)
   p_away : bool -> unit;  (** the forge, away or back *)
   p_lines : unit -> string list;
 }
@@ -7093,10 +7094,14 @@ let with_pushed_by_another f =
   sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
   sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
   ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
-  let p_pushed x =
+  let push_one x ~checkout =
     let b = "coalesce/" ^ Id.to_string x in
-    sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m theirs && git -C %s push -q origin %s" git_c b git_c (q work) b);
-    let h = String.trim (In_channel.with_open_bin (Filename.concat work (".git/refs/heads/" ^ b)) In_channel.input_all) in
+    sh (Printf.sprintf "%s checkout -q %s && %s commit -q --allow-empty -m theirs && git -C %s push -q origin %s" git_c checkout git_c (q work) b);
+    (b, String.trim (In_channel.with_open_bin (Filename.concat work (".git/refs/heads/" ^ b)) In_channel.input_all))
+  in
+  let p_further x = snd (push_one x ~checkout:("coalesce/" ^ Id.to_string x)) in
+  let p_pushed x =
+    let b, h = push_one x ~checkout:(Printf.sprintf "-b coalesce/%s main" (Id.to_string x)) in
     ignore (ok (C.edit_task admin "demo" x { Op.empty_patch with links = Some [ { Task.rel = Commit; target = b ^ "@" ^ String.sub h 0 12 } ] }));
     h
   in
@@ -7117,7 +7122,7 @@ let with_pushed_by_another f =
   let p_unread = ref false in
   run_host ~fetch_retry:(1., 1.) ~sw ~client:(tasks_proxy ~sw p_unread) config stop;
   eventually ~timeout:40. "w silent" (fun () -> has "silent begin");
-  f { p_admin = admin; p_fake; p_unread; p_r; p_w; p_workspaces; p_pushed; p_away; p_lines };
+  f { p_admin = admin; p_fake; p_unread; p_r; p_w; p_workspaces; p_pushed; p_further; p_work = work; p_away; p_lines };
   Eio.Promise.resolve stopper ()
 
 let given p x owner = ignore (ok (C.assign p.p_admin "demo" x ~owner ~steal:false ()))
@@ -7133,7 +7138,7 @@ let told_where p x =
   prompted_not_gone p x;
   Alcotest.(check int) "told where its work is, once" 1
     (List.length
-       (List.filter (fun l -> contains l "leads " && contains l ("your pushed branch is beside it, at upstream/coalesce/" ^ Id.to_string x)) (p.p_lines ())))
+       (List.filter (fun l -> contains l "leads " && contains l ("your pushed branch is beside what is, at upstream/coalesce/" ^ Id.to_string x)) (p.p_lines ())))
 
 (* Its agent is told where the work is, and not that it is gone. Each of ilias's
    tasks given to bob:
@@ -7227,6 +7232,150 @@ let test_host_tasks_unread () =
   eventually ~timeout:60. "x's session" (fun () -> Watchdog.said_since m (Id.to_string x ^ ": session "));
   Alcotest.(check int) "on its pushed work" 0
     (Sys.command (Printf.sprintf "git -C %s merge-base --is-ancestor %s HEAD" (Filename.quote (Filename.concat p.p_workspaces sandbox)) head))
+
+(* Where [sub] is in [l], and how many times. *)
+let places l sub =
+  let n = String.length sub in
+  List.filter (fun i -> String.sub l i n = sub) (List.init (max 0 (String.length l - n + 1)) Fun.id)
+
+(* r's sandbox, its git: run in it, and a ref's head there. *)
+let in_sandbox p = Filename.concat p.p_workspaces ("abscind-demo-" ^ Id.to_string p.p_r)
+
+let sandbox_git p cmd =
+  let cmd = Printf.sprintf "cd %s && %s >/dev/null 2>&1" (Filename.quote (in_sandbox p)) cmd in
+  if Sys.command cmd <> 0 then Alcotest.failf "failed: %s" cmd
+
+let sandbox_ref p ref_ =
+  let f = Filename.temp_file "ref" "" in
+  if Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify %s > %s 2>/dev/null" (Filename.quote (in_sandbox p)) ref_ (Filename.quote f)) <> 0 then None
+  else Some (String.trim (In_channel.with_open_bin f In_channel.input_all))
+
+let own_branch x = "coalesce/" ^ Id.to_string x
+let upstream_of p x = sandbox_ref p ("refs/remotes/upstream/" ^ own_branch x)
+
+(* What led the prompts of [x]'s session about its own branch. *)
+let leads_about p x =
+  List.filter (fun l -> contains l "leads " && (contains l ("Your branch " ^ own_branch x ^ " is behind") || contains l ("pushed on your branch " ^ own_branch x)))
+    (p.p_lines ())
+
+(* The commands of such a lead, as the agent reads them. *)
+let commands_of l =
+  match List.rev (places l ": git switch ") with
+  | i :: _ ->
+      let rest = String.sub l (i + 2) (String.length l - i - 2) in
+      String.sub rest 0 (Option.get (String.rindex_opt rest '.'))
+  | [] -> Alcotest.failf "no commands in %s" l
+
+(* hwxkwtg1: the sandbox's own branch of the root behind what its owner meanwhile
+   pushed, another branch checked out: the work is brought in, and the commands it
+   is told put it in its branch, and leave the other alone. *)
+let test_host_root_behind () =
+  with_pushed_by_another @@ fun p ->
+  let r = p.p_r and w = p.p_w in
+  sandbox_git p (Printf.sprintf "git switch -q -c %s && git -c user.name=b -c user.email=b@b commit -q --allow-empty -m mine" (own_branch w));
+  let w_at = sandbox_ref p (own_branch w) in
+  given p r ilias;
+  ignore (ok (C.move p.p_admin "demo" w None));
+  let head = p.p_pushed r in
+  given p r bob;
+  prompted_not_gone p r;
+  Alcotest.(check (option string)) "the pushed work in" (Some head) (upstream_of p r);
+  Alcotest.(check bool) "its branch not moved" true (sandbox_ref p (own_branch r) <> Some head);
+  (match leads_about p r with
+  | [ l ] ->
+      Alcotest.(check bool) ("told that it is behind: " ^ l) true (contains l "is behind the work pushed on it");
+      sandbox_git p (commands_of l)
+  | l -> Alcotest.failf "told %d times" (List.length l));
+  Alcotest.(check (option string)) "its branch, as told" (Some head) (sandbox_ref p (own_branch r));
+  Alcotest.(check (option string)) "the other's, left alone" w_at (sandbox_ref p (own_branch w))
+
+(* hwxkwtg1: the same for a member, whose branch the sandbox has too:
+   1. behind another owner's push; then our own push (typed), which the ref once
+      in follows;
+   2. with commits the mirror never saw: told to look;
+   3. our own push, with commits on top: nothing said, nor brought in;
+   4. a commit pushed by hand on top of our own push, the owner the same: behind;
+   5. a prerequisite, another agent's, pushed further by its host: brought in. *)
+let test_host_member_behind () =
+  with_pushed_by_another @@ fun p ->
+  let admin = p.p_admin in
+  let token handle = snd (ok (C.create_token admin handle ~name:"typed" ())) in
+  let carol = Handle.of_string_exn "carol" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:Agent ~display_name:"Carol" ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  Eio.Switch.run @@ fun sw ->
+  let client handle = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server:(fst !last_server) ~token:(token handle) () in
+  let bob_c = client bob and carol_c = client carol in
+  let typed c x head =
+    ignore
+      (ok
+         (C.As_host.update_hosted (C.As_host.of_client c) "demo" x
+            [ Set_work { expected = (task admin x).task.hosted.work; next = At_forge { head = Result.get_ok (Hosted.head_of_string head); round = None } } ]))
+  in
+  let finish x =
+    ignore (ok (C.claim admin "demo" x ~steal:false));
+    ignore (ok (C.complete admin "demo" x ~force:false ()))
+  in
+  let local x = sandbox_git p (Printf.sprintf "git branch -q %s upstream/main" (own_branch x)) in
+  let on_top x =
+    sandbox_git p (Printf.sprintf "git switch -q %s && git -c user.name=b -c user.email=b@b commit -q --allow-empty -m mine" (own_branch x))
+  in
+  (* Pushed work as the sandbox would have it, had it pushed it. *)
+  let take x = sandbox_git p (Printf.sprintf "git fetch -q %s %s:%s" (Filename.quote p.p_work) (own_branch x) (own_branch x)) in
+  let told_so what x sub =
+    prompted_not_gone p x;
+    match leads_about p x with
+    | [ l ] -> Alcotest.(check bool) (what ^ ": " ^ l) true (contains l sub)
+    | l -> Alcotest.failf "%s: told %d times" what (List.length l)
+  in
+  (* 1. *)
+  let t = create admin ~parent:p.p_r "t" in
+  local t;
+  let h = p.p_pushed t in
+  given p t bob;
+  told_so "behind" t "is behind the work pushed on it";
+  Alcotest.(check (option string)) "in" (Some h) (upstream_of p t);
+  let h' = p.p_further t in
+  typed bob_c t h';
+  answer admin t "Go on.";
+  eventually ~timeout:40. "the ref follows our own push" (fun () -> upstream_of p t = Some h');
+  (* 2. *)
+  let t2 = create admin ~parent:p.p_r "t2" in
+  local t2;
+  on_top t2;
+  let h = p.p_pushed t2 in
+  given p t2 bob;
+  told_so "not known" t2 "If it lists none, go on.";
+  Alcotest.(check (option string)) "in" (Some h) (upstream_of p t2);
+  (* 3 and 4, each held back by a task of ilias's: bob's all along. *)
+  let b3 = create admin "b3" and b4 = create admin "b4" in
+  let t3 = create admin ~parent:p.p_r ~owner:bob ~deps:[ b3 ] "t3" in
+  typed bob_c t3 (p.p_pushed t3);
+  take t3;
+  on_top t3;
+  finish b3;
+  prompted_not_gone p t3;
+  Alcotest.(check int) "our own push: nothing said" 0 (List.length (leads_about p t3));
+  Alcotest.(check (option string)) "  nor brought in" None (upstream_of p t3);
+  let t4 = create admin ~parent:p.p_r ~owner:bob ~deps:[ b4 ] "t4" in
+  typed bob_c t4 (p.p_pushed t4);
+  take t4;
+  let h = p.p_further t4 in
+  finish b4;
+  told_so "by hand, on ours" t4 "is behind the work pushed on it";
+  Alcotest.(check (option string)) "in" (Some h) (upstream_of p t4);
+  (* 5. *)
+  let d = create admin ~owner:carol "d" in
+  local d;
+  let h = p.p_pushed d in
+  ignore (ok (C.claim carol_c "demo" d ~steal:false));
+  ignore (ok (C.complete carol_c "demo" d ~force:false ()));
+  typed carol_c d h;
+  (* Made last: until then d's branch is not owed. *)
+  let t5 = create admin ~parent:p.p_r ~owner:bob ~deps:[ d ] "t5" in
+  prompted_not_gone p t5;
+  Alcotest.(check bool) "its work typed, at the forge" true (match (task admin d).task.hosted.work with At_forge _ -> true | _ -> false);
+  Alcotest.(check (option string)) "a prerequisite's, in" (Some h) (upstream_of p d)
 
 (* rtfvdnq5: the project's mirror cannot be made: a task whose work the board
    says was pushed is held, said once, until it can; another is not. *)
@@ -7345,7 +7494,7 @@ let test_host_pinned_move () =
   let up = "refs/remotes/upstream/" ^ branch in
   (* Its session told so, in its first prompt: where to start from; and by
      then it is there, though it was not when the session opened. *)
-  eventually "told where its work is" (fun () -> has ("is not checked out: this sandbox was made again, and your pushed branch is beside it, at upstream/" ^ branch));
+  eventually "told where its work is" (fun () -> has ("is not checked out: your pushed branch is beside what is, at upstream/" ^ branch));
   Alcotest.(check string) "its pushed work there by then, at its head" pushed_head (out (Printf.sprintf "git -C %s rev-parse %s" (q dir) up));
   Alcotest.(check int) "held, said once" 1 (List.length (entries_with admin t ~sub:"**Prompt held**"));
   (* Read from the sandbox, not remembered: a host started again, without
@@ -11570,11 +11719,6 @@ let test_host_resume_unprompted () =
   eventually "prompted again" (fun () -> saved_prompted state_file a = Some true);
   Eio.Promise.resolve stopper2 ()
 
-(* Where [sub] is in [l], and how many times. *)
-let places l sub =
-  let n = String.length sub in
-  List.filter (fun i -> String.sub l i n = sub) (List.init (max 0 (String.length l - n + 1)) Fun.id)
-
 (* The protocol, the task's title and both instructions, in that order and
    once each, in the prompt logged as [l]; where the last ends. *)
 let protocol_then_either l ~title =
@@ -14420,7 +14564,9 @@ let test_code_receive_refusals () =
   commit "afresh";
   (match Code.receive c ~ref_ (bundle "afresh" "main..coalesce/aaaa0001") with
   | Ok _ -> Alcotest.fail "a rewrite pushed"
-  | Error (Code.Refused e) -> Alcotest.(check bool) ("refused: " ^ e) true (contains e "not a fast-forward" && contains e "pushed work is kept")
+  | Error (Code.Refused e) ->
+      Alcotest.(check bool) ("refused: " ^ e) true
+        (contains e "not a fast-forward" && contains e ("the pushed work (" ^ String.sub second 0 12 ^ ") is kept: it is under upstream/coalesce/aaaa0001"))
   | Error f -> Alcotest.fail (failure f));
   Alcotest.(check string) "the repository's branch kept" second (pushed ());
   Alcotest.(check (result string string)) "the mirror's kept" (Ok second) (Code.tip ~branch:ref_ c);
@@ -14435,7 +14581,8 @@ let test_code_receive_refusals () =
   Unix.chmod hook 0o755;
   commit "declined";
   (match Code.receive c ~ref_ (bundle "declined" "main..coalesce/aaaa0001") with
-  | Error (Code.Rejected e) -> Alcotest.(check bool) ("the hook's refusal: " ^ e) true (contains e "pre-receive hook declined")
+  | Error (Code.Rejected e) ->
+      Alcotest.(check (pair bool bool)) ("the hook's refusal, not another's push: " ^ e) (true, false) (contains e "pre-receive hook declined", contains e "upstream/")
   | Ok _ -> Alcotest.fail "pushed past the hook"
   | Error f -> Alcotest.fail (failure f));
   Alcotest.(check bool) "nothing kept for it" false (pending_kept ());
@@ -14444,7 +14591,12 @@ let test_code_receive_refusals () =
   let other = Filename.concat tmp "other" in
   sh (Printf.sprintf "git clone -q %s %s && cd %s && git checkout -q coalesce/aaaa0001 && git -c user.name=o -c user.email=o@o commit -q --allow-empty -m theirs && git push -q origin coalesce/aaaa0001" (q origin) (q other) (q other));
   (match Code.receive c ~ref_ (bundle "declined2" "main..coalesce/aaaa0001") with
-  | Error (Code.Rejected e) -> Alcotest.(check bool) ("the forge's refusal: " ^ e) true (contains e "rejected")
+  | Error (Code.Rejected e) ->
+      (* Theirs is in the mirror by then, to be given to the agent (hwxkwtg1). *)
+      let theirs = pushed () in
+      Alcotest.(check (result string string)) "theirs fetched" (Ok theirs) (Code.tip ~branch:ref_ c);
+      Alcotest.(check bool) ("the forge's refusal: " ^ e) true
+        (contains e "rejected" && contains e ("Others pushed to the branch. Nothing is pushed and the pushed work (" ^ String.sub theirs 0 12 ^ ") is kept"))
   | Ok _ -> Alcotest.fail "pushed over another's push"
   | Error f -> Alcotest.fail (failure f));
   (* Back to what the forge has, then the forge away: kept, at its head. *)
@@ -14620,8 +14772,12 @@ let test_fetch_backoff () =
   ran "a push that failed" 0 (Error "away 7");
   pushes (Ok "");
   ran "a push taken" 1 (Error "away 8");
+  (* Refused, it fetches itself (hwxkwtg1): that fetch, which fails, is the
+     first failure again, and the next waits. *)
+  let before = !runs in
   pushes (Error (refused (ref_ :> string)));
-  ran "a push refused" 1 (Error "away 9");
+  Alcotest.(check int) "a push refused, fetched itself" 1 (!runs - before);
+  ran "a push refused, then waits" 0 (Error "away 9");
   (* Cancelled: neither a failure nor an answer. *)
   now := !now +. 30.;
   fetch := (fun () -> Eio.Fiber.await_cancel ());
@@ -15726,7 +15882,7 @@ let () =
           Alcotest.test_case "the head the board says was pushed" `Quick test_pushed_head;
           Alcotest.test_case "what became of the earlier work" `Quick test_earlier_work;
           Alcotest.test_case "the state file, named after the principal" `Quick test_state_file_name;
-          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "the branches owed, before every prompt" `Quick test_host_owed_prompt; Alcotest.test_case "told where its pushed work is (rtfvdnq5)" `Quick test_host_told_where; Alcotest.test_case "a root's pushed work, not gone (rtfvdnq5)" `Quick test_host_root_not_gone; Alcotest.test_case "the project's tasks not read (rtfvdnq5)" `Quick test_host_tasks_unread; Alcotest.test_case "pushed work, and no mirror yet (rtfvdnq5)" `Quick test_host_no_mirror; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held; Alcotest.test_case "what is known of the code in a sandbox, and its waits" `Quick test_seed_hold; Alcotest.test_case "a sandbox whose code cannot be given, said" `Quick test_not_seeded_said; Alcotest.test_case "a sandbox whose code cannot be given, in a host" `Quick test_held_in_host;
+          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "the branches owed, before every prompt" `Quick test_host_owed_prompt; Alcotest.test_case "told where its pushed work is (rtfvdnq5)" `Quick test_host_told_where; Alcotest.test_case "a root's pushed work, not gone (rtfvdnq5)" `Quick test_host_root_not_gone; Alcotest.test_case "the project's tasks not read (rtfvdnq5)" `Quick test_host_tasks_unread; Alcotest.test_case "a root's branch behind its pushed work (hwxkwtg1)" `Quick test_host_root_behind; Alcotest.test_case "a member's branch behind its pushed work (hwxkwtg1)" `Quick test_host_member_behind; Alcotest.test_case "pushed work, and no mirror yet (rtfvdnq5)" `Quick test_host_no_mirror; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held; Alcotest.test_case "what is known of the code in a sandbox, and its waits" `Quick test_seed_hold; Alcotest.test_case "a sandbox whose code cannot be given, said" `Quick test_not_seeded_said; Alcotest.test_case "a sandbox whose code cannot be given, in a host" `Quick test_held_in_host;
           Alcotest.test_case "one task, two sandboxes, in a host" `Quick test_host_two_slots;
           Alcotest.test_case "the earlier work told, in a host" `Quick (test_host_earlier_work ~resume:true);
           Alcotest.test_case "the earlier work told again to a new session" `Quick (test_host_earlier_work ~resume:false); Alcotest.test_case "the six's form: an old session field not resumed" `Quick test_host_old_session_field;

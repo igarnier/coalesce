@@ -165,7 +165,8 @@ val import_branch :
       does not verify, carries other refs, or is not a fast-forward of what
       was pushed;
     - [Rejected]: the repository's (a status line "!" for the ref in
-      [git push --porcelain]);
+      [git push --porcelain]). The mirror is fetched then, and the error says
+      whether others pushed to the branch (hwxkwtg1);
     - [Not_in_mirror]: a failure that may pass before the mirror kept the
       work: exported again from the sandbox. [`Mirror]: the fetch from the
       bundle, the mirror's own git. [`Pushed_unknown]: it is not a
