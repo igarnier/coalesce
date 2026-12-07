@@ -282,7 +282,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
         (* A review of a round no host pushes (e576j2md): the branch if
            someone pushed it by hand (then review/<task>, the work), else
            only the base branch (no review/<task>: no code to read). Only
-           the branch's absence from the (just fetched) mirror falls back:
+           the branch's absence from a mirror that can tell ([seen]) falls back:
            another error leaves it unseeded, tried again by the attach. *)
         | Review, _ ->
             let* pushed = Code.has_branch c branch in
@@ -292,7 +292,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
               Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(Code.branch c) ~import)
         (* An answer on someone's task: its pushed branch if it has one,
            else the base branch, checked out to read. Only the branch's
-           absence from the (just fetched) mirror falls back: another
+           absence from a mirror that can tell ([seen]) falls back: another
            error (an import refused) leaves it to the next seed, not
            tried twice in one. *)
         | Answer, _ ->
@@ -322,9 +322,10 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
                 (fun (m : Task_view.t) -> if Id.equal m.task.id root then None else Some (m.task.id, Code.Task_branch.of_task m.task.id))
                 (Workstreams.members idx root)
             in
-            let start = if ours then Some branch else match members with (_, m) :: _ -> Some m | [] -> None in
+            let first = if ours then Some root else match members with (m, _) :: _ -> Some m | [] -> None in
+            let start = Option.map Code.Task_branch.of_task first in
             (match start with Some b -> checked_out := (b :> string) | None -> checked_out := Code.branch c);
-            let* () = seen (if ours then Some root else match members with (m, _) :: _ -> Some m | [] -> None) in
+            let* () = seen first in
             let* made =
               match start with
               | None -> Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(Code.branch c) ~import

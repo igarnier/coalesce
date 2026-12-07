@@ -33,8 +33,9 @@ type case = Merged of Coalesce_forge.Forge.change option | Kept of Coalesce_forg
 (** The head the board says the task's work was last pushed at: its typed
     work's, at the forge, else its last commit link's
     ([coalesce/<task>@<head>]), which a change of owner leaves where it
-    empties the typed work (2yngrpsp). [None]: never pushed, as far as the
-    board says. *)
+    empties the typed work (2yngrpsp). Not a typed head that was not pushed
+    (waiting, refused). A local host writes the same link for a head it
+    never pushed. [None]: never pushed, as far as the board says. *)
 val pushed_head : Task_view.t -> string option
 
 (** The earlier head and what to tell the agent, if there is something to

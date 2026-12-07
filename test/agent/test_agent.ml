@@ -6017,6 +6017,37 @@ let test_shadow_merged () =
   observed := Closed { url = "u"; head = Some h };
   Alcotest.(check bool) "closed: not merged" true (merged () = None)
 
+(* The head the board says was pushed (2yngrpsp): the typed work's only at
+   the forge, else the last commit link's of the task's own branch. *)
+let test_pushed_head () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:_ ->
+  let a = create admin "Paint the shed" in
+  let v = task admin a in
+  let hex c = String.make 40 c in
+  let head c = Result.get_ok (Hosted.head_of_string (hex c)) in
+  let link target = { Task.rel = Task.Commit; target } in
+  let ours c = link ("coalesce/" ^ Id.to_string a ^ "@" ^ c) in
+  let check what expected work links =
+    let v = { v with task = { v.task with links; hosted = Hosted.with_work work v.task.hosted } } in
+    Alcotest.(check (option string)) what expected (Coalesce_agent.Earlier_work.pushed_head v)
+  in
+  let older = [ ours (hex 'a') ] in
+  check "at the forge: the typed head, not an older link's" (Some (hex 'b')) (At_forge { head = head 'b'; round = None }) older;
+  check "at the forge, no link" (Some (hex 'b')) (At_forge { head = head 'b'; round = None }) [];
+  List.iter
+    (fun (what, work) ->
+      check (what ^ ": the link's") (Some (hex 'a')) work older;
+      check (what ^ ", no link: none") None work [])
+    [
+      ("unknown", Hosted.Unknown);
+      ("nothing to push", Nothing_to_push { tip = Some (head 'b') });
+      ("waiting", Waiting { head = head 'b'; round = None; since = v.task.created_at });
+      ("refused", Refused { head = Some (head 'b'); refusal = Lost });
+    ];
+  check "the last link of several" (Some (hex 'c')) Unknown [ ours (hex 'a'); ours (hex 'c') ];
+  check "another branch's link: none" None Unknown [ link ("main@" ^ hex 'a') ];
+  check "no commit's name: none" None Unknown [ ours "--all" ]
+
 let test_earlier_work () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let q = Filename.quote in
@@ -6189,10 +6220,12 @@ let test_seed_held () =
   eventually ~timeout:40. "b held" (fun () -> Watchdog.said_since mb (Id.to_string b ^ ": not handed out: its code is not in its sandbox yet"));
   eventually ~timeout:45. "b's base, at a later attach" (fun () -> has_up b "main");
   eventually ~timeout:20. "b handed out" (fun () -> Watchdog.said_since mb (Id.to_string b ^ ": session "));
-  (* For 6: a branch pushed now, which the mirror has from c's seed on. *)
-  let f = create admin "Sixth" in
-  let bf = "coalesce/" ^ Id.to_string f in
-  sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m older && git -C %s push -q origin %s" git_c bf git_c (q work) bf);
+  (* For 6 and 7: branches pushed now, which the mirror has from c's seed on. *)
+  let f = create admin "Sixth" and g = create admin "Seventh" in
+  let bf = "coalesce/" ^ Id.to_string f and bg = "coalesce/" ^ Id.to_string g in
+  let older b = sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m older && git -C %s push -q origin %s" git_c b git_c (q work) b) in
+  older bf;
+  older bg;
   (* 3. A git status that cannot be read: held, then handed out. *)
   let c = create admin "Third" in
   fake.refuse_status <- (let id = "abscind-demo-" ^ Id.to_string c in [ id; id; id; id; id; id ]);
@@ -6203,8 +6236,8 @@ let test_seed_held () =
   (* 4. The repository away: a new sandbox seeded from the mirror as it
      is, handed out. *)
   let mirror = Filename.concat tmp "mirrors/host-state.git" in
-  eventually ~timeout:20. "f's branch in the mirror" (fun () ->
-      Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q mirror) bf) = 0);
+  let in_mirror b = Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q mirror) b) = 0 in
+  eventually ~timeout:20. "f's and g's branches in the mirror" (fun () -> in_mirror bf && in_mirror bg);
   let away = origin ^ ".away" in
   Sys.rename origin away;
   let d = create admin "Fourth" in
@@ -6228,11 +6261,20 @@ let test_seed_held () =
   ignore (ok (C.assign admin "demo" e ~owner:bob ~steal:false ()));
   eventually ~timeout:40. "e held" (fun () -> Watchdog.said_since me (Id.to_string e ^ ": not handed out"));
   (* 6. The same, the mirror having the branch, at an older head. *)
-  sh (Printf.sprintf "%s checkout -q %s && %s commit -q --allow-empty -m newer && git -C %s push -q %s %s" git_c bf git_c (q work) (q away) bf);
+  let newer b = sh (Printf.sprintf "%s checkout -q %s && %s commit -q --allow-empty -m newer && git -C %s push -q %s %s" git_c b git_c (q work) (q away) b) in
+  newer bf;
   pushed_at f bf;
   ignore (ok (C.assign admin "demo" f ~owner:bob ~steal:false ()));
   eventually ~timeout:40. "f held" (fun () -> Watchdog.said_since me (Id.to_string f ^ ": not handed out"));
+  (* 7. The same for a review: never the older code to read. *)
+  newer bg;
+  pushed_at g bg;
+  ignore (ok (C.edit_task admin "demo" g { Op.empty_patch with reviewers = Some (Handle.Set.singleton bob) }));
+  ignore (ok (C.claim admin "demo" g ~steal:false));
+  ignore (ok (C.complete admin "demo" g ~force:false ()));
+  eventually ~timeout:40. "g's review held" (fun () -> Watchdog.said_since me (Id.to_string g ^ ": not handed out"));
   let started t = Watchdog.said_since me (Id.to_string t ^ ": session ") in
+  Alcotest.(check bool) "g not read at the older head" false (started g);
   Alcotest.(check bool) "e not started from the base" false (started e);
   Alcotest.(check bool) "f not started from the older head" false (started f);
   Alcotest.(check bool) "nor said to be seeded from the mirror" false
@@ -6245,6 +6287,9 @@ let test_seed_held () =
   in
   on_its_work e be;
   on_its_work f bf;
+  let review = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string g ^ "-review-bob") in
+  eventually ~timeout:60. "g's review on the work pushed" (fun () ->
+      Sys.command (Printf.sprintf "test $(git -C %s rev-parse review/%s 2>/dev/null) = %s" (q review) (Id.to_string g) (head_of bg)) = 0);
   Eio.Promise.resolve stopper ()
 
 (* The branches a workstream's sandbox is owed beside its checkout
@@ -12797,6 +12842,7 @@ let () =
           Alcotest.test_case "the code in, done, across a restart" `Quick (host_code ~forge:false ~reviewers:false);
           Alcotest.test_case "restart after complete, mid-turn" `Quick test_host_restart_after_complete;
           Alcotest.test_case "work already pushed, taken over" `Quick test_host_takes_over;
+          Alcotest.test_case "the head the board says was pushed" `Quick test_pushed_head;
           Alcotest.test_case "what became of the earlier work" `Quick test_earlier_work;
           Alcotest.test_case "the state file, named after the principal" `Quick test_state_file_name;
           Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "the branches owed, before every prompt" `Quick test_host_owed_prompt; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held;
