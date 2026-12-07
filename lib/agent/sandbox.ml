@@ -90,13 +90,12 @@ type gate = {
 
 (* The outages of GET /v1/info (g9sbk5yf; the invariant: sandbox.mli). *)
 type info_outage = {
-  floor : float;  (** at most one note in that many seconds *)
   mutable failing : bool;  (** in an outage *)
   mutable told : bool;  (** this outage was told: its end is told too *)
   mutable last_note : float option;  (** when the last outage was told *)
 }
 
-let info_outage ?(floor = 3600.) () = { floor; failing = false; told = false; last_note = None }
+let info_outage () = { failing = false; told = false; last_note = None }
 let info_outage_create = info_outage
 
 type t = {
@@ -142,6 +141,10 @@ type t = {
           without one (the CLI's) does not recreate for problems: each run
           would forget the last one's recreates *)
   info_outage : info_outage;  (** /v1/info's outages, told (g9sbk5yf) *)
+  now : unit -> float;
+      (** [run]'s clock, for a duration kept in memory (an outage's floor,
+          the collector's hold). A time kept across runs (the recreate
+          log's) is the wall clock's, [Unix.gettimeofday]. *)
   visit_said : (Id.t * int, string list) Hashtbl.t;
       (** a visit sandbox's problems said on the visited task, by its task
           and round, oldest first, at most [Hosted.Told.problems_max]
@@ -992,7 +995,7 @@ let collect ~mode t idx ~acted =
         | Error () -> t.log "volumes: a read failed: nothing collected this pass"
         | Ok found ->
             let found = List.rev found in
-            let now = Unix.gettimeofday () in
+            let now = t.now () in
             (* Keyed by the volume and its reason: a reason that changes (gone,
                then exported; a head that moves) starts again; one that no
                longer holds is forgotten. *)
@@ -1160,14 +1163,17 @@ let classify ~server ~project ~me (views : Task_view.t list) records =
   let records = List.filter_map (function `Ours o -> Some (Owned.record o) | `Adoptable a -> Some (Owned.Adoptable.record a) | `Not_ours _ -> None) classified in
   (classified, records)
 
-(* An outage of /v1/info: told once, at most once per [floor], with its
-   end (the invariant: sandbox.mli). *)
+(* At most one note of an outage in that many seconds. *)
+let info_floor = 3600.
+
+(* An outage of /v1/info: told once, at most once per [info_floor], with
+   its end (the invariant: sandbox.mli). *)
 let info_failed t why =
   let o = t.info_outage in
   if not o.failing then begin
     o.failing <- true;
-    let now = Unix.gettimeofday () in
-    o.told <- (match o.last_note with Some at -> now -. at >= o.floor | None -> true);
+    let now = t.now () in
+    o.told <- (match o.last_note with Some at -> now -. at >= info_floor | None -> true);
     if o.told then begin
       o.last_note <- Some now;
       post t Entry.Project Entry.Message
@@ -1578,7 +1584,7 @@ let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
   let acts_on_problems = recreates <> None in
   let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
-  let t = { config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; visit_said = (match visit_said with Some v -> v | None -> Hashtbl.create 4); info_outage = (match info_outage with Some o -> o | None -> info_outage_create ()); log; gate } in
+  let t = { now = (fun () -> Eio.Time.now clock); config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; visit_said = (match visit_said with Some v -> v | None -> Hashtbl.create 4); info_outage = (match info_outage with Some o -> o | None -> info_outage_create ()); log; gate } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up

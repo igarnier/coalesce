@@ -3813,14 +3813,14 @@ let test_sandboxes_egress ?(egress = "open") ~announce () =
 (* GET /v1/info (g9sbk5yf): a 404 announces nothing, and sandboxes are
    created (each requiring an allow-list); any other failure creates
    nothing, and each outage the host sees is told to its sponsor once, at
-   most once per floor, with its end. *)
+   most once an hour (on a clock the test sets), with its end. *)
 let test_sandboxes_info () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->
   Eio.Switch.run @@ fun sw ->
   let a = create admin ~owner:bob "a" in
-  let outage = S.info_outage ~floor:1. () in
-  let pass () = S.run ~log:quiet ~once:true ~info_outage:outage ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let outage = S.info_outage () and clock = Eio_mock.Clock.make () in
+  let pass () = S.run ~log:quiet ~once:true ~info_outage:outage ~sw ~clock ~client:bob_c ~control sandbox_config in
   let notes sub = List.length (List.filter (fun (e : Entry.t) -> contains e.body sub) (ok (C.entries admin "demo" Entry.Project))) in
   let told () = (notes "/v1/info cannot be read", notes "/v1/info is readable again") in
   let puts () = List.length (List.filter (String.starts_with ~prefix:"PUT") fake.calls) in
@@ -3834,6 +3834,8 @@ let test_sandboxes_info () =
   let b = create admin ~owner:bob "b" in
   let before = puts () in
   fake.info_status <- Some 500;
+  let noted = 1000. in
+  Eio_mock.Clock.set_time clock noted;
   pass ();
   pass ();
   Alcotest.(check int) "an outage: nothing created" before (puts ());
@@ -3842,19 +3844,20 @@ let test_sandboxes_info () =
   pass ();
   Alcotest.(check int) "over: created" (before + 1) (puts ());
   Alcotest.(check (pair int int)) "its end told" (1, 1) (told ());
-  (* A flap within the floor: neither it nor its end told. *)
+  (* A flap within the hour: neither it nor its end told. *)
+  Eio_mock.Clock.set_time clock (noted +. 3599.);
   fake.info_status <- Some 503;
   pass ();
   fake.info_status <- None;
   pass ();
-  Alcotest.(check (pair int int)) "a flap within the floor: not told" (1, 1) (told ());
-  (* Past the floor, another outage: told, and its end. *)
-  Eio.Time.sleep (clock ()) 1.2;
+  Alcotest.(check (pair int int)) "a flap within the hour: not told" (1, 1) (told ());
+  (* An hour after the note, another outage: told, and its end. *)
+  Eio_mock.Clock.set_time clock (noted +. 3600.);
   fake.info_status <- Some 500;
   pass ();
   fake.info_status <- None;
   pass ();
-  Alcotest.(check (pair int int)) "another outage, past the floor: told, with its end" (2, 2) (told ());
+  Alcotest.(check (pair int int)) "another outage, an hour after: told, with its end" (2, 2) (told ());
   ignore b
 
 (* abscind's egress stage b: /v1/info says "hosts" (the least any sandbox

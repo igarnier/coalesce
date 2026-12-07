@@ -84,13 +84,13 @@ val visit_said : unit -> visit_said
     streak of passes whose read fails (a 404 is no outage: the control
     plane announces nothing, and each spec's [require] holds); its first
     failure posts a message on the project log (an agent's message there
-    reaches its sponsor, §6.2), unless one was posted less than [floor]
-    seconds before (default an hour: a flapping control plane is told
-    once an hour at most); a told outage's end posts that it is over.
+    reaches its sponsor, §6.2), unless one was posted less than an hour
+    before, on {!run}'s clock (a flapping control plane is told once an
+    hour at most); a told outage's end posts that it is over.
     Each failing pass creates nothing and is logged. *)
 type info_outage
 
-val info_outage : ?floor:float -> unit -> info_outage
+val info_outage : unit -> info_outage
 
 (** Step 3.0's shadow's gate on a destroy: {!Shadow.collect}, closed over
     the host's reads. *)

@@ -20,6 +20,7 @@
   coalesce.forge
   fake_github
   eio_main
+  eio.mock
   alcotest
   cohttp-eio
   http
