@@ -1644,7 +1644,8 @@ instruction to work on it; questions and answers go through the board
     its task. The session that does is the one the board names, on a task that
     is the principal's and open: a change of owner clears it. A task given back
     while its session is stopping, or assigned during a visit, gets a new
-    session once that one has ended.
+    session once that one has ended: what is held is handled again as soon as a
+    session closes, not at the next retry.
     - What is still queued when a session closes is kept as above. A task
       reopened as its work is integrated is so started again: todo, by a new
       session, its feedback with it.

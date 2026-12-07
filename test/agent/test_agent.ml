@@ -11469,13 +11469,21 @@ let inbox_round rig client =
       if (not (List.mem n.id !(rig.acked))) && A.Delivery.start rig.delivery n then A.Notify.guarded rig.notify ~fatal:(fun _ -> false) n)
     (ok (C.inbox ~project:"demo" client))
 
+(* The retry loop's round: the resumes asked for, then what is held. *)
+let retry_round rig =
+  let module A = Coalesce_agent in
+  List.iter
+    (fun task -> A.Starts.guarded_resume rig.starts task (fun () -> A.Starts.resume_pending rig.starts task))
+    (A.Waiting.take_resumes rig.waiting);
+  List.iter (A.Notify.guarded rig.notify ~fatal:(fun _ -> false)) (A.Delivery.take_held rig.delivery)
+
 (* The retry loop's next round, which it was woken for. *)
 let woken_round rig =
   let module A = Coalesce_agent in
   let t0 = Unix.gettimeofday () in
   A.Delivery.await_retry rig.delivery ~clock:(clock ()) ~every:30.;
   Alcotest.(check bool) "the retry loop woken" true (Unix.gettimeofday () -. t0 < 20.);
-  List.iter (A.Notify.guarded rig.notify ~fatal:(fun _ -> false)) (A.Delivery.take_held rig.delivery)
+  retry_round rig
 
 let told rig text = List.length (List.filter (fun p -> contains p text) !(rig.prompts))
 
@@ -11653,14 +11661,6 @@ let test_acp_silent () =
   ignore (later (fun () -> A.Acp.prompt t ~session:"s1" "Hello") [ ("stopReason", `String "end_turn") ]);
   Eio.Stream.add incoming None
 
-(* The retry loop's round: the resumes asked for, then what is held. *)
-let retry_round rig =
-  let module A = Coalesce_agent in
-  List.iter
-    (fun task -> A.Starts.guarded_resume rig.starts task (fun () -> A.Starts.resume_pending rig.starts task))
-    (A.Waiting.take_resumes rig.waiting);
-  List.iter (A.Notify.guarded rig.notify ~fatal:(fun _ -> false)) (A.Delivery.take_held rig.delivery)
-
 (* [f], once, as the next turn is over. *)
 let once hook f = hook := fun () -> hook := ignore; f ()
 
@@ -11697,7 +11697,7 @@ let test_away_and_back () =
   inbox_round rig bob_c;
   ended rig a;
   Alcotest.(check int) "told to stop" 1 (told rig "was reassigned to");
-  retry_round rig;
+  woken_round rig;
   in_session rig admin a 2;
   eventually "its first prompt" (fun () -> told rig "THE PROTOCOL" = 2);
   all_acked rig bob_c;
@@ -11721,7 +11721,7 @@ let test_assigned_in_visit () =
   visit rig a;
   ended rig a;
   Alcotest.(check int) "nothing started beside it" 0 !(rig.opened);
-  retry_round rig;
+  woken_round rig;
   in_session rig admin a 1;
   all_acked rig bob_c;
   link_ends rig
@@ -11781,7 +11781,7 @@ let test_reopened_at_end () =
             ignore (ok (C.reopen admin "demo" a ~reason:"one more coat"));
             if feedback then A.Starts.give_feedback rig.starts (task admin a) feedback_text)
       in
-      retry_round rig;
+      woken_round rig;
       in_session rig admin a 2;
       eventually "its first prompt" (fun () -> told rig "THE PROTOCOL" = 2);
       eventually "the feedback" (fun () -> told rig "FEEDBACK" = if feedback then 1 else 0);
@@ -11866,7 +11866,7 @@ let test_ready_with_stop () =
   (match List.filter (fun p -> contains p "was reassigned to") !(rig.prompts) with
   | [ p ] -> Alcotest.(check bool) "the stop alone" false (contains p (Id.to_string !sub))
   | l -> Alcotest.failf "%d stops" (List.length l));
-  retry_round rig;
+  woken_round rig;
   in_session rig admin !sub 2;
   all_acked rig bob_c;
   link_ends rig

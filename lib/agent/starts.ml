@@ -621,9 +621,11 @@ let guarded_resume t task f =
       if not (Sessions.mem t.sessions task) then Waiting.want_resume t.waiting task
 
 (* Whether the board names [s] as the session of its task, ours and open:
-   [None] if it is not read. Once false, false for good: a change of owner
-   clears the session recorded, and only a session's opening records one,
-   before it is registered (42dfjdsj). *)
+   [None] if it is not read. Once the task was given to another, false for
+   good: a change of owner clears the session recorded, and only a session's
+   opening records one, before it is registered (42dfjdsj). A done task
+   reopened keeps it, so it can be true again for a session that is closing:
+   [task_ready], kept at the close, starts the next one. *)
 let rightful t s =
   match s.kind with
   | Review | Answer -> Some false

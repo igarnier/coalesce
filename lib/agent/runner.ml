@@ -398,7 +398,11 @@ let run_session t s ~earlier =
   let close () =
     forget_session t s;
     ignore (kept t s (drain s) ~feedback:(fun text -> ignore (give_feedback t s.task text)));
-    t.ctx.base.log (Printf.sprintf "%s: session closed" (Id.to_string s.task))
+    t.ctx.base.log (Printf.sprintf "%s: session closed" (Id.to_string s.task));
+    (* At once, for that and for what was held until its end (an assignment,
+       not in its queue). Never without a pause: a session closes once, after a
+       turn, whose notifications are acknowledged; not so in [abandon]. *)
+    wake_retry t
   in
   (* The agent is gone (its sandbox stopped or was suspended): what was
      queued is not delivered: it is kept for the next session. *)
