@@ -439,7 +439,7 @@ let run_session t s =
           let outcome = prompt () in
           (match outcome with `Ended -> Sessions.took s | `Failed | `Gone -> Sessions.not_taken s);
           outcome)
-        (fun () -> if Eio.Promise.await taken then List.iter (fun i -> after_turn t s "what its taking asked for" i.on_taken) items)
+        (fun () -> if Eio.Promise.await taken then List.iter (fun i -> after_turn t s "marking what it was told" i.on_taken) items)
     in
     (* The turn over: what it delivered is acknowledged at once (held if
        the agent went), before the steps after it, whose failure must not

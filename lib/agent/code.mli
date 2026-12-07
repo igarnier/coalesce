@@ -197,7 +197,11 @@ type failure =
     kept under refs/coalesce-pending/[ref_] (out of
     the refs a fetch resets), and {!push} unless [push] is false (the
     repository is waited for: then [In_mirror], not tried). The branch's
-    new tip, and how many commits it has over the base branch. *)
+    new tip, and how many commits it has over the base branch.
+
+    The caller fetches first ({!fetch}): only a fetch that failed leaves
+    "not a fast-forward" to be tried again. Without one in this run, the
+    mirror is taken as up to date, and it is refused for good. *)
 val receive : ?push:bool -> ?waiting:string -> t -> ref_:Task_branch.t -> string -> (string * int, failure) result
 
 (** A commit's parents, in the mirror ([sha] checked as a commit name
