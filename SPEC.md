@@ -1598,6 +1598,10 @@ instruction to work on it; questions and answers go through the board
   - **A todo task** gets a new session. One recorded from before (the task
     was reopened) is first cleared, then the task claimed; if the clearing
     fails, nothing is claimed and the start is tried again.
+  - **The first prompt leads** (bn0saf2x): it is made before the session
+    can be told anything else. What comes as the session opens (a message,
+    feedback) follows it, in the same turn. If it cannot be made, the session
+    is not there, and the start or the resume is tried again.
 - **Delivery:** one turn at a time per session; notifications arriving
   during a turn are delivered together as the next prompt. A notification
   is acknowledged once the turn that delivered it ends (at least once).

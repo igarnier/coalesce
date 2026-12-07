@@ -352,7 +352,8 @@ let turn_gate t s =
 
 (* One fiber per session: one turn at a time; what arrived meanwhile is
    delivered together as the next prompt. *)
-let run_session t s =
+(* [earlier]: the turn an earlier run started that it is in ([register]). *)
+let run_session t s ~earlier =
   (* The session done: forgotten; what was still queued will not be
      delivered: acknowledged. *)
   let close () =
@@ -456,11 +457,10 @@ let run_session t s =
      agent is still in it. Nothing is prompted until it ends (its response
      comes, as stale) or the agent goes, or its owner (started with the
      host) finds the agent idle or gives up on it. *)
-  match stale_turn t s.task with
+  match earlier with
   | None -> loop []
   | Some ended ->
       t.ctx.base.log (Printf.sprintf "%s: waiting for the turn an earlier run started" (Id.to_string s.task));
-      Sessions.begin_stale t.ctx.sessions s;
       (* What it delivered, handled again if it is lost: through the inbox,
          another fiber than the retry loop's, so a resume is asked for only
          if there is none (two starts at once would collide). *)
@@ -523,10 +523,25 @@ let apply_model t s =
 
 (* Register a session and start its fiber; [transcript] continues an
    earlier one. *)
-let register ~kind ?tools t link task sid ~transcript =
+let register ~kind ?tools t link task sid ~transcript ~first =
   let s = Sessions.make_session ~task ~sid ~link ~kind ~tools ~transcript in
   (* Never while the local sweep integrates its task (vaz0thbc). *)
-  (t.ctx.agents ()).exclusive.run task (fun () -> Sessions.add t.ctx.sessions s);
+  let earlier =
+    (t.ctx.agents ()).exclusive.run task (fun () ->
+        Sessions.add t.ctx.sessions s;
+        (* From here to the end of this function, no yield: whoever finds the
+           session registered comes after all of it (bn0saf2x). The earlier
+           run's turn it is in, taken now: its end forgets it. *)
+        let earlier = stale_turn t task in
+        if earlier <> None then Sessions.begin_stale t.ctx.sessions s;
+        (* Its first prompt, then the feedback waiting for it (its sandbox was
+           suspended). *)
+        Option.iter (enqueue s) first;
+        Option.iter (fun text -> enqueue s (Sessions.item ~feedback:text text)) (Waiting.take t.ctx.waiting task);
+        (* Its link ended before it was there to be woken: woken here. *)
+        if not link.alive then enqueue s (Sessions.item Shown.empty);
+        earlier)
+  in
   (* Recorded for a later run; a prompt in flight on this same session and
      channel stays recorded. *)
   let tools_name = Option.map fst tools in
@@ -541,14 +556,12 @@ let register ~kind ?tools t link task sid ~transcript =
     | _ -> Some { channel = link.conn; session = sid; prompt = None; acks = []; permission = None; tools_name; prompted = true });
   (* The profile's model, if this session is on another. *)
   apply_model t s;
-  (* Review feedback waiting for it (its sandbox was suspended). *)
-  (match Waiting.take t.ctx.waiting task with Some text -> enqueue s (Sessions.item ~feedback:text text) | None -> ());
   Waiting.reached t.ctx.waiting task;
   (* A daemon: it waits for prompts forever, and must not keep the host's
      switch from finishing. *)
   Eio.Fiber.fork_daemon ~sw:t.ctx.sw (fun () ->
       (* A session's failure ends that session, not the host (84jyqfmf §2.7). *)
-      (try run_session t s with
+      (try run_session t s ~earlier with
       | Eio.Cancel.Cancelled _ as e -> raise e
       | e ->
           (* As when its agent goes: what was being delivered to it
@@ -563,7 +576,7 @@ let register ~kind ?tools t link task sid ~transcript =
 
 (* A new session of [kind], with that kind's tools, registered: one step,
    so that kind and tools cannot disagree. *)
-let open_and_register ~kind t link task ~cwd ~transcript =
+let open_and_register ~kind t link task ~cwd ~transcript ~first =
   (* Refused before anything is opened with the agent (Sessions.add would
      refuse the registration after). *)
   if Sessions.mem t.ctx.sessions task then raise (Sessions.Already_registered task);
@@ -573,7 +586,7 @@ let open_and_register ~kind t link task ~cwd ~transcript =
          into it, so a question of ours still open on the task is closed,
          before anything is asked or prompted (5cwtj0p0). *)
       Permissions.close_if_ours t.ctx.base ~sessions:t.ctx.sessions task ~why:"a new session started on the task, which the earlier request cannot reach";
-      register ~kind ?tools t link task sid ~transcript)
+      register ~kind ?tools t link task sid ~transcript ~first)
     (Session_open.open_session ~kind t.ctx.opening link task ~cwd)
 
 

@@ -70,15 +70,33 @@ val enqueue : Sessions.session -> Sessions.item -> unit
 
 (** A session registered (raising {!Sessions.Already_registered} if the
     task has one) and its fiber started (one turn at a time); its
-    saved state recorded; the profile's model applied; feedback waiting
-    for its task queued. [transcript] continues an earlier one. *)
+    saved state recorded; the profile's model applied. [first], its first
+    prompt, is at the head of its queue as soon as it is registered, then the
+    feedback waiting for its task: what others queue comes behind (bn0saf2x).
+    [None]: nothing to tell it now, or it is in a turn an earlier run
+    started. [transcript] continues an earlier one. *)
 val register :
-  kind:Sessions.kind -> ?tools:Sessions.tools -> t -> Sessions.link -> Id.t -> string -> transcript:string -> Sessions.session
+  kind:Sessions.kind ->
+  ?tools:Sessions.tools ->
+  t ->
+  Sessions.link ->
+  Id.t ->
+  string ->
+  transcript:string ->
+  first:Sessions.item option ->
+  Sessions.session
 
 (** A new session of [kind] opened (Session_open, with that kind's tools)
     and registered, in one step; or why session/new failed. *)
 val open_and_register :
-  kind:Sessions.kind -> t -> Sessions.link -> Id.t -> cwd:string -> transcript:string -> (Sessions.session, Session_open.failure) result
+  kind:Sessions.kind ->
+  t ->
+  Sessions.link ->
+  Id.t ->
+  cwd:string ->
+  transcript:string ->
+  first:Sessions.item option ->
+  (Sessions.session, Session_open.failure) result
 
 (** The profile's model on the session, if the agent offers the choice and
     it differs (from its next turn). *)

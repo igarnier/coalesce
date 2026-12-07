@@ -11078,6 +11078,204 @@ let test_host_one_opening () =
   Alcotest.(check (option string)) "on the board" (Some "old-a") (recorded admin a);
   Eio.Promise.resolve stopper ()
 
+(* The host's starts and sessions on a scripted agent, in memory (bn0saf2x),
+   so that a moment of an opening is exact: [model], while a promise, keeps
+   the model's setting unanswered; [earlier], what runs as a first prompt is
+   built. [prompts]: what the agent was prompted with, each answered at
+   once. *)
+type opening_rig = {
+  starts : Coalesce_agent.Starts.t;
+  runner : Coalesce_agent.Runner.t;
+  sessions : Coalesce_agent.Sessions.t;
+  waiting : Coalesce_agent.Waiting.t;
+  state : Coalesce_agent.Host_state.t;
+  link : Coalesce_agent.Sessions.link;
+  say : Yojson.Safe.t -> unit;  (** a message from the agent *)
+  model : unit Eio.Promise.t option ref;
+  asked_model : bool ref;
+  earlier : (unit -> unit) ref;
+  prompts : string list ref;
+}
+
+let opening_rig ~sw ~tmp client =
+  let module A = Coalesce_agent in
+  let log = Watchdog.host_log in
+  let member k = function `Assoc l -> Option.value (List.assoc_opt k l) ~default:`Null | _ -> `Null in
+  let model = ref None and asked_model = ref false and earlier = ref ignore and prompts = ref [] in
+  let incoming = Eio.Stream.create max_int in
+  let say j = Eio.Stream.add incoming (Some j) in
+  let option current =
+    `List
+      [
+        `Assoc
+          [
+            ("id", `String "model"); ("name", `String "Model"); ("category", `String "model"); ("type", `String "select"); ("currentValue", `String current);
+            ("options", `List (List.map (fun v -> `Assoc [ ("value", `String v); ("name", `String v) ]) [ "default"; "fast" ]));
+          ];
+      ]
+  in
+  let send j =
+    let answer r = say (`Assoc [ ("jsonrpc", `String "2.0"); ("id", member "id" j); ("result", `Assoc r) ]) in
+    match member "method" j with
+    | `String "session/new" -> answer [ ("sessionId", `String "new-1"); ("configOptions", option "default") ]
+    | `String "session/resume" -> answer [ ("configOptions", option "default") ]
+    | `String "session/set_config_option" ->
+        asked_model := true;
+        Eio.Fiber.fork ~sw (fun () ->
+            Option.iter Eio.Promise.await !model;
+            answer [ ("configOptions", option "fast") ])
+    | `String "session/prompt" ->
+        (match member "prompt" (member "params" j) with
+        | `List (b :: _) -> ( match member "text" b with `String t -> prompts := t :: !prompts | _ -> ())
+        | _ -> ());
+        answer [ ("stopReason", `String "end_turn") ]
+    | _ -> ()
+  in
+  let acp =
+    A.Acp.over ~sw ~send ~receive:(fun () -> Eio.Stream.take incoming) ~on_update:(fun ~session:_ _ -> ()) ~on_permission:(fun ~session:_ _ -> None) ~log ()
+  in
+  let link = A.Sessions.make_link ~conn:"c1" ~acp ~load_session:false ~resume_session:true ~mcp_mode:`None ~root:None ~confined:false in
+  let base : A.Host_ctx.t = { client; poster = C.As_host.of_client client; project = "demo"; me = bob; log } in
+  let state = A.Host_state.create ~file:(Some (Filename.concat tmp "state.json")) ~log in
+  let sessions = A.Sessions.create ~log and waiting = A.Waiting.create () in
+  let visit_end = A.Visit_end.create base in
+  let opening =
+    A.Session_open.create
+      {
+        base; session_kind = (fun _ -> None); verdict_given = (fun _ ~approve:_ _ -> ());
+        opened = (fun task ~channel ~session -> A.Host_state.opened state task ~channel ~session);
+      }
+  in
+  let agents : A.Agents.t =
+    {
+      protocol = (fun _ -> "THE PROTOCOL"); reviews = false; answers = false; link_for = (fun _ -> Some link); owed_in = (fun _ -> Ok ()); relink = ignore;
+      idle = (fun _ ~channel:_ -> `Not_idle); workdir = (fun _ -> Ok tmp); after_turn = ignore; finished = (fun _ _ -> ()); exclusive = { run = (fun _ f -> f ()) };
+    }
+  in
+  let agents () = agents in
+  let delivery = A.Delivery.create ~ack:ignore ~log in
+  let runner =
+    A.Runner.create
+      {
+        base; sw; clock = (clock () :> float Eio.Time.clock_ty Eio.Resource.t); sessions; state; delivery; opening; visit_end; agents;
+        model = (fun () -> Some "fast"); poke = ignore; waiting; turn_ended = ignore;
+      }
+  in
+  let starts =
+    A.Starts.create
+      {
+        base; runner; sessions; waiting; visit_end; opening; agents; poke = ignore; push = A.Push_expected.create client ~project:"demo";
+        earlier = (fun () -> { A.Starts.check = (fun ~fresh:_ _ -> !earlier (); None) });
+      }
+  in
+  { starts; runner; sessions; waiting; state; link; say; model; asked_model; earlier; prompts }
+
+(* [subs] in [l], once each, in that order. *)
+let in_order what l subs =
+  let at = List.map (fun sub -> match places l sub with [ i ] -> i | p -> Alcotest.failf "%s: %S %d times in %s" what sub (List.length p) l) subs in
+  Alcotest.(check bool) (what ^ ", in order") true (List.sort compare at = at)
+
+let feedback_text = Shown.literal "FEEDBACK"
+
+(* bn0saf2x: a new session's first prompt leads, whatever comes as it opens:
+   feedback that waited, and a message told while its model is being set. *)
+let test_first_prompt_leads () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent in
+  let rig = opening_rig ~sw ~tmp bob_c in
+  let a = create admin "Paint the shed" ~owner:bob in
+  A.Waiting.add rig.waiting a feedback_text;
+  let answered, answer_model = Eio.Promise.create () in
+  rig.model := Some answered;
+  let started = Eio.Fiber.fork_promise ~sw (fun () -> A.Starts.start_session rig.starts a ~acks:[]) in
+  eventually "its model being set" (fun () -> !(rig.asked_model));
+  (match A.Sessions.find rig.sessions a with
+  | Some s -> A.Runner.enqueue s (A.Sessions.item (Shown.literal "A MESSAGE"))
+  | None -> Alcotest.fail "registered by then");
+  Alcotest.(check int) "nothing told yet" 0 (List.length !(rig.prompts));
+  Eio.Promise.resolve answer_model ();
+  Eio.Promise.await_exn started;
+  eventually "prompted" (fun () -> !(rig.prompts) <> []);
+  in_order "its first prompt" (List.hd (List.rev !(rig.prompts))) [ "THE PROTOCOL"; "Begin."; "FEEDBACK"; "A MESSAGE" ];
+  Alcotest.(check int) "in one turn" 1 (List.length !(rig.prompts));
+  A.Sessions.link_gone rig.link
+
+(* bn0saf2x: the building of its first prompt fails, in the resume of a
+   session never prompted with feedback waiting: not registered, and the next
+   resume gives it the protocol, then the feedback. *)
+let test_first_prompt_fails () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent in
+  let rig = opening_rig ~sw ~tmp bob_c in
+  let a = with_recorded admin bob_c "Paint the shed" "old-a" in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  A.Host_state.opened rig.state a ~channel:"c0" ~session:"old-a";
+  A.Waiting.add rig.waiting a feedback_text;
+  rig.earlier := (fun () -> failwith "boom");
+  let resume () = A.Starts.resume_session rig.starts (task admin a) ~prompt:None ~acks:[] in
+  Alcotest.check_raises "it goes on" (Failure "boom") (fun () -> ignore (resume ()));
+  Alcotest.(check bool) "not registered" false (A.Sessions.mem rig.sessions a);
+  Alcotest.(check (list string)) "its feedback waits" [ Id.to_string a ] (List.map Id.to_string (A.Waiting.waiting rig.waiting));
+  rig.earlier := ignore;
+  Alcotest.(check bool) "resumed" true (resume () <> None);
+  eventually "prompted" (fun () -> !(rig.prompts) <> []);
+  in_order "its first prompt" (List.hd (List.rev !(rig.prompts))) [ "THE PROTOCOL"; "Begin."; "FEEDBACK" ];
+  A.Sessions.link_gone rig.link
+
+(* bn0saf2x: its agent goes while a resume is being prepared, for a session
+   with nothing to be told (its own question waits): the link's end found no
+   session to wake, and it ends all the same. *)
+let test_link_ends_in_opening () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent in
+  let rig = opening_rig ~sw ~tmp bob_c in
+  let a = with_recorded admin bob_c "Paint the shed" "old-a" in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Question "Which colour?"));
+  A.Host_state.opened rig.state a ~channel:"c0" ~session:"old-a";
+  A.Host_state.prompt_taken rig.state a ~session:"old-a";
+  rig.earlier := (fun () -> A.Sessions.link_gone rig.link);
+  Alcotest.(check bool) "registered" true (A.Starts.resume_session rig.starts (task admin a) ~prompt:None ~acks:[] <> None);
+  eventually "ended" (fun () -> not (A.Sessions.mem rig.sessions a));
+  Alcotest.(check int) "prompted with nothing" 0 (List.length !(rig.prompts))
+
+(* bn0saf2x: a session live in a turn an earlier run started, whose response
+   comes while its model is being set, its task done in that turn: the turn's
+   end is seen to all the same, the session closed and its saved prompt
+   cleared. *)
+let test_earlier_turn_ends_in_opening () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent in
+  let rig = opening_rig ~sw ~tmp bob_c in
+  let a = with_recorded admin bob_c "Paint the shed" "old-a" in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  A.Host_state.set rig.state a (fun _ ->
+      Some { channel = "c1"; session = "old-a"; prompt = Some {|"p-1"|}; acks = []; permission = None; tools_name = None; prompted = true });
+  A.Runner.await_earlier_turns rig.runner ~timeout:60. ~every:60.;
+  let answered, answer_model = Eio.Promise.create () in
+  rig.model := Some answered;
+  (* The agent says its model: the host then asks for the profile's. *)
+  rig.say
+    (Yojson.Safe.from_string
+       {|{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"old-a","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"default","options":[{"value":"default","name":"d"},{"value":"fast","name":"f"}]}]}}}|});
+  eventually "its model known" (fun () -> A.Acp.model rig.link.acp ~session:"old-a" <> None);
+  let v = task admin a in
+  let resumed = Eio.Fiber.fork_promise ~sw (fun () -> A.Starts.resume_session rig.starts v ~prompt:None ~acks:[]) in
+  eventually "its model being set" (fun () -> !(rig.asked_model));
+  ignore (ok (C.complete bob_c "demo" a ~force:true ()));
+  A.Runner.on_stale rig.runner ~task:a (`String "p-1") (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]);
+  Eio.Promise.resolve answer_model ();
+  ignore (Eio.Promise.await_exn resumed);
+  eventually "closed" (fun () -> not (A.Sessions.mem rig.sessions a));
+  Alcotest.(check bool) "its saved prompt cleared" true
+    (match A.Host_state.find rig.state a with None -> true | Some s -> s.prompt = None);
+  Alcotest.(check int) "prompted with nothing" 0 (List.length !(rig.prompts));
+  A.Sessions.link_gone rig.link
+
 (* shmahnv3: a permission allowed, then an ordinary message by the same
    person: told to the agent. *)
 let test_host_message_after_permission () =
@@ -13629,7 +13827,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "a task's path, checked (b7vre2z2)" `Quick test_local_workdir; Alcotest.test_case "a path refused, in a host (b7vre2z2)" `Quick test_host_workdir_refused; Alcotest.test_case "resumed by a local host (5ebk0g4g)" `Quick test_host_resume_not_known; Alcotest.test_case "a message after a permission (shmahnv3)" `Quick test_host_message_after_permission; Alcotest.test_case "one opening at a time (qehtqj3c)" `Quick test_host_one_opening; Alcotest.test_case "turned away, then woken (qehtqj3c)" `Quick test_host_opening_wakes; Alcotest.test_case "a reopened task's start held (qehtqj3c)" `Quick test_host_start_reopened; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "a rewrite, what is pushed not known" `Quick test_code_receive_pushed_unknown; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the mirror's fetches back off" `Quick test_fetch_backoff; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "a task's path, checked (b7vre2z2)" `Quick test_local_workdir; Alcotest.test_case "a path refused, in a host (b7vre2z2)" `Quick test_host_workdir_refused; Alcotest.test_case "resumed by a local host (5ebk0g4g)" `Quick test_host_resume_not_known; Alcotest.test_case "a message after a permission (shmahnv3)" `Quick test_host_message_after_permission; Alcotest.test_case "the first prompt leads (bn0saf2x)" `Quick test_first_prompt_leads; Alcotest.test_case "the first prompt fails (bn0saf2x)" `Quick test_first_prompt_fails; Alcotest.test_case "the link ends in the opening (bn0saf2x)" `Quick test_link_ends_in_opening; Alcotest.test_case "an earlier turn ends in the opening (bn0saf2x)" `Quick test_earlier_turn_ends_in_opening; Alcotest.test_case "one opening at a time (qehtqj3c)" `Quick test_host_one_opening; Alcotest.test_case "turned away, then woken (qehtqj3c)" `Quick test_host_opening_wakes; Alcotest.test_case "a reopened task's start held (qehtqj3c)" `Quick test_host_start_reopened; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "a rewrite, what is pushed not known" `Quick test_code_receive_pushed_unknown; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the mirror's fetches back off" `Quick test_fetch_backoff; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
