@@ -16,41 +16,14 @@ module Recent = struct
   let create limit = { limit; members = Hashtbl.create 8; order = Queue.create () }
   let mem t x = Hashtbl.mem t.members x
 
-  (* The queue keeps the places of members removed since (skipped as they
-     come out), and a member removed and added again twice. Used as
-     add-then-remove, the table stays small and nothing is ever popped:
-     past twice the limit, the queue is rebuilt from the members still
-     there, each at its latest place. *)
-  let compact t =
-    let last = Hashtbl.create (Hashtbl.length t.members) in
-    let i = ref 0 in
-    Queue.iter (fun x -> Hashtbl.replace last x !i; incr i) t.order;
-    let kept = Queue.create () in
-    i := 0;
-    Queue.iter
-      (fun x ->
-        if Hashtbl.mem t.members x && Hashtbl.find last x = !i then Queue.push x kept;
-        incr i)
-      t.order;
-    Queue.clear t.order;
-    Queue.transfer kept t.order
-
   let add t x =
     if not (Hashtbl.mem t.members x) then begin
       Hashtbl.replace t.members x ();
       Queue.push x t.order;
-      if Queue.length t.order > 2 * t.limit then compact t;
-      (* One removed and added again, not compacted yet, is queued twice:
-         its older place may forget it early, which only shortens what is
-         kept. *)
-      while Hashtbl.length t.members > t.limit do
-        Hashtbl.remove t.members (Queue.pop t.order)
-      done
+      if Queue.length t.order > t.limit then Hashtbl.remove t.members (Queue.pop t.order)
     end
 
-  let remove t x = Hashtbl.remove t.members x
   let length t = Hashtbl.length t.members
-  let queued t = Queue.length t.order
 end
 
 let recent_limit = 256
@@ -63,7 +36,6 @@ type t = {
   failures : (string, int) Hashtbl.t;
   delivered : (string, Id.t) Hashtbl.t;
   answers : (string * Id.t) Recent.t;  (** bounded: needed only until the rest of its commit is handled *)
-  answered : (Id.t * string) Recent.t;  (** bounded likewise *)
   retry_now : Eio.Condition.t;
   mutable retry_asked : bool;
 }
@@ -77,7 +49,6 @@ let create ~ack ~log =
     failures = Hashtbl.create 4;
     delivered = Hashtbl.create 8;
     answers = Recent.create recent_limit;
-    answered = Recent.create recent_limit;
     retry_now = Eio.Condition.create ();
     retry_asked = false;
   }
@@ -127,19 +98,7 @@ let commit_of id = match String.rindex_opt id '-' with Some i -> String.sub id 0
 
 let note_answer t (n : Notification.t) task = Recent.add t.answers (commit_of n.id, task)
 let is_answer t (n : Notification.t) task = Recent.mem t.answers (commit_of n.id, task)
-let note_answered t task author = Recent.add t.answered (task, author)
-
-let answered t task author = Recent.mem t.answered (task, author)
-
-let remembered t = (Recent.length t.answers, Recent.length t.answered)
-let queued t = (Recent.queued t.answers, Recent.queued t.answered)
-
-let take_answered t task author =
-  if Recent.mem t.answered (task, author) then begin
-    Recent.remove t.answered (task, author);
-    true
-  end
-  else false
+let remembered t = Recent.length t.answers
 
 let guarded t ~fatal handle (n : Notification.t) =
   try

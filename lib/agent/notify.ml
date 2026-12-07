@@ -109,7 +109,6 @@ let handle t (n : Notification.t) =
           me = Handle.to_string t.base.me;
           is_answer = Delivery.is_answer t.delivery n id;
           awaiting_permission = (match own with Some s -> Sessions.awaiting_permission s | None -> false);
-          answered = (match author with Some a -> Delivery.answered t.delivery id a | None -> false);
           has_session = own <> None;
           session_for = lazy (Option.is_some (Lazy.force above));
           resumable = lazy (Option.is_some (Lazy.force resumed));
@@ -129,11 +128,7 @@ let handle t (n : Notification.t) =
           (* The answer to a permission question: back to the agent, not
              as a prompt. *)
           let reply = Option.bind author (fun a -> permission_reply t id a ~closed:(n.kind = Known Closed)) in
-          Option.iter (Delivery.note_answered t.delivery id) author;
           resolve_pending t id reply;
-          Runner.ack t.runner acks
-      | Ack_answered ->
-          Option.iter (fun a -> ignore (Delivery.take_answered t.delivery id a)) author;
           Runner.ack t.runner acks
       | Start_review -> Starts.start_review_session t.starts id ~acks
       | Start_if_ready -> (

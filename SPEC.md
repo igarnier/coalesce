@@ -1617,6 +1617,9 @@ instruction to work on it; questions and answers go through the board
     closing, comes as `replied` or `closed` plus the entry's
     `message_posted` (and `mentioned`), all from the same commit. Only the
     first is delivered; it quotes the entry. The others are acknowledged.
+    The same for the answer to a permission question, given to the agent as
+    its request's result: what its author writes next is told as any message
+    (shmahnv3).
   - **A restart in a turn.** With sandboxes, the notifications a turn
     delivers are recorded with its prompt in flight (*Sessions in
     sandboxes*). If the host restarts during that turn, the new host does

@@ -11,7 +11,6 @@ type facts = {
   me : string;  (** the host's principal *)
   is_answer : bool;  (** the entry that answered a reply or closing already delivered *)
   awaiting_permission : bool;  (** the task's own session waits on a permission's answer *)
-  answered : bool;  (** the author's answer to that permission, delivered already *)
   has_session : bool;  (** the task has a session of its own *)
   session_for : bool Lazy.t;
       (** a session works on the task or on one of its ancestors (lazy: it
@@ -27,7 +26,6 @@ type facts = {
 type action =
   | Ack  (** nothing to do *)
   | Answer_permission  (** the author's latest entry to the waiting permission *)
-  | Ack_answered  (** the message that answered a permission: forgotten, acknowledged *)
   | Start_review
   | Start_if_ready  (** assigned to this principal: started once ready (or in progress) *)
   | Start

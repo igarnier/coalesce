@@ -68,22 +68,8 @@ val note_answer : t -> Notification.t -> Id.t -> unit
 
 val is_answer : t -> Notification.t -> Id.t -> bool
 
-(** [author] answered a permission question on [task]: its message is not
-    delivered to the session. *)
-val note_answered : t -> Id.t -> string -> unit
-
-(** Whether it was, forgetting it. *)
-val take_answered : t -> Id.t -> string -> bool
-
-(** How many answers and answered permissions are remembered: each at
-    most {!recent_limit}, the oldest forgotten first. *)
-val remembered : t -> int * int
-
-(** The lengths of their queues (members' places, some stale): at most
-    twice {!recent_limit} each. *)
-val queued : t -> int * int
+(** How many of them are remembered: at most {!recent_limit}, the oldest
+    forgotten first. *)
+val remembered : t -> int
 
 val recent_limit : int
-
-(** Whether {!take_answered} would say so, without forgetting it. *)
-val answered : t -> Id.t -> string -> bool
