@@ -2806,7 +2806,153 @@ let test_local_sweep () =
   sweep ();
   Alcotest.(check int) "in another branch: not linked" 0 (List.length (links d));
   Alcotest.(check int) "nor said" 0 (notes d "The work is on branch");
+  (* 5. Another branch checked out, or none (b7vre2z2): nothing committed
+     there nor linked, said once; put right, integrated. *)
+  let ok_git = function Ok s -> s | Error e -> Alcotest.fail e in
+  let head dir = String.trim (ok_git (runner [ "-C"; dir; "rev-parse"; "HEAD" ])) in
+  let refused title away =
+    let t, dir = done_with_work title in
+    sh (Printf.sprintf "git -C %s %s" (q dir) away);
+    let before = head dir in
+    sweep ();
+    sweep ();
+    Alcotest.(check int) (title ^ ": said once") 1 (notes t "**Integration failed:**");
+    Alcotest.(check int) (title ^ ": not linked") 0 (List.length (links t));
+    Alcotest.(check string) (title ^ ": nothing committed") before (head dir);
+    sh (Printf.sprintf "git -C %s switch -q coalesce/%s" (q dir) (Id.to_string t));
+    sweep ();
+    Alcotest.(check int) (title ^ ": put right, linked") 1 (List.length (links t));
+    (t, dir)
+  in
+  let e, dir_e = refused "another branch" "switch -q -c side" in
+  ignore (refused "detached" "switch -q --detach");
+  (* Its agent committed on another branch, the worktree clean: said too. *)
+  let g, dir_g = done_with_work "committed elsewhere" in
+  sh (Printf.sprintf "cd %s && git switch -q -c astray && git add -A && git -c user.name=t -c user.email=t@t commit -q -m work" (q dir_g));
+  sweep ();
+  Alcotest.(check int) "clean, its work on another branch: said" 1 (notes g "**Integration failed:**");
+  (* Switched away once integrated, clean: settled, also for a host
+     started since. *)
+  sh (Printf.sprintf "git -C %s switch -q side" (q dir_e));
+  L.sweep ctx (L.sweep_state ()) ~registered:(fun _ -> false);
+  Alcotest.(check int) "integrated, then switched: nothing more said" 1 (notes e "**Integration failed:**");
+  Alcotest.(check int) "nor linked" 1 (List.length (links e));
   ignore logged
+
+(* b7vre2z2: what is at a task's path, before its session works there. *)
+let test_local_workdir () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let module L = Coalesce_agent.Local in
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let g = "git -c user.name=t -c user.email=t@t" in
+  let made name =
+    let d = Filename.concat tmp name in
+    sh (Printf.sprintf "git init -q -b main %s && %s -C %s commit -q --allow-empty -m init" (q d) g (q d));
+    d
+  in
+  let repo = made "repo" and other = made "other" in
+  let git = Coalesce_agent.Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~isolated:false in
+  let sw = L.sweep_state () in
+  let ctx worktrees : L.ctx =
+    { client = bob_c; poster = C.As_host.of_client bob_c; project = "demo"; me = bob; repo = Some repo; worktrees; git; log = ignore }
+  in
+  let outside = Filename.concat tmp "worktrees" and inside = Filename.concat repo "inside" in
+  List.iter (fun d -> Unix.mkdir d 0o755) [ outside; inside ];
+  let notes t = List.length (entries_with admin t ~sub:"**Not started:**") in
+  let case ?(worktrees = outside) title prepare =
+    let t = create admin ~owner:bob title in
+    let dir = Filename.concat worktrees (Id.to_string t) in
+    prepare (Id.to_string t) dir;
+    (t, dir, fun () -> L.workdir (ctx worktrees) sw t)
+  in
+  let add ?(r = repo) branch dir = sh (Printf.sprintf "git -C %s worktree add -q -b %s %s" (q r) branch (q dir)) in
+  let accepted ?(clean = ignore) title prepare =
+    let t, dir, workdir = case title prepare in
+    let r = workdir () in
+    clean dir;
+    Alcotest.(check (result string string)) title (Ok dir) r;
+    Alcotest.(check int) (title ^ ": nothing said") 0 (notes t)
+  in
+  let refused ?worktrees title ~why prepare =
+    let t, dir, workdir = case ?worktrees title prepare in
+    Alcotest.(check bool) (title ^ ": refused") true (Result.is_error (workdir ()) && Result.is_error (workdir ()));
+    Alcotest.(check int) (title ^ ": said once") 1 (notes t);
+    Alcotest.(check int) (title ^ ": why") 1 (List.length (entries_with admin t ~sub:why));
+    (t, dir, workdir)
+  in
+  accepted "none yet: made" (fun _ _ -> ());
+  accepted "its worktree" (fun id dir -> add ("coalesce/" ^ id) dir);
+  (* The link removed here: the test directory's removal takes it for a directory. *)
+  accepted ~clean:Unix.unlink "through a symbolic link" (fun id dir ->
+      add ("coalesce/" ^ id) (dir ^ ".real");
+      Unix.symlink (dir ^ ".real") dir);
+  accepted "in a rebase" (fun id dir ->
+      add ("coalesce/" ^ id) dir;
+      sh (Printf.sprintf "cd %s && echo a > f && git add f && %s commit -q -m a && git branch base-%s HEAD~ && git switch -q base-%s && echo b > f && git add f && %s commit -q -m b && git switch -q coalesce/%s" (q dir) g id id g id);
+      if Sys.command (Printf.sprintf "%s -C %s rebase base-%s >/dev/null 2>&1" g (q dir) id) = 0 then Alcotest.fail "the rebase did not stop");
+  ignore (refused "another repository's" ~why:"another repository" (fun id dir -> add ~r:other ("coalesce/" ^ id) dir));
+  ignore (refused ~worktrees:inside "a directory inside the repository" ~why:"a plain directory inside" (fun _ dir -> Unix.mkdir dir 0o755));
+  (* Another reason is said too, with how to put it right; then accepted. *)
+  let t, dir, workdir = refused "a directory outside it" ~why:"not a git worktree" (fun _ dir -> Unix.mkdir dir 0o755) in
+  Unix.rmdir dir;
+  let id = Id.to_string t in
+  add ("side-" ^ id) dir;
+  sh (Printf.sprintf "git -C %s branch coalesce/%s" (q repo) id);
+  Alcotest.(check bool) "another branch: refused" true (Result.is_error (workdir ()) && Result.is_error (workdir ()));
+  Alcotest.(check int) "another reason: said" 2 (notes t);
+  Alcotest.(check int) "naming it" 1 (List.length (entries_with admin t ~sub:("    side-" ^ id ^ "\n")));
+  let switch = Printf.sprintf "git -C %s switch coalesce/%s" (q dir) id in
+  Alcotest.(check int) "with the command" 1 (List.length (entries_with admin t ~sub:switch));
+  sh switch;
+  Alcotest.(check (result string string)) "switched back: accepted" (Ok dir) (workdir ());
+  Alcotest.(check int) "nothing more said" 2 (notes t)
+
+(* b7vre2z2, in a host: a path it cannot use starts no session, at the
+   start as at a resume, and one starts by itself once it is put right. *)
+let test_host_workdir_refused () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  Eio.Switch.run @@ fun sw ->
+  let config, _, has = fake_host ~tmp ~resume:true () in
+  Unix.mkdir config.worktrees 0o755;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let dir = Filename.concat config.worktrees (Id.to_string a) in
+  let notes () = List.length (entries_with admin a ~sub:"**Not started:**") in
+  Unix.mkdir dir 0o755;
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~retry_every:0.3 ~sw ~client:bob_c config stop;
+  eventually "said on the task" (fun () -> notes () = 1);
+  Eio.Time.sleep (clock ()) 1.5;
+  Alcotest.(check int) "said once" 1 (notes ());
+  Alcotest.(check bool) "no session" false (has "session fake-1");
+  Unix.rmdir dir;
+  eventually "started by itself" (fun () -> has "prompt fake-1");
+  eventually "its question" (fun () -> (task admin a).task.waiting <> None);
+  (* Refused, then done without it: not started once the path is free. *)
+  let before = create admin "before" in
+  let b = create admin "Paint the fence" ~owner:bob ~deps:[ before ] in
+  let dir_b = Filename.concat config.worktrees (Id.to_string b) in
+  Unix.mkdir dir_b 0o755;
+  ignore (ok (C.complete admin "demo" before ~force:true ()));
+  eventually "refused too" (fun () -> entries_with admin b ~sub:"**Not started:**" <> []);
+  ignore (ok (C.complete bob_c "demo" b ~force:true ()));
+  Unix.rmdir dir_b;
+  eventually "its start forgotten" (fun () -> ok (C.inbox ~project:"demo" bob_c) = []);
+  Alcotest.(check bool) "no session for it" false (has "session fake-2");
+  Eio.Promise.resolve stopper ();
+  released admin bob;
+  (* At the next host's start, on another branch: not resumed; then it is. *)
+  let git args = if Sys.command (Printf.sprintf "git -C %s %s >/dev/null 2>&1" (Filename.quote dir) args) <> 0 then Alcotest.failf "git %s" args in
+  git "switch -q -c side";
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~retry_every:0.3 ~sw ~client:bob_c config stop;
+  eventually "said again: another reason, another run" (fun () -> notes () = 2);
+  Eio.Time.sleep (clock ()) 1.;
+  Alcotest.(check bool) "not resumed" false (has "resume fake-1");
+  git ("switch -q coalesce/" ^ Id.to_string a);
+  eventually "resumed by itself" (fun () -> has "resume fake-1");
+  Alcotest.(check int) "nothing more said" 2 (notes ());
+  Eio.Promise.resolve stopper ()
 
 (* fzjz78pg: every problem of a sandbox this host runs is said on one
    task. A workstream whose root is another's: on its carrier, our first
@@ -13172,7 +13318,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "a rewrite, what is pushed not known" `Quick test_code_receive_pushed_unknown; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the mirror's fetches back off" `Quick test_fetch_backoff; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "a task's path, checked (b7vre2z2)" `Quick test_local_workdir; Alcotest.test_case "a path refused, in a host (b7vre2z2)" `Quick test_host_workdir_refused; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "a rewrite, what is pushed not known" `Quick test_code_receive_pushed_unknown; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the mirror's fetches back off" `Quick test_fetch_backoff; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

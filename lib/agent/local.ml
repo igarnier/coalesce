@@ -23,25 +23,101 @@ let errors ctx what = function Ok x -> Some x | Error e -> ctx.log (Format.aspri
 let worktree ctx task = Filename.concat ctx.worktrees (Id.to_string task)
 let branch task = (Code.Task_branch.of_task task :> string)
 
-(* The session's working directory: a worktree of the code repository on
-   branch coalesce/<task>, reused if it exists. *)
-let workdir ctx task =
-  match ctx.repo with
-  | None -> Ok (Sys.getcwd ())
-  | Some repo ->
-      let dir = worktree ctx task in
-      if Sys.file_exists dir then Ok dir
-      else
-        match ctx.git [ "-C"; repo; "worktree"; "add"; "-b"; branch task; dir ] with
-        | Ok _ -> Ok dir
-        | Error _ -> Result.map (fun _ -> dir) (ctx.git [ "-C"; repo; "worktree"; "add"; dir; branch task ])
 
 (* The sweep's memory (vaz0thbc), in memory, a run's: a lock per task,
    the tasks found settled (by their etag: a change to the task looks
-   again), and the failures said. *)
-type sweep = { locks : (Id.t, Eio.Mutex.t) Hashtbl.t; settled : (Id.t, string) Hashtbl.t; failed : (Id.t, unit) Hashtbl.t }
+   again), and the failures said; and why a task's path was last refused
+   to its session, as said on the task (b7vre2z2). *)
+type sweep = {
+  locks : (Id.t, Eio.Mutex.t) Hashtbl.t;
+  settled : (Id.t, string) Hashtbl.t;
+  failed : (Id.t, unit) Hashtbl.t;
+  refused : (Id.t, string) Hashtbl.t;
+}
 
-let sweep_state () = { locks = Hashtbl.create 8; settled = Hashtbl.create 8; failed = Hashtbl.create 8 }
+let sweep_state () = { locks = Hashtbl.create 8; settled = Hashtbl.create 8; failed = Hashtbl.create 8; refused = Hashtbl.create 8 }
+
+(* Quoted as an indented code block: no fence its text could close. *)
+let indented e = String.concat "\n" (List.map (fun l -> "    " ^ l) (String.split_on_char '\n' e))
+
+(* Why something failed, as a note says it: git's error, quoted. *)
+let git_said e = "Git said:\n\n" ^ indented (Log_text.bounded ~max:1000 (String.trim e))
+
+(* What is checked out at a task's path. *)
+type checked_out = Its_branch | Detached | Another of string
+
+(* What is at [task]'s path [dir], looked at before it is used (b7vre2z2):
+   a worktree of the repository, with what it has checked out, or why it
+   is not one. At its top: in a plain directory inside the repository, git
+   works on the checkout around it, a person's. *)
+let look ctx repo task dir =
+  let ( let* ) = Result.bind in
+  let git at args what = Result.map_error (fun e -> what ^ " " ^ git_said e) (ctx.git ("-C" :: at :: args)) in
+  let common = [ "rev-parse"; "--path-format=absolute"; "--git-common-dir" ] in
+  let* ours = git repo common (Printf.sprintf "The repository %s cannot be read." repo) in
+  let* its = git dir common "It is not a git worktree." in
+  let* top = git dir [ "rev-parse"; "--is-inside-work-tree"; "--show-prefix" ] "It is not a git worktree." in
+  if String.trim its <> String.trim ours then Error (Printf.sprintf "It belongs to another repository, not to %s." repo)
+  else if String.trim top <> "true" then Error (Printf.sprintf "It is a plain directory inside the repository %s, not a worktree of its own." repo)
+  else
+    let* head = git dir [ "rev-parse"; "--symbolic-full-name"; "HEAD" ] "What it has checked out cannot be read." in
+    match String.trim head with
+    | "HEAD" -> Ok Detached
+    | h when h = "refs/heads/" ^ branch task -> Ok Its_branch
+    | h -> Ok (Another (Option.value (Stringext.chop_prefix h ~prefix:"refs/heads/") ~default:h))
+
+let on_another task dir h =
+  Printf.sprintf "It is on another branch:\n\n%s\n\nIf it is this task's worktree, switch it back:\n\n%s" (indented h)
+    (indented (Printf.sprintf "git -C %s switch %s" (Filename.quote dir) (branch task)))
+
+(* A path refused to the task's session, said on the task: once for each
+   reason, until one is accepted. Remembered before the post (the inbox and
+   the retry loop can both get here), and forgotten if it fails: with no
+   session, the note is the only sign of it on the board. *)
+let say_refused ctx sw task dir why =
+  if Hashtbl.find_opt sw.refused task <> Some why then begin
+    Hashtbl.replace sw.refused task why;
+    ctx.log (Printf.sprintf "%s: no working directory: %s: %s" (Id.to_string task) dir (Log_text.shown ~max:1000 why));
+    let note =
+      Printf.sprintf
+        "**Not started:** this task's session works in %s, a worktree of the repository on branch %s, and that path cannot be used. %s\n\nThe host changes nothing there. It tries again, and starts the session once the path is right, or free for it to make the worktree."
+        dir (branch task) why
+    in
+    match errors ctx "note" (C.As_host.post ctx.poster ctx.project (Entry.Task task) Note note) with
+    | Some _ -> ()
+    | None -> if Hashtbl.find_opt sw.refused task = Some why then Hashtbl.remove sw.refused task
+  end
+
+(* The session's working directory: a worktree of the code repository on
+   branch coalesce/<task>, made, or reused if the path holds that. Detached
+   too: a rebase its agent was in when the host stopped leaves it so, and
+   is the agent's to end; the integration refuses it. *)
+let workdir ctx sw task =
+  match ctx.repo with
+  | None -> Ok (Sys.getcwd ())
+  | Some repo -> (
+      let dir = worktree ctx task in
+      let found =
+        if Sys.file_exists dir then
+          match look ctx repo task dir with
+          | Ok (Its_branch | Detached) -> Ok dir
+          | Ok (Another h) -> Error (on_another task dir h)
+          | Error why -> Error why
+        else
+          match ctx.git [ "-C"; repo; "worktree"; "add"; "-b"; branch task; dir ] with
+          | Ok _ -> Ok dir
+          | Error _ -> (
+              match ctx.git [ "-C"; repo; "worktree"; "add"; dir; branch task ] with
+              | Ok _ -> Ok dir
+              | Error e -> Error ("The worktree could not be made. " ^ git_said e))
+      in
+      match found with
+      | Ok _ ->
+          Hashtbl.remove sw.refused task;
+          found
+      | Error why ->
+          say_refused ctx sw task dir why;
+          found)
 
 let exclusive sw task f =
   let m =
@@ -61,12 +137,10 @@ let to_merge ctx repo task =
   | Ok n -> Ok (Option.value (int_of_string_opt (String.trim n)) ~default:0)
   | Error e -> Error e
 
-(* Quoted as an indented code block: no fence its text could close. *)
-let indented e = String.concat "\n" (List.map (fun l -> "    " ^ l) (String.split_on_char '\n' e))
-
 (** Once the task is done (SPEC §10.4): commit what is left in its worktree
     on its branch, under the agent's name, link the branch's head from the
-    task and say how to merge it. [by_sweep]: the host's sweep did it, no
+    task and say how to merge it. Refused, as a failure, on anything but
+    that branch checked out in a worktree of the repository (b7vre2z2). [by_sweep]: the host's sweep did it, no
     session open (the commit and the note say so: nobody's turn ended
     there, nobody reviewed it). A failure said on the task once a run
     ([sweep.failed]), cleared by a success. *)
@@ -78,12 +152,20 @@ let integrate ctx sw ?(by_sweep = false) task (v : Task_view.t) =
       let p = ctx.project in
       let ( let* ) = Result.bind in
       let swept = "Committed by the coalesce host's sweep (no session open): not at a turn's end, and not reviewed." in
+      let git args = Result.map_error git_said (ctx.git args) in
       let result =
-        let* _ = ctx.git [ "-C"; dir; "add"; "-A" ] in
+        let* () =
+          match look ctx repo task dir with
+          | Ok Its_branch -> Ok ()
+          | Ok Detached -> Error "It is on no branch (a detached HEAD: a rebase or a bisect not ended, or a commit checked out)."
+          | Ok (Another h) -> Error (on_another task dir h)
+          | Error why -> Error why
+        in
+        let* _ = git [ "-C"; dir; "add"; "-A" ] in
         let staged = Result.is_error (ctx.git [ "-C"; dir; "diff"; "--cached"; "--quiet" ]) in
         let* _ =
           if staged then
-            ctx.git
+            git
               [
                 (* The agent as the author: --author, since GIT_AUTHOR_* in
                    the host's environment (a sandbox's, say) would win over
@@ -98,20 +180,20 @@ let integrate ctx sw ?(by_sweep = false) task (v : Task_view.t) =
         (* The head's full name (coalesce-e8 on 04fd0b66): a short one's
            length grows with the repository, so a link written with it
            would stop matching the same commit. *)
-        let* sha = ctx.git [ "-C"; dir; "rev-parse"; "HEAD" ] in
-        let* count = to_merge ctx repo task in
+        let* sha = git [ "-C"; dir; "rev-parse"; "HEAD" ] in
+        let* count = Result.map_error git_said (to_merge ctx repo task) in
         Ok (String.trim sha, count)
       in
       match result with
-      | Error e ->
-          ctx.log (Printf.sprintf "%s: cannot commit the work: %s" (Id.to_string task) (Log_text.shown ~max:1000 e));
+      | Error why ->
+          ctx.log (Printf.sprintf "%s: cannot commit the work: %s" (Id.to_string task) (Log_text.shown ~max:1000 why));
           if not (Hashtbl.mem sw.failed task) then begin
             Hashtbl.replace sw.failed task ();
             ignore
               (errors ctx "note"
                  (C.As_host.post ctx.poster p (Entry.Task task) Note
-                    (Printf.sprintf "**Integration failed:** the work in %s could not be committed on %s. Git said:\n\n%s\n\nThe host tries again; this is said once while it runs."
-                       dir (branch task) (indented (Log_text.bounded ~max:1000 e)))))
+                    (Printf.sprintf "**Integration failed:** the work in %s could not be committed on %s. %s\n\nThe host tries again; this is said once while it runs."
+                       dir (branch task) why)))
           end
       | Ok (_, 0) ->
           Hashtbl.remove sw.failed task;
@@ -133,15 +215,19 @@ let integrate ctx sw ?(by_sweep = false) task (v : Task_view.t) =
                      (branch task) n (if n = 1 then "" else "s") (String.sub sha 0 (min 12 (String.length sha))) dir repo (branch task) (branch task)))))
 
 (* Something for the sweep to integrate: a worktree not clean, or commits
-   to merge at a head the task does not link. [Error]: git could not tell
-   (integrated, which says the failure). *)
+   to merge at a head the task does not link. [Error]: git could not tell,
+   or the path is not the repository's worktree (integrated, which says the
+   failure). *)
 let needs_integration ctx repo task (v : Task_view.t) =
   let dir = worktree ctx task in
   let ( let* ) = Result.bind in
+  let* checked_out = look ctx repo task dir in
   let* status = ctx.git [ "-C"; dir; "status"; "--porcelain" ] in
   if String.trim status <> "" then Ok true
   else
-    let* sha = ctx.git [ "-C"; dir; "rev-parse"; "HEAD" ] in
+    (* The branch's head, whatever is checked out: a worktree switched to
+       another branch after its integration is settled all the same. *)
+    let* sha = ctx.git [ "-C"; repo; "rev-parse"; "--verify"; "refs/heads/" ^ branch task ] in
     let head = String.trim sha and prefix = branch task ^ "@" in
     (* Linked at this head: a link naming it in full, or by a short name
        written before (board data is live: an old link still reads). *)
@@ -153,6 +239,7 @@ let needs_integration ctx repo task (v : Task_view.t) =
       Code.commit_name named && String.starts_with ~prefix:named head
     in
     if List.exists linked v.task.links then Ok false
+    else if checked_out <> Its_branch then Ok true (* refused by [integrate], and said: its agent may have committed there *)
     else Result.map (fun n -> n > 0) (to_merge ctx repo task)
 
 let sweep ctx sw ~registered =
@@ -194,7 +281,7 @@ let agents ctx sw ~protocol link : Agents.t =
     owed_in = (fun _ -> Ok ());
     relink = ignore;
     idle = (fun _ ~channel:_ -> `Not_idle);
-    workdir = workdir ctx;
+    workdir = workdir ctx sw;
     after_turn = ignore;
     finished = (fun s v -> exclusive sw s.task (fun () -> integrate ctx sw s.task v));
     exclusive = { run = (fun task f -> exclusive sw task f) };

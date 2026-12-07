@@ -32,7 +32,7 @@ type t = {
       (** whether nothing of the agent on [channel] runs, for the task's
           sandbox, read now ({!Attach_links.idle}); always [`Not_idle]
           without sandboxes *)
-  workdir : Id.t -> (string, string) result;  (** a session's working directory *)
+  workdir : Id.t -> (string, string) result;  (** a session's working directory; [Error]: none now, already said, to try again *)
   after_turn : Sessions.session -> unit;  (** after each turn (the exports) *)
   finished : Sessions.session -> Task_view.t -> unit;  (** once its task is done (the integration) *)
   exclusive : exclusive;  (** a session registers inside it (Runner.register) *)

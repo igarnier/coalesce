@@ -73,6 +73,8 @@ let start_session t task ~acks =
   match Host_ctx.errors t.base "task" (C.task t.base.client p task) with
   | None -> Runner.ack t.runner acks
   | Some v when not (Handle.equal v.task.owner t.base.me) -> Runner.ack t.runner acks
+  (* Over since a start held below. *)
+  | Some v when not (Owed.open_ v) -> Runner.ack t.runner acks
   | Some v -> (
       let claimed =
         match (Task.status v.task) with
@@ -82,9 +84,8 @@ let start_session t task ~acks =
       if not claimed then Runner.ack t.runner acks
       else
         match ((t.agents ()).workdir task, (t.agents ()).link_for task) with
-        | Error e, _ ->
-            t.base.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
-            Runner.ack t.runner acks
+        (* Said by [workdir]; tried again, for a person to put it right. *)
+        | Error _, _ -> List.iter (fun id -> Runner.hold t.runner id) acks
         | _, None ->
             t.base.log (Printf.sprintf "%s: no agent to run it now" (Id.to_string task));
             List.iter (fun id -> Runner.hold t.runner id) acks
@@ -285,11 +286,21 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
   let feedback = if prompt = None && (t.agents ()).link_for task <> None then Waiting.take t.waiting task else None in
   let prompt = match feedback with Some _ -> feedback | None -> prompt in
   let previous = Option.map (fun (l : Hosted.line) -> (l :> string)) v.task.hosted.session in
+  (* Not now, for want of a working directory or of its agent, gone at the
+     opening: the notifications are held, the feedback taken above put back,
+     and a resume asked for, unless the held notifications bring one. The
+     retry loop tries again at its own pace (15 s, or an agent reachable):
+     never woken from here, or an agent that goes at each opening would be
+     tried without a pause (17sz80q9). *)
+  let later () =
+    List.iter (fun id -> Runner.hold t.runner id) acks;
+    Option.iter (Waiting.put_back t.waiting task) feedback;
+    if acks = [] || feedback <> None then Waiting.want_resume t.waiting task;
+    None
+  in
   match ((t.agents ()).workdir task, (t.agents ()).link_for task) with
-  | Error e, _ ->
-      t.base.log (Printf.sprintf "%s: no working directory: %s" (Id.to_string task) e);
-      Runner.ack t.runner acks;
-      None
+  (* Said by [workdir]. *)
+  | Error _, _ -> later ()
   | _, None ->
       (* No agent now (its sandbox is not running): the notifications stay
          in the inbox for a later look. *)
@@ -361,17 +372,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
         | `Failed Refused | `None -> (Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"", true)
       in
       match session with
-      | Error Gone ->
-          (* As without an agent: the notifications are held, the feedback
-             taken above put back, and a resume asked for, unless the held
-             notifications bring one. The retry loop tries again at its own
-             pace (15 s, or an agent reachable): never woken from here, or an
-             agent that goes at each opening would be tried without a pause
-             (17sz80q9). *)
-          List.iter (fun id -> Runner.hold t.runner id) acks;
-          Option.iter (Waiting.put_back t.waiting task) feedback;
-          if acks = [] || feedback <> None then Waiting.want_resume t.waiting task;
-          None
+      | Error Gone -> later ()
       | Error Refused ->
           Runner.ack t.runner acks;
           None

@@ -1546,7 +1546,14 @@ instruction to work on it; questions and answers go through the board
   the caller (`<handle>`, `<handle>@coalesce`), so its commits are its own.
 - **Sessions:** one ACP session per task. It works in a git worktree of
   `--repo` on branch `coalesce/<task>` (default location `<repo>.worktrees/<task>`),
-  or in the host's directory without `--repo`. The session id is recorded
+  or in the host's directory without `--repo`. What is already at that
+  path is used only if it is a worktree of `--repo`, at its top, on that
+  branch or with a detached `HEAD` (a rebase cut off by the host's stop).
+  Otherwise (another repository's worktree, another branch, a plain
+  directory, also one inside the repository), or if the worktree cannot be
+  made, the host changes nothing there, says why on the task (once for each
+  reason while it runs, until the path is accepted) and tries again: the
+  session starts once the path is right. The session id is recorded
   in the task's typed value, its `session` (`set_session`, O14; 80f2dfbq
   B5b: the field `host.acp.session`, the record until then, is read for
   nothing, so a task carrying only it is not resumed from it), before the
@@ -1635,7 +1642,10 @@ instruction to work on it; questions and answers go through the board
   the head's full name; one written before with a short name still reads
   as linking the head it names),
   posts a note saying how to review and merge it, and ends the session.
-  Merging stays with humans. Without `--repo`, nothing is committed.
+  Merging stays with humans. Without `--repo`, nothing is committed. Nor is
+  anything unless the path is that worktree with `coalesce/<task>` checked
+  out: another branch, or a detached `HEAD`, is a failure, said as below. A
+  clean worktree switched elsewhere once the branch's head is linked is not.
   **A done task of the host's with no session open has its worktree
   committed and its branch head linked, or its failure said once per
   run, as of the sweep's last look at it** (vaz0thbc; that look is at the

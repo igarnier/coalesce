@@ -32,7 +32,7 @@ type ctx = {
 
 (** The sweep's memory, a run's: the tasks' locks, the tasks found settled
     (by their etag: any change to the task looks again, as does a new
-    run), the failures said. *)
+    run), the failures said, and the paths refused to a session. *)
 type sweep
 
 val sweep_state : unit -> sweep
@@ -40,13 +40,23 @@ val sweep_state : unit -> sweep
 (** One pass: each done task of ours with a worktree, not settled at its
     etag and with no session [registered], integrated if it has something
     to integrate (a worktree not clean, or commits to merge at a head the
-    task does not link); a pass over 10 s is logged. *)
+    task does not link), or its path refused, which is said (another
+    repository's, a plain directory, another branch checked out: the last
+    not once the branch's head is linked and the worktree clean); a pass over 10 s is logged. *)
 val sweep : ctx -> sweep -> registered:(Coalesce_core.Id.t -> bool) -> unit
 
 (** The local agent's place, for its one [link]: every task's session on
     it, in its worktree, integrated once done; no reviews (they need a
     sandbox holding the reviewed branch). *)
 val agents : ctx -> sweep -> protocol:(Coalesce_core.Id.t -> string) -> Sessions.link -> Agents.t
+
+(** The working directory of the task's session: its worktree, made, or
+    found at its path and checked (b7vre2z2): a worktree of this
+    repository, at its top, on the task's branch or detached. [Error]: what
+    is there is left as it is, and the reason said on the task, once for
+    each reason until a path is accepted; the caller tries again. (Exposed
+    for tests.) *)
+val workdir : ctx -> sweep -> Coalesce_core.Id.t -> (string, string) result
 
 (** The task's lock, as the sweep and a session's registration take it
     (for tests). *)
