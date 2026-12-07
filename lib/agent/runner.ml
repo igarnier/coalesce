@@ -597,7 +597,11 @@ let await_earlier_turns t ~timeout ~every =
   let until_idle task ~channel =
     let rec go last =
       Eio.Time.sleep t.ctx.clock every;
-      match (t.ctx.agents ()).idle task ~channel with
+      match
+        (* Without its link, neither its response nor its tool calls come. *)
+        (t.ctx.agents ()).relink task;
+        (t.ctx.agents ()).idle task ~channel
+      with
       | `Idle n when last = Some n -> ()
       | `Idle n -> go (Some n)
       | `Not_idle -> go None

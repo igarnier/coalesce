@@ -50,6 +50,11 @@ val create : ctx -> t
     seeded; {!ctx.on_attached} once reachable. *)
 val link_for : t -> Id.t -> Sessions.link option
 
+(** The task's link asked for again (an attach that failed, a link lost), in
+    the background as {!link_for}: if there is none, none is being attached,
+    and its sandbox runs now. *)
+val relink : t -> Id.t -> unit
+
 (** Whether nothing of the task's agent runs, read now from the control
     plane ({!Control_plane.busy}): [`Idle n] if its live link is on
     [channel] and the read says so, [n] the connection it was read on

@@ -192,6 +192,7 @@ let agents ctx sw ~protocol link : Agents.t =
     answers = false;
     link_for = (fun _ -> Some link);
     owed_in = (fun _ -> Ok ());
+    relink = ignore;
     idle = (fun _ ~channel:_ -> `Not_idle);
     workdir = workdir ctx;
     after_turn = ignore;

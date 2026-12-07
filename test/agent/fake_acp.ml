@@ -516,7 +516,25 @@ let () =
                 in
                 work ();
                 log "lingered"
-            | None -> ()
+            | None -> (
+                (* FAKE_ACP_THEN=post|permission: after complete, once the
+                   file FAKE_ACP_THEN_WHEN exists, a note posted, or a
+                   permission asked for a coalesce tool (q54awap0: made with
+                   no host attached). *)
+                match (Sys.getenv_opt "FAKE_ACP_THEN", Sys.getenv_opt "FAKE_ACP_THEN_WHEN") with
+                | Some what, Some file ->
+                    log "lingering";
+                    while not (Sys.file_exists file) do
+                      match read_line ~deadline:(Unix.gettimeofday () +. 0.1) () with
+                      | Some l -> !dispatch (Yojson.Safe.from_string l)
+                      | None -> ()
+                    done;
+                    log "then %s" what;
+                    if what = "post" then tool sid "post" (`Assoc [ ("kind", `String "note"); ("body", `String "Painted twice.") ])
+                    else
+                      let name = Option.value (Hashtbl.find_opt server_names sid) ~default:"coalesce" in
+                      log "late permission %s" (request_permission ~kind:"other" ~cut:false sid ("mcp__" ^ name ^ "__post"))
+                | _ -> ())
           end;
           if !failing then begin
             failing := false;

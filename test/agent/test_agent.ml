@@ -1091,6 +1091,10 @@ type fake = {
   mutable busy_route : bool;  (** the busy route exists (abscind since pt6w50dr) *)
   mutable on_busy : string -> unit;  (** called with the id after a busy read is answered *)
   mutable drop : string -> unit;  (** drops the connection of the host attached to a sandbox, by id *)
+  mutable refuse_attach : int;  (** the next attaches refused for good (409), so many *)
+  mutable lose_answer : string option;
+      (** the host's answers to the agent's requests that hold this text are
+          lost, as if it stopped before sending them *)
   mutable on_export : string -> unit;
       (** called with the id in an export, after its commitDirty commit and
           before the bundle: a turn racing it *)
@@ -1145,7 +1149,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; drop = ignore; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None; exit_ends = false } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; drop = ignore; refuse_attach = 0; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None; exit_ends = false } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1314,6 +1318,12 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           | Ok (W.Text t) ->
               let f = Yojson.Safe.from_string t in
               (match (Yojson.Safe.Util.member "seq" f, Yojson.Safe.Util.member "msg" f) with
+              | `Int _, (`Assoc _ as msg)
+                when member "method" msg = `Null
+                     && (match (fake.lose_answer, Hashtbl.find_opt a.pending (j (member "id" msg))) with
+                        | Some sub, Some line -> contains line sub
+                        | _ -> false) ->
+                  ()
               | `Int n, (`Assoc _ as msg) when n > a.last_host ->
                   a.last_host <- n;
                   (* An answer to one of the agent's requests. *)
@@ -1558,6 +1568,10 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
               respond 409 (Some (`Assoc [ ("reason", `String "nothing_to_export") ]))
             else respond 400 (Some (`Assoc [ ("reason", `String "git"); ("error", `String "bad ref") ]))
           end)
+      | `GET, [ "v1"; "sandboxes"; id; "attach" ] when agent <> None && fake.refuse_attach > 0 ->
+          fake.refuse_attach <- fake.refuse_attach - 1;
+          fake.calls <- ("ATTACH refused " ^ id) :: fake.calls;
+          respond 409 (Some (`Assoc [ ("error", `String "refused by the test") ]))
       | `GET, [ "v1"; "sandboxes"; id; "attach" ] when agent <> None -> (
           match Http.Header.get (Http.Request.headers req) "sec-websocket-key" with
           | None -> respond 426 None
@@ -1676,6 +1690,29 @@ let test_volumes () =
   Alcotest.(check (list (pair string bool))) "none left" [] (vols mine);
   ignore fake
 
+
+(* A root with a session open, or an earlier run's turn awaited
+   ([attached]), its members only blocked: its sandbox stays, and none is
+   made for that (q54awap0). *)
+let test_attached_stays () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let pass attached = S.run ~attached:(fun _ -> attached) ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let before = create admin "before" in
+  let a = create admin ~owner:bob ~deps:[ before ] "a" in
+  let ka = "demo/" ^ Id.to_string a in
+  pass true;
+  Alcotest.(check (list string)) "blocked, no sandbox: none made" [] (keys fake);
+  ignore (ok (C.dep_rm admin "demo" ~dependent:a ~prereq:before));
+  pass false;
+  Alcotest.(check (list string)) "ready: made" [ ka ] (keys fake);
+  ignore (ok (C.dep_add admin "demo" ~dependent:a ~prereq:before));
+  pass true;
+  Alcotest.(check (list string)) "blocked again: stays" [ ka ] (keys fake);
+  Alcotest.(check bool) "running" false (is_suspended fake ka);
+  pass false;
+  Alcotest.(check (list string)) "nothing open or awaited: removed" [] (keys fake)
 
 (* 7b2 (80f2dfbq, model.md's A11): with [marks], a work sandbox that makes
    a new volume on a root with no mark writes its first mark first, clean
@@ -6947,68 +6984,106 @@ let test_host_reopened () =
 
 (* The agent completes its task, and the host stops while the turn still
    runs (849eb0c): the next host finds that turn awaited, for a task no
-   longer in progress (no session for it, nothing attaching), and must
-   push the work all the same, not wait for a turn nothing will end. *)
-let test_host_restart_after_complete () =
+   longer in progress (no session for it). It attaches all the same
+   (q54awap0), the turn ends, and only then is the work pushed, long before
+   the 30 minutes.
+   [`Linger]: the turn goes on by itself. [`Review]: the task in review, its
+   round not pushed (still to work on: attached to before q54awap0 too). [`Refused]: the first attaches refused. [`Call]: a note
+   posted with no host attached, answered by the next. [`Answer_lost]:
+   completed by the first host, whose answer never came. [`Permission]: a
+   permission asked for a coalesce tool: no session to know it by, rejected
+   after one wait for it. *)
+let test_host_restart_after_complete case () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let q = Filename.quote in
   let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
-  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
-  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
-  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
-  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let origin, _ = project_repository ~tmp admin in
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
-  let base, _, has = fake_host ~tmp () in
-  with_control ~agent:(base.argv, ("FAKE_ACP_LINGER", "6") :: base.env) ~workspaces @@ fun fake control ->
+  let base, lines, has = fake_host ~tmp () in
+  let go = Filename.concat tmp "go-on" in
+  let env =
+    match case with
+    | `Linger | `Review | `Refused -> [ ("FAKE_ACP_LINGER", "6") ]
+    | `Call -> [ ("FAKE_ACP_THEN", "post"); ("FAKE_ACP_THEN_WHEN", go) ]
+    | `Permission -> [ ("FAKE_ACP_THEN", "permission"); ("FAKE_ACP_THEN_WHEN", go) ]
+    | `Answer_lost -> []
+  in
+  with_control ~agent:(base.argv, env @ base.env) ~workspaces @@ fun fake control ->
+  let state_file = Filename.concat tmp "host-state.json" in
   let config =
     {
       base with
-      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. };
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file; follow = 1. };
       repo = None;
+      permissions = policy (if case = `Permission then `Auto else `Allow);
     }
   in
+  if case = `Review then ignore (ok (C.set_reviewers admin "demo" [ Handle.of_string_exn "ilias" ]));
+  if case = `Answer_lost then fake.lose_answer <- Some {|"name":"complete"|};
   Eio.Switch.run @@ fun sw ->
   let stop1, stopper1 = Eio.Promise.create () in
   run_host ~sw ~client:bob_c config stop1;
   let a = create admin "Paint the shed" ~owner:bob in
   let dir = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a) in
   eventually "the agent's question" (fun () -> has "begin");
-  answer admin a "Blue.";
-  let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
-  eventually "the permission question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (entries ()));
   sh (Printf.sprintf "cd %s && echo blue > colour && git add colour && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Paint" (q dir));
-  ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
-  (* Done (no reviewers), the turn still running: the host goes. *)
-  eventually "completed, the turn lingering" (fun () -> status admin a = "done" && has "lingering");
+  answer admin a "Blue.";
+  (* Completed, the turn still running: the host goes. *)
+  eventually "completed" (fun () -> status admin a = if case = `Review then "in_review" else "done");
+  if case <> `Answer_lost then eventually "the turn lingering" (fun () -> has "lingering");
   Alcotest.(check bool) "still in its turn" false (has "lingered");
   Eio.Promise.resolve stopper1 ();
   released admin bob;
+  Alcotest.(check bool) "nothing pushed" false (exported_typed admin a);
+  fake.lose_answer <- None;
+  if case = `Refused then fake.refuse_attach <- 2;
+  if case = `Call || case = `Permission then begin
+    Out_channel.with_open_bin go ignore;
+    eventually "its call, with no host" (fun () -> has "then ")
+  end;
+  let m = Watchdog.mark () in
+  let started = Unix.gettimeofday () in
   let stop2, stopper2 = Eio.Promise.create () in
-  (* Given up with its agent still in it: its sandbox is busy until it
-     ends, and a later pass exports (30 s apart by default). *)
-  run_host ~profile_interval:0.5 ~stale_timeout:4. ~sw ~client:bob_c config stop2;
-  eventually "the new host pushes the work" (fun () -> exported_typed admin a);
-  (* The awaited turn, with no session and nothing attaching, given up by
-     its own timer: its saved prompt cleared, for no later run to await. *)
-  let state_file = Filename.concat tmp "host-state.json" in
+  run_host ~sw ~client:bob_c config stop2;
+  eventually ~timeout:60. "the new host pushes the work" (fun () -> exported_typed admin a);
+  Alcotest.(check bool) "its turn ended by its response" true (Watchdog.said_since m "the turn an earlier run started ended (end_turn)");
+  (match case with
+  | `Linger | `Review -> Alcotest.(check bool) "not before its turn ended" true (has "lingered")
+  | `Refused ->
+      Alcotest.(check bool) "not before its turn ended" true (has "lingered");
+      Alcotest.(check int) "refused twice" 2 (List.length (List.filter (String.starts_with ~prefix:"ATTACH refused") fake.calls))
+  | `Call ->
+      Alcotest.(check int) "the note, once" 1 (List.length (entries_with admin a ~sub:"Painted twice."));
+      Alcotest.(check bool) "answered" false (has "tool post: ERROR")
+  | `Answer_lost ->
+      Alcotest.(check int) "answered, once" 1 (List.length (List.filter (fun l -> contains l "tool complete: ") (lines ())));
+      Alcotest.(check bool) "as completed" false (has "tool complete: ERROR")
+  | `Permission ->
+      Alcotest.(check bool) "rejected" true (has "late permission selected reject-once");
+      Alcotest.(check bool) "after one wait for its session (30 s), not two" true (Unix.gettimeofday () -. started < 55.));
   eventually "the saved prompt cleared" (fun () ->
       not (contains (In_channel.with_open_bin state_file In_channel.input_all) "\"prompt\""));
   let branch = "coalesce/" ^ Id.to_string a in
   Alcotest.(check bool) "on the repository" true
     (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify refs/heads/%s >/dev/null 2>&1" (q origin) branch) = 0);
-  eventually "removed once exported" (fun () -> not (List.mem_assoc ("demo/" ^ Id.to_string a) fake.sandboxes));
-  Alcotest.(check int) "pushed once" 1 (List.length (entries_with admin a ~sub:"The work is pushed"));
+  if case <> `Review then eventually "removed once exported" (fun () -> not (List.mem_assoc ("demo/" ^ Id.to_string a) fake.sandboxes));
+  (* Said after the typed work is written. *)
+  let said () = List.length (entries_with admin a ~sub:"The work is pushed") in
+  eventually "said" (fun () -> said () > 0);
+  Alcotest.(check int) "pushed once" 1 (said ());
+  Alcotest.(check int) "one session" 1 (List.length (List.filter (fun l -> contains l "session fake-") (lines ())));
   Eio.Promise.resolve stopper2 ()
 
 (* T1 of the review of 9b11876 (80f2dfbq, commit 3): a turn of an earlier
    run still going after a restart. The first host prompts; the turn
    lingers; the host stops. The second, in shadow, awaits that turn (its
    prompt saved before it was sent): a commit meanwhile, its passes see the
-   turn running and write no mark. (After the turn the second host exports
-   the task and removes its sandbox: the slot is compared again only by the
-   sweep, step 3.0's commit 7.) Both hosts write the typed value (B1a): the
-   second leaves the first's mark as it was, uncompared. *)
+   turn running and write no mark, and its sandbox is kept, however many
+   they are (q54awap0: removed after three, its agent cut off). After the
+   turn the second host exports the task, both commits, and removes its
+   sandbox. Both hosts write the typed value (B1a): the second leaves the
+   first's mark as it was, uncompared, until then. *)
 let test_shadow_restart () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let q = Filename.quote in
@@ -7020,7 +7095,7 @@ let test_shadow_restart () =
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
   let base, _, has = fake_host ~tmp () in
-  with_control ~agent:(base.argv, ("FAKE_ACP_LINGER", "8") :: base.env) ~workspaces @@ fun _fake control ->
+  with_control ~agent:(base.argv, ("FAKE_ACP_LINGER", "8") :: base.env) ~workspaces @@ fun fake control ->
   let config =
     { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None }
   in
@@ -7047,8 +7122,15 @@ let test_shadow_restart () =
   run_host ~profile_interval:0.5 ~stale_timeout:30. ~sw ~client:bob_c config stop2;
   (* The turn still awaited: a commit by it, and passes, no mark. *)
   sh (Printf.sprintf "cd %s && echo red > door && git add door && git -c user.name=bob -c user.email=bob@coalesce commit -q -m Door" (q dir));
-  eventually "the shadow pass sees the earlier run's turn" (fun () -> Watchdog.said_since since "a turn running: not compared");
+  eventually "the passes see the earlier run's turn" (fun () -> Watchdog.said_since since "its status not read 3 passes (busy: a turn or a process running)");
   Alcotest.(check bool) "an earlier run's turn awaited: the mark as it was" true (mark () = first);
+  let removed () = List.exists (String.starts_with ~prefix:"DELETE") fake.calls in
+  eventually "its turn over" (fun () -> has "lingered" || removed ());
+  Alcotest.(check bool) "its agent left to end it" true (has "lingered");
+  eventually "exported" (fun () -> exported_typed admin a);
+  Alcotest.(check int) "both commits" 0
+    (Sys.command (Printf.sprintf "test \"$(git -C %s log --format=%%s main..refs/heads/coalesce/%s | tr '\\n' ' ')\" = 'Door Paint '" (q origin) (Id.to_string a)));
+  eventually "removed then" removed;
   Eio.Promise.resolve stopper2 ()
 
 (* 7b (H4): a host whose lease renewal is refused with a 409 stops at
@@ -13063,6 +13145,7 @@ let () =
           Alcotest.test_case "a local host's command" `Quick test_local_command;
           Alcotest.test_case "lifecycle against a fake control plane" `Quick test_sandboxes;
           Alcotest.test_case "volumes, listed" `Quick test_volumes;
+          Alcotest.test_case "attached: its sandbox stays, none made (q54awap0)" `Quick test_attached_stays;
           Alcotest.test_case "a new work volume marked first (7b2, A11)" `Quick test_create_marks_first;
           Alcotest.test_case "agent sandboxes holds the lease (7b2)" `Quick test_sandboxes_lease;
           Alcotest.test_case "agent attach marks first (7b2b)" `Quick test_attach_marks_first;
@@ -13108,7 +13191,12 @@ let () =
           Alcotest.test_case "the code in, without a forge" `Quick (host_code ~forge:false);
           Alcotest.test_case "a push that may pass, pending" `Quick test_host_push_pending;
           Alcotest.test_case "the code in, done, across a restart" `Quick (host_code ~forge:false ~reviewers:false);
-          Alcotest.test_case "restart after complete, mid-turn" `Quick test_host_restart_after_complete;
+          Alcotest.test_case "restart after complete, mid-turn" `Quick (test_host_restart_after_complete `Linger);
+          Alcotest.test_case "restart after complete: in review" `Quick (test_host_restart_after_complete `Review);
+          Alcotest.test_case "restart after complete: attaches refused" `Quick (test_host_restart_after_complete `Refused);
+          Alcotest.test_case "restart after complete: a call with no host" `Quick (test_host_restart_after_complete `Call);
+          Alcotest.test_case "restart after complete: its answer lost" `Quick (test_host_restart_after_complete `Answer_lost);
+          Alcotest.test_case "restart after complete: a permission, no session" `Quick (test_host_restart_after_complete `Permission);
           Alcotest.test_case "work already pushed, taken over" `Quick test_host_takes_over;
           Alcotest.test_case "the head the board says was pushed" `Quick test_pushed_head;
           Alcotest.test_case "what became of the earlier work" `Quick test_earlier_work;

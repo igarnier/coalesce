@@ -524,7 +524,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
             ~log:(fun m -> log ("sandboxes: " ^ m))
             ~busy:(fun r ->
               may_be_in_turn r)
-            ~attached:(fun r -> on_root r (fun _ -> true))
+            (* A turn an earlier run left running, too (q54awap0): on a done
+               task no session is open, and [keep] lets go of a sandbox read
+               busy three passes in a row: its agent, removed mid-turn. *)
+            ~attached:(fun r -> on_root r (fun _ -> true) || stale_turn_in r)
             ~code:(fun () -> !has_code ()) ~push
             ~ended:(fun v ->
               let given_up kind = match Visits.owed ~me:me.handle kind v with Some o -> Visit_end.given_up t.visit_end o | None -> false in
@@ -845,6 +848,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
           answers = true;
           link_for = Attach_links.link_for links;
           owed_in = Attach_links.owed_in links;
+          relink = Attach_links.relink links;
           idle = Attach_links.idle links;
           workdir = (fun _ -> Ok "/workspace");
           after_turn = (fun _ -> poke_shadow ());

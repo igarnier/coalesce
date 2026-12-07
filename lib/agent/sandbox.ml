@@ -112,7 +112,7 @@ type t = {
   control : control;
   me : Handle.t;
   busy : Id.t -> bool;  (** a session in a turn: not suspended meanwhile *)
-  attached : Id.t -> bool;  (** a session open on it: not removed meanwhile *)
+  attached : Id.t -> bool;  (** a session open on it, or an earlier run's turn awaited in it: not removed meanwhile *)
   code : unit -> bool;
       (** the project has code the host pushes: a done task's sandbox stays
           until its work is exported *)
@@ -1222,11 +1222,17 @@ type desired_state = {
 let desired ?(shadow_hold = fun _ -> false) ?sweep ~me ~busy ~attached ~ended ~expects_push ~code idx records =
   (* The pass's index: every workstream question over its views. *)
   let views = Workstreams.views idx in
+  let exists s = List.exists (fun r -> Sandbox_rules.slot_of r = Some s) records in
   (* One sandbox per workstream, keyed by its root; a sandbox whose
-     root's session is still open stays, even with nothing open left. *)
+     root's session is still open, or in which an earlier run's turn is
+     awaited, stays, even with nothing open left. Stays: none is made for
+     that alone (the turn is awaited up to 30 minutes, its sandbox gone or
+     not). *)
   let wanted =
     List.map
-      (fun (r, members) -> (Sandbox_rules.work r, desired_ws ~busy:(busy r) ~attached:(attached r) ~me members))
+      (fun (r, members) ->
+        let slot = Sandbox_rules.work r in
+        (slot, desired_ws ~busy:(busy r) ~attached:(attached r && exists slot) ~me members))
       (workstreams idx)
   in
   (* The visits (SPEC §10.4, Reviews; Questions on others' tasks): a
@@ -1273,7 +1279,6 @@ let desired ?(shadow_hold = fun _ -> false) ?sweep ~me ~busy ~attached ~ended ~e
      last turn with nothing of this host's left to write, export or mark),
      whatever today's rule wants of it. SH-2: the sweep's slot is made, on
      its kept volume, to be read. *)
-  let exists s = List.exists (fun r -> Sandbox_rules.slot_of r = Some s) records in
   let tasks =
     List.map (fun ((s : Sandbox_rules.slot), d) -> if s.purpose = Work && shadow_hold s.task && exists s then (s, Running) else (s, d)) tasks
     @ List.filter_map

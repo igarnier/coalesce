@@ -133,18 +133,26 @@ let purpose ctx task = purpose_in ~expects_push:ctx.expects_push ~me:ctx.me (ctx
    desired state says; a visit's, while owed (its purpose says so). *)
 let should_run ctx task (purpose : Sessions.kind) =
   match purpose with
+  (* A turn in it, this run's or an earlier one's still awaited, whatever
+     its tasks' status (done: q54awap0): the agent's coalesce tools go
+     through the host, so without a link a call of one never ends, nor its
+     turn. *)
+  | Own when ctx.may_be_in_turn task -> true
   | Own -> (
       match List.assoc_opt task (Sandbox_rules.workstreams (index ctx)) with
-      | Some members -> Sandbox_rules.desired_ws ~busy:(ctx.may_be_in_turn task) ~me:ctx.me members = Sandbox_rules.Running
+      | Some members -> Sandbox_rules.desired_ws ~me:ctx.me members = Sandbox_rules.Running
       | None -> false)
   | Review | Answer -> true
+
+(* Running only: creating, paused, or a state not known, is not it; nor is
+   a sandbox of another purpose for the task. *)
+let fits purpose (r : Control_plane.record) = Control_plane.State.is_running r.state && purpose_of r = purpose
 
 (* The task's sandbox for [purpose], once running, if it should run: waits
    a while for the reconciler to create it (a sandbox of another purpose
    for the task is not it). *)
 let running ctx task purpose =
-  (* Running only: creating, paused, or a state not known, is waited for. *)
-  let fits (r : Control_plane.record) = Control_plane.State.is_running r.state && purpose_of r = purpose in
+  let fits = fits purpose in
   let rec wait n =
     match sandboxes ctx task with
     | Ok rs when List.exists fits rs -> List.find_opt fits rs
@@ -586,6 +594,18 @@ let link_for t task =
                 `Stop_daemon)
           end;
           None)
+
+(* Only for a sandbox the listing shows running: [running] waits two minutes
+   for one that is not, which asked for at each look would never stop. *)
+let relink t task =
+  match slot_for t.ctx task with
+  | None -> ()
+  | Some ((purpose, root) as slot) ->
+      let live = match Hashtbl.find_opt t.links slot with Some l -> l.alive | None -> false in
+      if not (live || Hashtbl.mem t.attaching slot) then (
+        match sandboxes t.ctx root with
+        | Ok rs when List.exists (fits purpose) rs -> ignore (link_for t task)
+        | Ok _ | Error _ -> ())
 
 (* The sandbox is the one the prompt went to only if its link is on that
    prompt's channel: the slot is the task's now, and may have changed. The

@@ -1606,10 +1606,14 @@ instruction to work on it; questions and answers go through the board
     handles them again only if the turn was lost (another agent, the
     timeout, or an idle agent with no response, below).
     The new host awaits that turn whether or not a session for its task
-    resumes. It asks for the sandbox's link (only if that sandbox should
-    run), and gives the turn up after 30 minutes. Once the turn has ended,
-    the host forgets its prompt, so a later restart does not await it
-    again.
+    resumes. It attaches to the sandbox, also when the task is done or in
+    review by then: the agent's coalesce tools go through the host, so a
+    call it made meanwhile is answered only then, and its turn can end. It
+    asks for the link again while it has none and the sandbox runs, keeps
+    that sandbox meanwhile, and gives the turn up after 30 minutes. With no session on such a task, a
+    permission request the policy does not simply allow is rejected. Once
+    the turn has ended, the host forgets its prompt, so a later restart
+    does not await it again.
     The response may never come: the earlier host received it and stopped
     before recording it, or stopped before sending the prompt it had
     recorded. So the new host also asks the control plane, every 15

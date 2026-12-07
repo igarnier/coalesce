@@ -100,8 +100,8 @@ val drop_kept : t -> Id.t -> unit
 type earlier_end = [ `Response | `Lost | `Idle ]
 
 (** At start: each turn the saved state has in flight, awaited by an owner
-    of its own that asks for its link, looks every [every] seconds whether
-    its agent is idle ({!Agents.t}'s [idle], twice in a row), and gives it
+    of its own that asks for its link, looks every [every] seconds (the link
+    asked for again if there is none) whether its agent is idle ({!Agents.t}'s [idle], twice in a row), and gives it
     up after [timeout]. *)
 val await_earlier_turns : t -> timeout:float -> every:float -> unit
 

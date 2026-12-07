@@ -134,11 +134,14 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
         session (n - 1)
     | None, _ -> None
   in
+  (* Looked for once: with no session (an earlier run's turn on a task done
+     or in review), the agent waits for it once, then is refused. *)
+  let session = lazy (session 60) in
   (* Only a title that could name one of ours waits for its session. *)
   let own =
     p.tool_kind = Acp.Tool_kind.Other
     && String.starts_with ~prefix:"mcp__coalesce_" p.title
-    && own_tool (Option.bind (session 60) (fun (s : Sessions.session) -> s.tools)) p
+    && own_tool (Option.bind (Lazy.force session) (fun (s : Sessions.session) -> s.tools)) p
   in
   if own then pick [ Acp.Option_kind.Allow_once; Allow_always ]
   else
@@ -148,7 +151,7 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
     | `Auto -> (
         (* In a sandbox with an allow-list, the agent's work stays there
            until the host exports it: no approval (SPEC §10.4). *)
-        match session 60 with
+        match Lazy.force session with
         | Some s when s.link.confined ->
             t.log (Printf.sprintf "%s: allowed (sandbox with an allow-list): %s" (Id.to_string s.task) (Log_text.shown p.title));
             `Allow
@@ -158,7 +161,7 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
   | `Allow -> pick [ Acp.Option_kind.Allow_once; Allow_always ]
   | `Deny -> reject ()
   | `Ask -> (
-      match session 60 with
+      match Lazy.force session with
       | None -> reject ()
       | Some s ->
           Sessions.permission_lock s @@ fun () -> (
