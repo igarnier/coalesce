@@ -1671,10 +1671,11 @@ instruction to work on it; questions and answers go through the board
     review by then: the agent's coalesce tools go through the host, so a
     call it made meanwhile is answered only then, and its turn can end. It
     asks for the link again while it has none and the sandbox runs, keeps
-    that sandbox meanwhile, and gives the turn up after 30 minutes. With no
-    session on such a task, a permission request the policy does not simply
-    allow is rejected. Once the turn has ended, the host forgets its prompt, so a later restart
-    does not await it again.
+    that sandbox meanwhile, and gives the turn up once its agent has not
+    been known to be in a turn for 30 minutes (below). With no session on such
+    a task, a permission request the policy does not simply allow is
+    rejected. Once the turn has ended, the host forgets its prompt, so a
+    later restart does not await it again.
     The response may never come: the earlier host received it and stopped
     before recording it, or stopped before sending the prompt it had
     recorded. So the new host also asks the control plane, every 15
@@ -1687,6 +1688,14 @@ instruction to work on it; questions and answers go through the board
     so the agent may be told something twice, and nothing is lost. An
     answer that cannot tell ends nothing, nor does a process the agent left
     running: the 30 minutes remain.
+    The same answer says whether the agent is in a turn
+    (`activity.turnInProgress`: a prompt its relay forwarded and has not seen
+    answered). While it does, on that connection, the 30 minutes start again
+    (6wgzqw9w): a long turn, or one that waits for a permission, is not given
+    up, as no ordinary turn is. They are for an agent out of reach, or of
+    which nothing is known. It is the agent's, not a session's: a turn whose
+    response is lost may be found over only after those of the other tasks in
+    its sandbox.
 - **Integration** (local mode; with sandboxes, *Code out* below): after
   each turn the host looks at the session's task.
   Once it is done (`eff = done`, including through subtasks), the host
@@ -2532,9 +2541,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   - Coalesce tools are offered only over ACP. A sandbox cannot reach the
     host's HTTP endpoint.
 - **When the agent goes** (exit frame, refusal, or the sandbox suspended
-  or removed; a link only lost is below): its session ends. Notifications for the task that come
-  meanwhile are held, without being acknowledged, and handled again every
-  15 seconds.
+  or removed; a link only lost is below): its session ends. Notifications
+  for the task that come meanwhile are held, without being acknowledged, and
+  handled again every 15 seconds.
   - Once the sandbox runs again, the session resumes, as after a restart
     (*Restarts*): `session/resume` or else `session/load` when the agent
     supports them, otherwise a new session told to read the task's log.
@@ -2567,8 +2576,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     that answer is used. A new request, with another id, always gets its
     own question, even with the same choices. The end comes as the response to
     the earlier host's prompt, an id of an earlier epoch, which the relay
-    delivers to the new host. It also ends if the agent goes, or after 30
-    minutes.
+    delivers to the new host. It also ends if the agent goes, is found idle,
+    or has not been known to be in a turn for 30 minutes (*A restart in a
+    turn*, above).
   - Then the session goes on as after any turn.
   - Another channel means another agent: the recorded turn is over.
 - **A link lost in the middle of a turn:** the agent goes when it exits,
@@ -2579,7 +2589,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   may still be in its turn. So the turn is awaited as after a restart, whether
   an earlier run started it (fgrk1yre) or this one (tdqbpbdv).
   - The link is asked for again. The 30 minutes are counted from the loss, or
-    from the host's start for an earlier run's turn.
+    from the host's start for an earlier run's turn, and from the last time
+    the agent was known to be in a turn since.
   - Its session ends with the link, its transcript saved, but nothing is
     recorded as over: its prompt stays in the state file, what it delivered
     stays out of the inbox, and on the next link the session is registered in

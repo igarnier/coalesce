@@ -28,9 +28,9 @@ type t = {
   relink : Id.t -> unit;
       (** the task's link asked for again, if there is none and its sandbox
           runs ({!Attach_links.relink}); nothing without sandboxes *)
-  idle : Id.t -> channel:string -> [ `Idle of int | `Not_idle ];
-      (** whether nothing of the agent on [channel] runs, for the task's
-          sandbox, read now ({!Attach_links.idle}); always [`Not_idle]
+  idle : Id.t -> channel:string -> [ `Idle of int | `In_turn | `Not_idle ];
+      (** whether nothing of the agent on [channel] runs, or it is in a turn,
+          for the task's sandbox, read now ({!Attach_links.idle}); always [`Not_idle]
           without sandboxes *)
   workdir : Id.t -> (string, string) result;  (** a session's working directory; [Error]: none now, already said, to try again *)
   after_turn : Sessions.session -> unit;  (** after each turn (the exports) *)

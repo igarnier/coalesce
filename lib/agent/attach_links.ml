@@ -648,7 +648,8 @@ let idle t task ~channel =
           match Attach.connection a with
           | None -> `Not_idle
           | Some n -> (
-              match Control_plane.busy t.ctx.control id with
-              | `Busy (Some false) when Attach.connection a = Some n -> `Idle n
-              | `Busy _ | `Not_found | `Failed _ -> `Not_idle))
+              match Control_plane.activity t.ctx.control id with
+              | `Activity { busy = Some false; _ } when Attach.connection a = Some n -> `Idle n
+              | `Activity { in_turn = Some true; _ } when Attach.connection a = Some n -> `In_turn
+              | `Activity _ | `Not_found | `Failed _ -> `Not_idle))
       | _ -> `Not_idle)

@@ -84,8 +84,9 @@ val agent_lines : ?prefix:string -> (string -> unit) -> string -> unit
     exiting): its lease taken and renewed, its sandboxes reconciled (with
     sandboxes), its notifications handled (long-polled, held ones retried),
     its profile followed. [stale_timeout]: how long a turn left running, by
-    an earlier run or on a link lost since, is awaited (default 30 minutes). [stale_every]: how often
-    its agent is looked at meanwhile, to give it up sooner once idle
+    an earlier run or on a link lost since, is awaited while its agent is not
+    known to be in a turn (default 30 minutes, 6wgzqw9w). [stale_every]: how
+    often its agent is looked at meanwhile, to give it up sooner once idle
     (default 15 s, p313z66r). [push_wait]: how long a
     review waits for its round's push before the host says so (default 30
     minutes, e576j2md). [git_ceiling]: the longest a git command of the

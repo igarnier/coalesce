@@ -1083,6 +1083,7 @@ type fake = {
   mutable refuse_put : string list;  (** keys whose next create is refused (once per occurrence), nothing made *)
   mutable busy : (string * Yojson.Safe.t) list;  (** a sandbox's busy answer, by id; when absent, whether its agent is in a turn ([prompts]) *)
   mutable busy_route : bool;  (** the busy route exists (abscind since pt6w50dr) *)
+  mutable activity : [ `As_it_is | `Process | `Unsaid ];  (** why an agent is busy, in its busy answers: as it is, a process that it left, or not said *)
   mutable on_busy : string -> unit;  (** called with the id after a busy read is answered *)
   mutable drop : string -> unit;  (** drops the connection of the host attached to a sandbox, by id *)
   mutable remove : string -> unit;  (** a sandbox removed by hand, by id: its connection dropped, with no word of its agent's end *)
@@ -1145,7 +1146,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; drop = ignore; remove = ignore; refuse_attach = 0; refuse_exited = false; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None; exit_ends = false } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; activity = `As_it_is; on_busy = ignore; drop = ignore; remove = ignore; refuse_attach = 0; refuse_exited = false; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None; exit_ends = false } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1440,7 +1441,15 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           fake.calls <- ("BUSY " ^ id) :: fake.calls;
           let in_turn = match Hashtbl.find_opt agents id with Some a -> Hashtbl.length a.prompts > 0 | None -> false in
           let b = Option.value (List.assoc_opt id fake.busy) ~default:(`Bool in_turn) in
-          let r = respond 200 (Some (`Assoc [ ("busy", b); ("activity", `Null) ])) in
+          (* As abscind's: what makes it busy, if not its turn, is a process. *)
+          let activity =
+            match b with
+            | `Bool b when fake.activity <> `Unsaid ->
+                let turn = b && in_turn && fake.activity = `As_it_is in
+                `Assoc [ ("turnInProgress", `Bool turn); ("terminals", `Int 0); ("processes", `Int (if b && not turn then 1 else 0)) ]
+            | _ -> `Null
+          in
+          let r = respond 200 (Some (`Assoc [ ("busy", b); ("activity", activity) ])) in
           fake.on_busy id;
           r
       | `PUT, [ "v1"; "sandboxes"; key ] when List.mem key fake.refuse_put ->
@@ -10946,7 +10955,9 @@ let test_gone_in_first_prompt ~restart () =
   let a = create admin "Paint the shed" ~owner:bob in
   eventually "its first prompt, taken in silence" (fun () -> begins () = 1);
   stop ();
-  (* That turn given up, and the notification with it. *)
+  (* That turn given up, its agent not known to be in it, and the notification
+     with it. *)
+  fake.activity <- `Unsaid;
   let m = Watchdog.mark () in
   let stop = run ~stale_timeout:1. () in
   eventually "given up" (fun () -> Watchdog.said_since m "did not end; given up");
@@ -11423,7 +11434,7 @@ type opening_rig = {
   connect : ?root:Id.t -> string -> Coalesce_agent.Sessions.link * (Coalesce_agent.Sessions.ending -> unit);
       (** another link to that agent, on that channel, the one asked for from
           now on; and its end, as the host sees it *)
-  idle_now : bool ref;  (** what its control plane says of the agent *)
+  agent_now : (unit -> [ `Idle of int | `In_turn | `Not_idle ]) ref;  (** what its control plane says of the agent *)
   ack_waits : unit Eio.Promise.t option ref;  (** what an acknowledgement waits for *)
 }
 
@@ -11433,7 +11444,7 @@ let opening_rig ?(opening_wait = Coalesce_agent.Starts.opening_wait) ?(awaits = 
   let member k = function `Assoc l -> Option.value (List.assoc_opt k l) ~default:`Null | _ -> `Null in
   let model = ref None and asked_model = ref false and earlier = ref ignore and after_turn = ref ignore and finished = ref ignore and prompts = ref [] in
   let acked = ref [] and fatal = ref (fun _ -> false) and new_waits = ref None and opened = ref 0 in
-  let answering = ref true and idle_now = ref false and ack_waits = ref None in
+  let answering = ref true and agent_now = ref (fun () -> `Not_idle) and ack_waits = ref None in
   let option current =
     `List
       [
@@ -11494,7 +11505,7 @@ let opening_rig ?(opening_wait = Coalesce_agent.Starts.opening_wait) ?(awaits = 
   let agents : A.Agents.t =
     {
       protocol = (fun _ -> "THE PROTOCOL"); reviews = visits; answers = visits; link_for = (fun _ -> Some !current); owed_in = (fun _ -> Ok ()); relink = ignore;
-      idle = (fun _ ~channel:_ -> if !idle_now then `Idle 1 else `Not_idle); workdir = (fun _ -> Ok tmp); after_turn = (fun _ -> !after_turn ()); finished = (fun _ _ -> !finished ()); exclusive = { run = (fun _ f -> f ()) };
+      idle = (fun _ ~channel:_ -> !agent_now ()); workdir = (fun _ -> Ok tmp); after_turn = (fun _ -> !after_turn ()); finished = (fun _ _ -> !finished ()); exclusive = { run = (fun _ f -> f ()) };
     }
   in
   let agents () = agents in
@@ -11532,7 +11543,7 @@ let opening_rig ?(opening_wait = Coalesce_agent.Starts.opening_wait) ?(awaits = 
   in
   {
     starts; runner; sessions; waiting; state; link; say; model; asked_model; earlier; after_turn; finished; delivery; acked; notify; fatal; new_waits; opened; prompts;
-    answering; connect; idle_now; ack_waits;
+    answering; connect; agent_now; ack_waits;
   }
 
 (* [subs] in [l], once each, in that order. *)
@@ -12396,7 +12407,9 @@ let test_host_resume_no_record case () =
 let test_host_silent_first_prompt () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let base, agent, state_file, lines, has = sandboxed_fake ~tmp ~env:[ ("FAKE_ACP_SILENT_BEGIN", "1") ] () in
-  with_control ~agent @@ fun _fake control ->
+  with_control ~agent @@ fun fake control ->
+  (* Never known to be in its turn, or it would not be given up (6wgzqw9w). *)
+  fake.activity <- `Unsaid;
   let config =
     { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file; follow = 1. }; repo = None; permissions = policy `Allow }
   in
@@ -12923,7 +12936,7 @@ let test_own_lost_told ~what ~how () =
       Alcotest.(check (list string)) "not acknowledged" [] !(rig.acked)
   | `Timer | `Idle ->
       again ();
-      if how = `Idle then rig.idle_now := true;
+      if how = `Idle then rig.agent_now := (fun () -> `Idle 1);
       eventually "its turn over" (fun () -> A.Runner.stale_turn rig.runner a = None);
       (match (what, how) with
       | `Notification, _ -> eventually "its notification held" (fun () -> held () = [ n.id ])
@@ -12973,6 +12986,117 @@ let test_visit_lost () =
   in
   visit `Answer "Answer";
   visit `Review "Review"
+
+(* A permission waits, and its link is lost (tdqbpbdv): asked once, its sandbox
+   kept, and the answer reaches the agent, given while the link is lost
+   ([answered]) or after. *)
+let test_own_lost_permission ~answered () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, _ = fake_host ~tmp ~resume:true () in
+  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  let config = passing_often (sandboxed_config ~tmp base control) in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  let m = Watchdog.mark () in
+  (* Attached again, it waits for longer than such a turn is awaited. *)
+  run_host ~stale_timeout:6. ~stale_every:0.2 ~retry_every:0.3 ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let id = "abscind-demo-" ^ Id.to_string a in
+  answer admin a "Blue.";
+  let questions () = List.length (List.filter (fun (e : Entry.t) -> e.kind = Question && e.choices <> []) (ok (C.entries admin "demo" (Entry.Task a)))) in
+  eventually "the permission question" (fun () -> permission_question admin a <> None && open_question admin a);
+  let suspensions () = List.length (List.filter (( = ) ("SUSPEND " ^ id)) fake.calls) in
+  let before = suspensions () in
+  fake.refuse_attach <- 1_000_000;
+  fake.drop id;
+  eventually "its link lost" (fun () -> Watchdog.said_since m "its link lost in its turn");
+  Eio.Time.sleep (clock ()) 2.;
+  if answered then ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"));
+  Eio.Time.sleep (clock ()) 1.;
+  fake.refuse_attach <- 0;
+  eventually "in its turn again" (fun () -> Watchdog.said_since m "waiting for the turn left running");
+  Eio.Time.sleep (clock ()) (if answered then 3. else 8.);
+  Alcotest.(check bool) "not given up" false (Watchdog.said_since m "given up");
+  Alcotest.(check int) "not suspended mid-turn" before (suspensions ());
+  Alcotest.(check int) "not asked twice" 1 (questions ());
+  if not answered then begin
+    Alcotest.(check bool) "still open" true (open_question admin a);
+    ignore (ok (C.post admin "demo" (Entry.Task a) Message "Allow once"))
+  end;
+  eventually "completed" (fun () -> status admin a = "done");
+  Alcotest.(check int) "asked once" 1 (questions ());
+  Alcotest.(check bool) "not cancelled" true (cancel_notes admin a "Permission cancelled" = []);
+  Eio.Promise.resolve stopper ()
+
+(* 6wgzqw9w: attached, and in its turn for longer than such a turn is awaited:
+   not given up, until its response. *)
+let test_long_turn ~restart () =
+  with_turn_left ~restart ~stale_timeout:2. @@ fun l ->
+  if not restart then begin
+    l.l_fake.refuse_attach <- 3;
+    l.l_fake.drop (idle_sandbox l.l_task);
+    eventually "in its turn again" (fun () -> l.since "waiting for the turn left running")
+  end;
+  Eio.Time.sleep (clock ()) 5.;
+  still_awaited l "for long";
+  Alcotest.(check bool) "not given up" false (l.since "given up");
+  l.ends "end";
+  eventually "its response" (fun () -> l.since "the turn left running ended (end_turn)");
+  eventually "all acknowledged" (fun () -> ok (C.inbox l.l_bob) = [])
+
+(* Busy with a process that it left running, or its control plane not saying
+   with what: not known in a turn, and given up in the end. *)
+let test_not_in_turn activity () =
+  with_turn_left ~stale_timeout:2. ~before_second:(fun fake _ -> fake.activity <- activity) @@ fun l ->
+  eventually "given up" (fun () -> l.since "did not end; given up")
+
+(* How long such a turn is awaited, by what is known of its agent. *)
+let test_awaited_for () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent in
+  let rig = opening_rig ~awaits:(1.5, 0.1) ~sw ~tmp bob_c in
+  let left title =
+    let t = create admin title ~owner:bob in
+    A.Host_state.set rig.state t (fun _ ->
+        Some { channel = "c1"; session = title; prompt = Some (Printf.sprintf "%S" title); acks = []; permission = None; tools_name = None; prompted = true });
+    t
+  in
+  let awaited t = A.Runner.stale_turn rig.runner t <> None in
+  let a = left "a" in
+  rig.agent_now := (fun () -> `In_turn);
+  A.Runner.await_earlier_turns rig.runner;
+  let still what = Alcotest.(check bool) (what ^ ": awaited") true (awaited a) in
+  Eio.Time.sleep (clock ()) 2.5;
+  still "in its turn for long";
+  (* Not known for a while, twice, in a turn between. *)
+  for _ = 1 to 2 do
+    rig.agent_now := (fun () -> `Not_idle);
+    Eio.Time.sleep (clock ()) 0.9;
+    still "not known for a while";
+    rig.agent_now := (fun () -> `In_turn);
+    Eio.Time.sleep (clock ()) 0.4
+  done;
+  (* Idle at every other read, in a turn between. *)
+  let n = ref 0 in
+  rig.agent_now := (fun () -> incr n; if !n mod 2 = 0 then `Idle 1 else `In_turn);
+  Eio.Time.sleep (clock ()) 2.;
+  still "never idle twice in a row";
+  (* Out of reach: counted from then, not from the start. *)
+  rig.agent_now := (fun () -> `Not_idle);
+  Eio.Time.sleep (clock ()) 0.7;
+  still "just out of reach";
+  eventually "given up" (fun () -> not (awaited a));
+  A.Host_state.set rig.state a (fun _ -> None);
+  (* Two tasks of one agent: [b]'s response lost, [c] in its turn. What is said
+     is the agent's: [b] is found over after [c]. *)
+  let b = left "b" and c = left "c" in
+  rig.agent_now := (fun () -> if awaited c then `In_turn else `Idle 1);
+  A.Runner.await_earlier_turns rig.runner;
+  Eio.Time.sleep (clock ()) 2.5;
+  Alcotest.(check (pair bool bool)) "both awaited" (true, true) (awaited b, awaited c);
+  A.Runner.on_stale rig.runner ~task:c (`String "c") (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]);
+  eventually "both over" (fun () -> not (awaited b || awaited c))
 
 (* Told to stop while its turn was awaited: told so, not resumed. *)
 let test_idle_stopped () =
@@ -15232,6 +15356,13 @@ let () =
           Alcotest.test_case "its link lost in its turn, the host restarted" `Quick test_own_lost_restarted;
           Alcotest.test_case "its link lost in its turn, its task done" `Quick test_own_lost_done;
           Alcotest.test_case "a visit's link lost in its turn" `Quick test_visit_lost;
+          Alcotest.test_case "its link lost, a permission waiting" `Quick (test_own_lost_permission ~answered:false);
+          Alcotest.test_case "its link lost, its permission answered meanwhile" `Quick (test_own_lost_permission ~answered:true);
+          Alcotest.test_case "a long turn, the host restarted (6wgzqw9w)" `Quick (test_long_turn ~restart:true);
+          Alcotest.test_case "a long turn, its link lost" `Quick (test_long_turn ~restart:false);
+          Alcotest.test_case "a turn left running: a process alone" `Quick (test_not_in_turn `Process);
+          Alcotest.test_case "a turn left running: not said" `Quick (test_not_in_turn `Unsaid);
+          Alcotest.test_case "how long a turn left running is awaited" `Quick test_awaited_for;
           Alcotest.test_case "told in a turn left running: notification, response" `Quick (test_own_lost_told ~what:`Notification ~how:`Response);
           Alcotest.test_case "told in a turn left running: notification, exit" `Quick (test_own_lost_told ~what:`Notification ~how:`Exit);
           Alcotest.test_case "told in a turn left running: notification, timer" `Quick (test_own_lost_told ~what:`Notification ~how:`Timer);

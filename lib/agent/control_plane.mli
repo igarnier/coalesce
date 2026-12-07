@@ -303,6 +303,15 @@ type git_state = {
 
 val git_status : control -> string -> (git_state option, string) result
 
+(** What the sandbox's agent does, as the control plane answers it (abscind's
+    [GET /v1/sandboxes/ID/busy]). [in_turn]: its relay forwarded a
+    [session/prompt] it has not seen answered, whatever the session
+    ([activity.turnInProgress]); [None]: it does not say. *)
+type activity = { busy : bool option; in_turn : bool option }
+
+(** Read live: {!val-busy}, with [in_turn]. *)
+val activity : control -> string -> [ `Activity of activity | `Not_found | `Failed of string ]
+
 (** Whether anything of the sandbox's agent runs, read live (abscind's
     [GET /v1/sandboxes/ID/busy], pt6w50dr): [`Busy (Some b)], or
     [`Busy None] when it cannot tell (paused, http mode, a read that

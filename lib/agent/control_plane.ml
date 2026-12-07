@@ -750,7 +750,9 @@ let () =
              id)
     | _ -> None)
 
-let busy c id =
+type activity = { busy : bool option; in_turn : bool option }
+
+let activity c id =
   match request c `GET ("/v1/sandboxes/" ^ enc id ^ "/busy") with
   | Error e -> `Failed e
   | Ok (404, _) -> `Not_found
@@ -758,11 +760,18 @@ let busy c id =
       match json text with
       | Error e -> `Failed e
       | Ok j -> (
+          let in_turn =
+            match Yojson.Safe.Util.member "activity" j with
+            | `Assoc a -> ( match List.assoc_opt "turnInProgress" a with Some (`Bool b) -> Some b | _ -> None)
+            | _ -> None
+          in
           match Yojson.Safe.Util.member "busy" j with
-          | `Bool b -> `Busy (Some b)
-          | `Null -> `Busy None
+          | `Bool b -> `Activity { busy = Some b; in_turn }
+          | `Null -> `Activity { busy = None; in_turn }
           | _ -> `Failed "busy: not a boolean or null"))
   | Ok (status, text) -> `Failed (error_of status text)
+
+let busy c id = match activity c id with `Activity a -> `Busy a.busy | (`Not_found | `Failed _) as r -> r
 
 let git_status c id =
   let* status, text = request c `GET ("/v1/sandboxes/" ^ enc id ^ "/git") in

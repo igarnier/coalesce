@@ -50,7 +50,9 @@ type ctx = {
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   waiting : Waiting.t;  (** what waits for a task's session: its feedback, taken at its registration, put back if not delivered; its resume *)
   turn_ended : unit -> unit;  (** a turn over: the shadow asked for a pass (7a) *)
-  awaits : float * float;  (** a turn left running: how long it is awaited at most, and how often its agent is looked at meanwhile *)
+  awaits : float * float;
+      (** a turn left running: how long it is awaited while its agent is not
+          known to be in a turn, and how often that is looked at *)
 }
 
 type t

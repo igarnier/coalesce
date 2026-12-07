@@ -69,11 +69,13 @@ val code_in : t -> root:Id.t -> Control_plane.record -> Seed_hold.known
 val relink : t -> Id.t -> unit
 
 (** Whether nothing of the task's agent runs, read now from the control
-    plane ({!Control_plane.busy}): [`Idle n] if its live link is on
+    plane ({!Control_plane.val-activity}): [`Idle n] if its live link is on
     [channel] and the read says so, [n] the connection it was read on
-    ({!Attach.connection}). [`Not_idle]: something runs, or it cannot be
-    told (no such link, its connection down or reopened, a failed read). *)
-val idle : t -> Id.t -> channel:string -> [ `Idle of int | `Not_idle ]
+    ({!Attach.connection}). [`In_turn], on the same conditions: it is in a
+    turn, of any of its sessions. [`Not_idle]: something else runs, or it
+    cannot be told (no such link, its connection down or reopened, a failed
+    read). *)
+val idle : t -> Id.t -> channel:string -> [ `Idle of int | `In_turn | `Not_idle ]
 
 (** What [task]'s sandbox is for, as [me] sees the views: its own work
     ([Own]: a task of its own, or one it cannot see); for another's task,

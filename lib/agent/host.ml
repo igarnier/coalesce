@@ -471,10 +471,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
         | None -> Id.Map.empty
       in
       (* A turn left running in the workstream of [r] (by an earlier run, from
-         its state file, or on a link lost since): the agent is in it, perhaps waiting for a permission,
-         before this run has even attached. The reconciler keeps such a
-         sandbox, and attaching goes ahead (the relay then sends the
-         permission request again). The workstream root of a task (one
+         its state file, or on a link lost since): the agent is in it, perhaps
+         waiting for a permission, before this run has even attached. The
+         reconciler keeps such a sandbox, and attaching goes ahead (the relay
+         then sends the permission request again). The workstream root of a task (one
          sandbox per workstream): over one index of the views read now. *)
       let stale_turn_in r =
         let idx = Workstreams.index ~me:me.handle (views ()) in

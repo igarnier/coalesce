@@ -24,7 +24,9 @@ type ctx = {
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   waiting : Waiting.t;  (** what waits for a task's session: its feedback, taken at its registration, put back if not delivered; its resume *)
   turn_ended : unit -> unit;  (** a turn over: the shadow asked for a pass (7a) *)
-  awaits : float * float;  (** a turn left running: how long it is awaited at most, and how often its agent is looked at meanwhile *)
+  awaits : float * float;
+      (** a turn left running: how long it is awaited while its agent is not
+          known to be in a turn, and how often that is looked at *)
 }
 
 (* How a turn left running (by an earlier run of the host, or on a link lost
@@ -456,29 +458,40 @@ let turn_gate t s =
    Idle (p313z66r): the response never comes if an earlier run received it
    and stopped before recording it, or stopped before sending the prompt it
    had recorded; or if this run's prompt was sent while its connection was
-   down, the link then lost with it (tdqbpbdv). The relay sends what was not acknowledged right after its
-   hello, and the sandbox is busy until the response is there to send: two
-   reads in a row that say idle, on one connection, and no response will
-   come. *)
+   down, the link then lost with it (tdqbpbdv). The relay sends what was not
+   acknowledged right after its hello, and the sandbox is busy until the
+   response is there to send: two reads in a row that say idle, on one
+   connection, and no response will come.
+
+   The timer (6wgzqw9w) counts from the last read that said the agent in a
+   turn: for one out of reach, or of which nothing is known, never for a long
+   turn, or one that waits for a permission. Counted by the reads, not the
+   clock: a machine that slept looks first. *)
 let await_turn ?(give_back = ignore) t task ~prompt ~channel ~acks =
   let log = t.ctx.base.log and timeout, every = t.ctx.awaits in
-  let until_idle () =
-    let rec go last =
-      Eio.Time.sleep t.ctx.clock every;
+  (* [last]: the connection of the last read, if it said idle; [unseen]: how
+     long the agent has not been known in a turn. *)
+  let until_given_up () =
+    let rec go last ~unseen =
+      let wait = Float.min every (timeout -. unseen) in
+      Eio.Time.sleep t.ctx.clock wait;
+      let unseen = unseen +. wait in
+      let next last = if unseen >= timeout then `Timeout else go last ~unseen in
       match
         (* Without its link, neither its response nor its tool calls come. *)
         (t.ctx.agents ()).relink task;
         (t.ctx.agents ()).idle task ~channel
       with
-      | `Idle n when last = Some n -> ()
-      | `Idle n -> go (Some n)
-      | `Not_idle -> go None
+      | `Idle n when last = Some n -> `Idle
+      | `Idle n -> next (Some n)
+      | `In_turn -> go None ~unseen:0.
+      | `Not_idle -> next None
       | exception (Eio.Cancel.Cancelled _ as e) -> raise e
       | exception e ->
           log (Printf.sprintf "%s: whether its agent is idle: %s" (Id.to_string task) (Printexc.to_string e));
-          go None
+          next None
     in
-    go None
+    go None ~unseen:0.
   in
   let p, u = Eio.Promise.create () in
   Hashtbl.replace t.stale prompt { of_task = task; on_channel = channel; over = p; end_as = u; give_back };
@@ -492,15 +505,11 @@ let await_turn ?(give_back = ignore) t task ~prompt ~channel ~acks =
             running test as any attach (no sandbox that should
             stay suspended is attached). *)
          ignore ((t.ctx.agents ()).link_for task);
-         (match
-            Eio.Time.with_timeout t.ctx.clock timeout (fun () ->
-                Ok
-                  (Eio.Fiber.first
-                     (fun () -> ignore (Eio.Promise.await p))
-                     (fun () -> until_idle ())))
-          with
-         | Ok () when Eio.Promise.is_resolved p -> ()
-         | Ok () -> (
+         let how : [ `Over | `Idle | `Timeout ] = Eio.Fiber.first (fun () -> ignore (Eio.Promise.await p); `Over) until_given_up in
+         (match how with
+         | _ when Eio.Promise.is_resolved p -> ()
+         | `Over -> ()
+         | `Idle -> (
              log (Printf.sprintf "%s: the turn left running: its agent is idle and no response came; given up" (Id.to_string task));
              (* Its own session settles what the turn delivered,
                 once resumed (run_session). With none, or a visit's,
@@ -508,7 +517,7 @@ let await_turn ?(give_back = ignore) t task ~prompt ~channel ~acks =
              match Sessions.find t.ctx.sessions task with
              | Some s when s.kind = Own -> Eio.Promise.resolve u `Idle
              | _ -> end_stale t task)
-         | Error `Timeout ->
+         | `Timeout ->
              log (Printf.sprintf "%s: the turn left running did not end; given up" (Id.to_string task));
              end_stale t task);
          (* Awaited no more, ended or given up: a pass asked for, as
