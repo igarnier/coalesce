@@ -24,16 +24,6 @@ open Coalesce_core
 open Coalesce_api
 open V1
 
-(** What to tell a task's agent before its next session's first prompt
-    (what became of its earlier work, 76bc52rg; where its pushed work is,
-    twfe5hap): [check] gives the message and what to do once it is queued
-    (record it told), or nothing. [fresh]: a new session, which has no
-    history, so is told whatever was told before (80f2dfbq, B4b). *)
-type earlier = { check : fresh:bool -> Task_view.t -> (Shown.t * (unit -> unit)) option }
-
-(** Tells nothing (until the host knows its mirror and forge). *)
-val no_earlier : earlier
-
 (** How long a caller waits for an opening: 30 s. Passing it loses nothing. *)
 val opening_wait : float
 
@@ -51,7 +41,6 @@ type ctx = {
   agents : unit -> Agents.t;  (** the stack (the one cycle) *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   push : Push_expected.t;  (** whose rounds a host will push (the reconciler refreshes it) *)
-  earlier : unit -> earlier;  (** known once the workstreams' context exists (as [agents]) *)
 }
 
 type t

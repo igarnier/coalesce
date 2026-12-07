@@ -411,7 +411,10 @@ let follow_main t =
    seed's; the board only says when to fetch it first: a member or a
    prerequisite whose work the board records pushed by a host
    ([At_forge]) at a head the mirror's branch lacks (none, or not
-   containing it: pushed after the mirror's last fetch). One fetch then;
+   containing it: pushed after the mirror's last fetch); or, its owner
+   changed since, only by its commit link (rtfvdnq5), at a commit the mirror
+   lacks (it stays after a merge: the commit then says that the mirror saw
+   the push). One fetch then;
    one that answered decides (a branch gone from it is merged or deleted
    at the forge: not owed), and the (task, head) it still lacked is
    remembered for the run, so not fetched for again; one that failed holds
@@ -436,18 +439,18 @@ let owed_in t root =
           (fun (_, task) ->
             match Id.Map.find_opt task views with
             | Some (v : Task_view.t) -> (
-                match v.task.hosted.work with
-                | At_forge { head; _ } ->
-                    let head = Hosted.head_to_string head in
+                match Earlier_work.pushed_head v with
+                | Some head ->
                     if Hashtbl.mem t.fetched_absent (task, head) then None
                     else
+                      let typed = match v.task.hosted.work with At_forge _ -> true | _ -> false in
                       let has =
                         match Code.tip ~branch:(Code.Task_branch.of_task task) c with
                         | Ok tip -> Code.contains c ~ancestor:head ~descendant:tip
                         | Error _ -> false
                       in
-                      if has then None else Some (task, head)
-                | _ -> None)
+                      if has || ((not typed) && Code.has_commit c head) then None else Some (task, head)
+                | None -> None)
             | None -> None)
           owed
       in

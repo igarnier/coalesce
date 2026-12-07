@@ -27,6 +27,10 @@ type ctx = {
   awaits : float * float;
       (** a turn left running: how long it is awaited while its agent is not
           known to be in a turn, and how often that is looked at *)
+  lead : fresh:bool -> root:Id.t option -> Id.t -> ((Shown.t * (unit -> unit)) option, string) result;
+      (** what leads a task's prompt ({!Sessions.lead}), made as it goes, for
+          the sandbox of [root], and what to do once the agent has taken it;
+          [Error]: it cannot be told now, and the prompt is held *)
 }
 
 (* How a turn left running (by an earlier run of the host, or on a link lost
@@ -315,6 +319,7 @@ let turn_over t s outcome =
 let collecting_kind = Result.get_ok (Hosted.kind_of_string "collecting")
 let resetting_kind = Result.get_ok (Hosted.kind_of_string "resetting")
 let owed_kind = Result.get_ok (Hosted.kind_of_string "owed")
+let lead_kind = Result.get_ok (Hosted.kind_of_string "earlier")
 
 (* A held start's kind, and what it says. *)
 let held_start = function
@@ -327,12 +332,35 @@ let held_start = function
       ( owed_kind,
         "**Prompt held**: a branch owed to this workstream's sandbox (a member's or a prerequisite's pushed work) is not in it: "
         ^ why ^ ". The prompt goes once it is brought in; the host tries again at least once a minute." )
+  (* rtfvdnq5: [why] bounded by turn_gate. *)
+  | `Lead why ->
+      ( lead_kind,
+        "**Prompt held**: what became of this task's earlier work, which its agent is told first, cannot be read: "
+        ^ why ^ ". The prompt goes once it can; the host tries again at least once a minute." )
 
-let turn_gate t s =
+(* [lead]: its prompt has one to make (rtfvdnq5), after the branches owed, which
+   it reads, and before the root's [Turn], as a prompt held writes none. [`Go]
+   with it. *)
+let turn_gate t s ~lead =
+  let make root =
+    match lead with
+    | Not_led -> Ok None
+    | Led { fresh } -> (
+        match t.ctx.lead ~fresh ~root s.task with
+        | r -> Result.map_error (Log_text.shown ~max:1000) r
+        | exception (Eio.Cancel.Cancelled _ as e) -> raise e
+        | exception e -> Error (Log_text.shown ~max:1000 (Printexc.to_string e)))
+  in
   match (s.kind, s.link.root) with
   (* A visit's (A6), and the local runtime's one link, with no root (A2:
      no sandbox, no volume, no mark): neither written. *)
-  | (Review | Answer), _ | Own, None -> true
+  | (Review | Answer), _ -> `Go None
+  | Own, None -> (
+      match make None with
+      | Ok lead -> `Go lead
+      | Error why ->
+          t.ctx.base.log (Printf.sprintf "%s: prompt held, what leads it cannot be made: %s" (Id.to_string s.task) why);
+          `Held)
   | Own, Some root -> (
       let base = t.ctx.base in
       let host = C.As_host.of_client base.client in
@@ -387,7 +415,7 @@ let turn_gate t s =
                     | `Pin r -> here (pin_to r)
                     | `Go -> here (pin_to root))))
       in
-      let said (v : Task_view.t) = List.filter (fun k -> Hosted.Told.mem (Start_held k) v.task.hosted.told) [ collecting_kind; resetting_kind; owed_kind ] in
+      let said (v : Task_view.t) = List.filter (fun k -> Hosted.Told.mem (Start_held k) v.task.hosted.told) [ collecting_kind; resetting_kind; owed_kind; lead_kind ] in
       let rec turn tries =
         match C.task base.client base.project root with
         | Error e -> log (Format.asprintf "its root's view: %a" C.pp_error e); `Held
@@ -417,9 +445,9 @@ let turn_gate t s =
                 | Error e -> log (Format.asprintf "the held start's mark: %a" C.pp_error e))
             | Error e -> log (Format.asprintf "the held start's note: %a" C.pp_error e))
         | _ -> ());
-        false
+        `Held
       in
-      if not pinned then false
+      if not pinned then `Held
       else
         (* The branches owed to the sandbox (ckp0nwm0), once per prompt,
            before the root's [Turn]: a held prompt writes no turn, and
@@ -429,6 +457,11 @@ let turn_gate t s =
             log ("prompt held, a branch owed not in its sandbox: " ^ why);
             hold (`Owed why)
         | Ok () -> (
+        match make (Some root) with
+        | Error why ->
+            log ("prompt held, what leads it cannot be made: " ^ why);
+            hold (`Lead why)
+        | Ok lead -> (
         match turn 1 with
         | `Go ->
             (* The held start taken back, so that it is said again; a
@@ -436,6 +469,7 @@ let turn_gate t s =
             Hashtbl.remove t.held_said (s.task, collecting_kind);
             Hashtbl.remove t.held_said (s.task, resetting_kind);
             Hashtbl.remove t.held_said (s.task, owed_kind);
+            Hashtbl.remove t.held_said (s.task, lead_kind);
             (match own () with
             | Some v ->
                 List.iter
@@ -445,9 +479,9 @@ let turn_gate t s =
                     | Error e -> log (Format.asprintf "the held start's mark not taken back: %a" C.pp_error e))
                   (said v)
             | None -> ());
-            true
-        | `Held -> false
-        | `Held_start why -> hold (why :> [ `Collecting | `Resetting | `Owed of string ])))
+            `Go lead
+        | `Held -> `Held
+        | `Held_start why -> hold (why :> [ `Collecting | `Resetting | `Owed of string | `Lead of string ]))))
 
 (* One turn awaited: its response will come to us, as a stale one (perhaps as
    soon as we attach). It gets an owner, whether or not a session ever takes
@@ -611,7 +645,9 @@ let run_session t s ~earlier =
           List.iter (push s) others;
           stops
     in
-    let text = Shown.to_string (Shown.concat (Shown.literal "\n\n---\n\n") (List.map (fun i -> i.text) items)) in
+    (* Several items may be led: once, as for a new session if one is. *)
+    let led = List.filter (fun (i : item) -> i.lead <> Not_led) items in
+    let lead = if led = [] then Not_led else Led { fresh = List.exists (fun (i : item) -> i.lead = Led { fresh = true }) led } in
     let acks = List.concat_map (fun i -> i.acks) items in
     (* While a turn runs, its sandbox is not suspended (the agent may be
        waiting for a permission). In the turn before its [Turn] is written
@@ -622,11 +658,20 @@ let run_session t s ~earlier =
     (* Before each prompt of a task's own session, its pin (if it has
        none) and the root's [Turn], binding: not taken, the prompt is held
        (always, since 80f2dfbq's B1a). *)
-    if not (turn_gate t s) then begin
+    match turn_gate t s ~lead with
+    | `Held ->
       ignore (Sessions.end_turn s);
       loop ~delay:(match held with [] -> first_delay | _ -> Float.min longest_delay (delay *. 2.)) items
-    end
-    else begin
+    | `Go lead -> begin
+    let texts =
+      List.map
+        (fun i ->
+          match (lead, led) with
+          | Some (m, _), first :: _ when first == i -> Shown.concat (Shown.literal "\n\n") [ m; i.text ]
+          | _ -> i.text)
+        items
+    in
+    let text = Shown.to_string (Shown.concat (Shown.literal "\n\n---\n\n") texts) in
     Sessions.Transcript.add s.transcript ("\n\n## Prompt\n\n" ^ text ^ "\n\n## Agent\n\n");
     let sent = ref None in
     let on_id id =
@@ -678,7 +723,7 @@ let run_session t s ~earlier =
           let outcome = prompt () in
           (match outcome with `Ended -> Sessions.took s | `Failed | `Gone -> Sessions.not_taken s | `Left _ -> ());
           outcome)
-        (fun () -> if Eio.Promise.await taken then List.iter (fun i -> after_turn t s "marking what it was told" i.on_taken) items)
+        (fun () -> if Eio.Promise.await taken then Option.iter (fun (_, told) -> after_turn t s "marking what it was told" told) lead)
     in
     match outcome with
     | `Left over ->

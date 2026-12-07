@@ -124,23 +124,36 @@ let told_head (v : Task_view.t) =
 let told_of v (head : Head.t) = match told_head v with Some h -> String.starts_with ~prefix:(head :> string) h | None -> false
 
 let check (ws : Workstream.t) ~fresh (v : Task_view.t) =
-  if (not (Handle.equal v.task.owner ws.me)) || Eff.is_terminal v.effective_status then None
+  if (not (Handle.equal v.task.owner ws.me)) || Eff.is_terminal v.effective_status then Ok None
   else
     let tb = Code.Task_branch.of_task v.task.id in
     let branch = (tb :> string) in
     match earlier_head v branch with
-    | None -> None
-    | Some head when (not fresh) && told_of v head -> None
+    | None -> Ok None
+    | Some head when (not fresh) && told_of v head -> Ok None
     | Some head -> (
         match ws.code () with
-        | None -> None
-        | Some c -> (
-            (* Gone from the repository, established positively. *)
-            match Code.has_branch c tb with
-            | Ok false ->
-                let k = case ws c v ~branch ~head in
-                Some ((head :> string), Shown.literal (message c ~branch ~head k))
-            | Ok true | Error _ -> None))
+        | None -> Ok None
+        | Some c ->
+            (* Gone from the repository, established positively: by a mirror
+               that can tell, as the seed's rule (2yngrpsp), one that has the
+               commit pushed, or just fetched (rtfvdnq5). *)
+            let ( let* ) = Result.bind in
+            let* there = Code.has_branch c tb in
+            let* there =
+              if there || Code.has_commit c (head :> string) then Ok there
+              else
+                let* () =
+                  Result.map_error
+                    (fun e -> Printf.sprintf "%s was pushed at %s, which the mirror lacks, and the mirror's fetch failed: %s" branch (head :> string) e)
+                    (Code.fetch c)
+                in
+                Code.has_branch c tb
+            in
+            if there then Ok None
+            else
+              let k = case ws c v ~branch ~head in
+              Ok (Some ((head :> string), Shown.literal (message c ~branch ~head k))))
 
 (* For the body of the pull request that follows: the earlier work the
    agent was told of (the marker's head), and its pull request only when

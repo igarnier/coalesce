@@ -53,6 +53,10 @@ type ctx = {
   awaits : float * float;
       (** a turn left running: how long it is awaited while its agent is not
           known to be in a turn, and how often that is looked at *)
+  lead : fresh:bool -> root:Id.t option -> Id.t -> ((Shown.t * (unit -> unit)) option, string) result;
+      (** what leads a task's prompt ({!Sessions.type-lead}), made as it goes, for
+          the sandbox of [root], and what to do once the agent has taken it;
+          [Error]: it cannot be told now, and the prompt is held *)
 }
 
 type t

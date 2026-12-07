@@ -4,9 +4,10 @@
 
 open Coalesce_core
 
-type item = { text : Shown.t; acks : string list; feedback : Shown.t option; close : bool; on_taken : unit -> unit }
+type lead = Not_led | Led of { fresh : bool }
+type item = { text : Shown.t; acks : string list; feedback : Shown.t option; close : bool; lead : lead }
 
-let item ?(acks = []) ?feedback ?(close = false) ?(on_taken = ignore) text = { text; acks; feedback; close; on_taken }
+let item ?(acks = []) ?feedback ?(close = false) ?(lead = Not_led) text = { text; acks; feedback; close; lead }
 
 (** How a link ended, as far as its agent goes: it exited; it is there no
     more without having said so (another runs in its place, its sandbox was

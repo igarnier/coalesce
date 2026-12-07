@@ -4,18 +4,24 @@
 
 open Coalesce_core
 
+(** Whether an item's prompt is led by what became of the task's earlier work
+    (76bc52rg) and where its pushed work is (twfe5hap). Only asked for here: it
+    is made as the prompt goes, once the branches owed are in its sandbox
+    (rtfvdnq5), once for the prompt. [fresh]: a new session, or one never
+    prompted, which has no history, so is told whatever was told before
+    (80f2dfbq, B4b). *)
+type lead = Not_led | Led of { fresh : bool }
+
 type item = {
   text : Shown.t;
   acks : string list;  (** the notifications it delivers *)
   feedback : Shown.t option;
       (** the feedback in [text], if any: put back ({!Waiting}) if the item is not delivered (zjpf72g9) *)
   close : bool;  (** the session ends after it *)
-  on_taken : unit -> unit;
-      (** run once the agent has taken the turn that delivers it ({!took}),
-          and over before that turn is (k55p5xwm) *)
+  lead : lead;
 }
 
-val item : ?acks:string list -> ?feedback:Shown.t -> ?close:bool -> ?on_taken:(unit -> unit) -> Shown.t -> item
+val item : ?acks:string list -> ?feedback:Shown.t -> ?close:bool -> ?lead:lead -> Shown.t -> item
 
 (** How a link ended, as far as its agent goes: it exited; it is there no
     more without having said so (another runs in its place, its sandbox was

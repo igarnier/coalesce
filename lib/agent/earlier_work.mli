@@ -41,8 +41,10 @@ val pushed_head : Task_view.t -> string option
 (** The earlier head and what to tell the agent, if there is something to
     tell and the session starting has not been told of that head: a new
     session ([fresh]) always is; a session resumed with its history, unless
-    the told mark ({!mark}) names that head. *)
-val check : Workstream.t -> fresh:bool -> Task_view.t -> (string * Coalesce_core.Shown.t) option
+    the told mark ({!mark}) names that head. The branch is believed gone only
+    by a mirror that can tell: one that has the commit pushed, or just fetched,
+    which this does if it must (rtfvdnq5). [Error]: it cannot be told now. *)
+val check : Workstream.t -> fresh:bool -> Task_view.t -> ((string * Coalesce_core.Shown.t) option, string) result
 
 (** For a new pull request's body: a sentence naming the earlier work the
     agent was told of, with its pull request only when the forge's answer

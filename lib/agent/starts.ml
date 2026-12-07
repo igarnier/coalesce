@@ -10,13 +10,6 @@ open V1
 module C = Coalesce_client.Client
 open Sessions
 
-(* What became of a task's earlier work (Earlier_work, 76bc52rg), told
-   before the first prompt of the task's next session: the host's, once
-   its workstreams' context exists (it needs the mirror and the forge). *)
-type earlier = { check : fresh:bool -> Task_view.t -> (Shown.t * (unit -> unit)) option }
-
-let no_earlier = { check = (fun ~fresh:_ _ -> None) }
-
 type ctx = {
   base : Host_ctx.t;
   sw : Eio.Switch.t;  (** the host's: an opening may outlive its caller *)
@@ -31,7 +24,6 @@ type ctx = {
   agents : unit -> Agents.t;  (** the stack (the one cycle) *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
   push : Push_expected.t;  (** whose rounds a host will push (the reconciler refreshes it) *)
-  earlier : unit -> earlier;  (** known once the workstreams' context exists (as [agents]) *)
 }
 
 type t = ctx
@@ -69,12 +61,9 @@ let protocol_and_task t (v : Task_view.t) =
     ]
 
 (* A session's first prompt (start_session's, and a resume's of a session
-   never prompted, e9qa1d9t): what became of its earlier work if any, then
-   the protocol and the task. *)
-let first_prompt t (v : Task_view.t) earlier =
-  Shown.concat Shown.empty
-    ((match earlier with Some (m, _) -> [ m; Shown.literal "\n\n" ] | None -> [])
-    @ [ protocol_and_task t v; Shown.literal " Begin." ])
+   never prompted, e9qa1d9t): the protocol and the task, led by what became of
+   its earlier work, if any ({!Sessions.lead}). *)
+let first_prompt t (v : Task_view.t) = Shown.( ^ ) (protocol_and_task t v) (Shown.literal " Begin.")
 
 (* Whether a session to resume had its first prompt, by the host's saved
    state (e9qa1d9t). [Not_known]: no record of that session, nor was one
@@ -233,7 +222,7 @@ let start_review_session t task ~acks =
               acks;
               feedback = None;
               close = false;
-              on_taken = ignore;
+              lead = Not_led;
             }
           in
           match Runner.open_and_register ~kind:Review t.runner link task ~cwd ~transcript:"" ~first:(Some first) with
@@ -317,7 +306,7 @@ let start_answer_session t task ~acks =
                     acks;
                     feedback = None;
                     close = false;
-                    on_taken = ignore;
+                    lead = Not_led;
                   }
                 in
                 match Runner.open_and_register ~kind:Answer t.runner link task ~cwd ~transcript:"" ~first:(Some first) with
@@ -413,21 +402,18 @@ let resume t (v : Task_view.t) ~prompt ~acks =
           let waiting =
             match v.task.waiting with Some w -> Handle.equal w.by t.base.me && w.turn = Task.On | None -> false
           in
-          (* What became of its earlier work, leading the prompt queued
-             (76bc52rg); marked told once the agent has taken it (k55p5xwm),
-             so one that goes before, or a host that stops before, has it
-             told again at the next resume. A session never prompted has no
-             history: told as a new one. *)
-          let earlier = (t.earlier ()).check ~fresh:(fresh || told = Never_prompted) v in
-          let item text = Some (Sessions.item ~acks ?feedback ?on_taken:(Option.map snd earlier) text) in
-          let led text = item (match earlier with Some (m, _) -> Shown.concat (Shown.literal "\n\n") [ m; text ] | None -> text) in
+          (* Led by what became of its earlier work (76bc52rg), made as the
+             prompt goes (rtfvdnq5); marked told once the agent has taken it
+             (k55p5xwm), so one that goes before, or a host that stops before,
+             has it told again at the next resume. A session never prompted
+             has no history: told as a new one. *)
+          let led text = Some (Sessions.item ~acks ?feedback ~lead:(Led { fresh = fresh || told = Never_prompted }) text) in
           match (prompt, told) with
           (* Never prompted: its first prompt, then what came with the
-             resume. Not [led], by the earlier work: the first prompt
-             carries it. *)
+             resume. *)
           | _, Never_prompted when not fresh ->
-              let text = first_prompt t v earlier in
-              item (match prompt with Some p -> Shown.concat (Shown.literal "\n\n") [ text; p ] | None -> text)
+              let text = first_prompt t v in
+              led (match prompt with Some p -> Shown.concat (Shown.literal "\n\n") [ text; p ] | None -> text)
           (* Feedback, told as it is. Not known to be prompted: after the
              protocol, below. *)
           | Some p, Prompted when feedback <> None && not fresh -> led p
@@ -585,10 +571,7 @@ let start_session t task ~acks =
               t.base.log (Printf.sprintf "%s: no agent to run it now" (Id.to_string task));
               later ()
           | Ok cwd, Some link -> (
-              (* Before the first prompt, what became of its earlier work
-                 (coalesce-4c: where to start from, so first). *)
-              let earlier = (t.earlier ()).check ~fresh:true v in
-              let first = Sessions.item ~acks ?on_taken:(Option.map snd earlier) (first_prompt t v earlier) in
+              let first = Sessions.item ~acks ~lead:(Led { fresh = true }) (first_prompt t v) in
               match Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"" ~first:(Some first) with
               | Error Gone -> later ()
               | Error Refused -> Runner.ack t.runner acks
@@ -675,6 +658,6 @@ let stop_session t s ~reason ~acks =
           acks;
           feedback = None;
           close = true;
-          on_taken = ignore;
+          lead = Not_led;
         }
 

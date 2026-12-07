@@ -299,6 +299,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
     Delivery.create ~log
       ~ack:(fun ids -> match C.ack client (`Ids ids) with Ok _ -> () | Error e -> log (Format.asprintf "ack: %a" C.pp_error e))
   in
+  (* What leads a task's prompt: nothing until the workstreams' context exists
+     (with sandboxes: the mirror and the forge). *)
+  let lead = ref (fun ~fresh:_ ~root:_ _ -> Ok None) in
   let runner =
     Runner.create
       {
@@ -316,11 +319,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
         waiting;
         turn_ended = poke_shadow;
         awaits = (stale_timeout, stale_every);
+        lead = (fun ~fresh ~root task -> !lead ~fresh ~root task);
       }
   in
-  (* What tells of a task's earlier work: nothing until the workstreams'
-     context exists (with sandboxes: the mirror and the forge). *)
-  let earlier = ref Starts.no_earlier in
   let starts =
     Starts.create
       {
@@ -337,7 +338,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
         agents = (fun () -> (Eio.Promise.await stack).agents);
         poke;
         push;
-        earlier = (fun () -> !earlier);
       }
   in
   let notify = Notify.create { Notify.base; runner; starts; sessions; delivery } in
@@ -643,52 +643,53 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
           log;
         }
       in
-      (* What became of a task's earlier work, told before its next
-         session's first prompt (76bc52rg): now that the mirror and the
-         forge are known. *)
-      (* Before a session's first prompt: what became of its earlier work
-         (76bc52rg), and where its pushed work is when its sandbox was made
-         again with it beside the checkout (twfe5hap, row 8): read from the
-         sandbox itself (upstream/coalesce/<id> there, no local branch of
-         that name), so nothing to remember, a restart forgetting nothing;
-         said at each start while it holds. Or not there yet, and in the
-         mirror (53fz0s4n): the session opens while the branch is owed, and
-         the gate brings it in before any prompt goes
-         ({!Attach_links.owed_in}), so it is there when this is read. *)
-      let pushed_beside (v : Task_view.t) =
-        let idx = Workstreams.index ~me:me.handle (views ()) in
-        let root = Sandbox_rules.root_of idx v.task.id in
-        if Id.equal root v.task.id then None
+      (* What leads a session's first prompt, now that the mirror and the forge
+         are known: what became of its earlier work (76bc52rg), and where its
+         pushed work is when its sandbox was made again with it beside the
+         checkout (twfe5hap, row 8): read from the sandbox itself
+         (upstream/coalesce/<id> there, no local branch of that name), so
+         nothing to remember, a restart forgetting nothing; said at each start
+         while it holds. Made as the prompt goes, after its gate has brought
+         in the branches owed ({!Attach_links.owed_in}, rtfvdnq5): one absent
+         then was not pushed. What cannot be read holds the prompt: without
+         it, the agent may start again from the base. Nothing to read without
+         a repository; and its mirror not ready, a task whose work the board
+         says was pushed waits for it. *)
+      let pushed_beside ~root task =
+        if Id.equal root task then Ok None
         else
-          let branch = Code.Task_branch.of_task v.task.id in
-          let b = (branch :> string) in
-          let in_mirror () = match get_code () with Some c -> Code.has_branch c branch = Ok true | None -> false in
-          match sandboxes root with
-          | Ok rs -> (
-              match List.find_opt (fun (r : Control_plane.record) -> (not (Control_plane.is_visit r)) && Control_plane.State.is_running r.state) rs with
-              | Some r -> (
-                  match Control_plane.git_status sb.control r.id with
-                  | Ok (Some g) when (not (List.mem_assoc b g.branches)) && (List.mem_assoc b g.upstream || in_mirror ()) ->
-                      Some
-                        (Shown.literal
-                           (Printf.sprintf
-                              "Your earlier work on this task is not checked out: this sandbox was made again, and your pushed branch is beside it, at upstream/%s. Start from it, not from the base: git switch -c %s upstream/%s."
-                              b b b))
-                  | _ -> None)
-              | None -> None)
-          | Error _ -> None
+          let ( let* ) = Result.bind in
+          let b = (Code.Task_branch.of_task task :> string) in
+          let* rs = Result.map_error (fun e -> "its sandbox cannot be read: " ^ e) (sandboxes root) in
+          let* r =
+            Option.to_result ~none:"its sandbox is not running"
+              (List.find_opt (fun (r : Control_plane.record) -> (not (Control_plane.is_visit r)) && Control_plane.State.is_running r.state) rs)
+          in
+          let* g = Result.map_error (fun e -> "its sandbox's git state cannot be read: " ^ e) (Control_plane.git_status sb.control r.id) in
+          match g with
+          | Some g when (not (List.mem_assoc b g.branches)) && List.mem_assoc b g.upstream ->
+              Ok
+                (Some
+                   (Shown.literal
+                      (Printf.sprintf
+                         "Your earlier work on this task is not checked out: this sandbox was made again, and your pushed branch is beside it, at upstream/%s. Start from it, not from the base: git switch -c %s upstream/%s."
+                         b b b)))
+          | _ -> Ok None
       in
-      earlier :=
-        {
-          Starts.check =
-            (fun ~fresh v ->
-              let earlier = Earlier_work.check ws ~fresh v in
-              let told () = Option.iter (fun (head, _) -> Earlier_work.mark ws v head) earlier in
-              match (Option.map snd earlier, pushed_beside v) with
-              | None, None -> None
-              | Some m, None | None, Some m -> Some (m, told)
-              | Some m, Some p -> Some (Shown.concat (Shown.literal "\n\n") [ m; p ], told));
-        };
+      (lead :=
+         fun ~fresh ~root task ->
+           let ( let* ) = Result.bind in
+           let* v = Result.map_error (Format.asprintf "the task cannot be read: %a" C.pp_error) (C.task client config.project task) in
+           match get_source () with
+           | No_repository -> Ok None
+           | Not_ready why when Earlier_work.pushed_head v <> None -> Error ("the project's code is not known: " ^ why)
+           | Mirror _ | Not_ready _ -> (
+               let* earlier = Earlier_work.check ws ~fresh v in
+               let* beside = match root with Some root -> pushed_beside ~root task | None -> Ok None in
+               let told () = Option.iter (fun (head, _) -> Earlier_work.mark ws v head) earlier in
+               match List.filter_map Fun.id [ Option.map snd earlier; beside ] with
+               | [] -> Ok None
+               | l -> Ok (Some (Shown.concat (Shown.literal "\n\n") l, told))));
       let exporter =
         Exporter.create ?sponsor:me.sponsor ?push_retry ~on_outcome:poke_shadow ws ~server ~control:sb.control ~fs:(fs :> Eio.Fs.dir_ty Eio.Path.t)
           ~clock:(clock :> float Eio.Time.clock_ty Eio.Resource.t) ~sandboxes

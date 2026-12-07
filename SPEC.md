@@ -1929,9 +1929,7 @@ instruction to work on it; questions and answers go through the board
   between a session's opening and its first prompt so leaves no session told
   to carry on without its protocol; the cost is a first prompt sent twice to
   an agent that took it and died before showing it. What became of the
-  task's earlier work leads that first prompt; in a session already
-  prompted, a stop between queuing a prompt and sending it leaves that told
-  mark set and the agent untold (accepted; *Earlier work*).
+  task's earlier work leads that first prompt (*Earlier work*).
 - **One host per principal:** the host takes its principal's lease (§9.2,
   *Leases and presence*) before anything else, with a lifetime of 60 s,
   renewed every 20 s, and released when it stops.
@@ -1984,7 +1982,7 @@ instruction to work on it; questions and answers go through the board
   | A git command of the project's mirror | host (Code) | a stalled transfer with the forge (fetch, push) ends after 60 s without progress, by git's own instruments: over http(s) its low-speed limit (below 1 KB/s for 60 s), over ssh the connection's keep-alive, unless the operator chose the ssh command (`GIT_SSH_COMMAND`, `GIT_SSH`, `core.sshCommand`); a slow transfer goes on. Any command at most an hour, a last resort (`agent host --git-timeout`). Each in a process group of its own, so that its end takes git's helpers (git-remote-https, ssh) with it (28c7mr40) | `Deadline.stall`, `Deadline.git_ceiling` |
   | Fetches of the project's mirror while they fail | host (Code) | one wait for all of them: 30 s after a failure, doubled after each in a row, 5 minutes at most; ended by a fetch or a push that the repository answers (2yngrpsp) | `Host.run`'s `fetch_retry` |
   | Attaches to a sandbox whose code cannot be given | host (Seed_hold) | 15 s after one held, doubled after each in a row, 5 minutes at most; due when the mirror's wait ends if its fetch is what failed; said on the board after 10 minutes (53fz0s4n) | `Host.run`'s `held_wait`, `held_said` |
-  | A prompt held (a branch owed, a volume being collected or reset) | host (Runner) | tried again after 5 s, doubled after each in a row, 1 minute at most | constant |
+  | A prompt held (a branch owed, its earlier work not read, a volume being collected or reset) | host (Runner) | tried again after 5 s, doubled after each in a row, 1 minute at most | constant |
   | A line to a local agent's stdin | host (ACP stdio) | bounded by progress: the agent reading nothing of it for 10 minutes is stuck, and its whole process group is killed (the client then ends as for an agent that exited); a slow agent, reading late, goes on. The agent runs in a process group of its own, so that this and the host's stop end what the operator's `/bin/sh -c` started, exec'd or not (28c7mr40) | `Acp.start ?stall` (`Deadline.file`), `Process_group` |
   | One frame's write to the relay | host | 60 s; past it, or on any failed write, the socket is broken (never written to again), the connection dropped, and the attach reattaches, sending again what is unconfirmed. No write is protected from cancellation: a stop always ends one (3ezk3hn1; a protected write on a closed peer was the agent tests' stall, 19d5msdz). A sender waits behind a blocked one for up to that long | `Deadline.request` (`Websocket.connect ?write_deadline`) |
   | Our frames to the relay, unconfirmed | host | 16 MiB sent since the last hello and not acked: then a reattach, whose hello confirms them; nothing confirmed since (by an ack or that hello) while frames wait ends the attach (nyr516cx). Against a relay that acks (9kp0ym67), never reached. Whatever the progress, 64 MiB unconfirmed (4 × the bound, plus one frame) ends it ("the relay confirms too little") | `Attach.default_max_unconfirmed`, `Attach.ceiling` |
@@ -2771,7 +2769,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     only decides a fetch first: a member or prerequisite whose work it
     records pushed by a host (`at_forge`) at a head the mirror's branch
     lacks (none, or one not containing it: pushed after the mirror's last
-    fetch). The host fetches once then. A fetch that answered decides: a
+    fetch), or, once a change of owner has emptied that record, whose last
+    commit link (`coalesce/<task>@<head>`) names a commit the mirror lacks
+    (rtfvdnq5). The host fetches once then. A fetch that answered decides: a
     branch gone from the forge (merged and deleted, or deleted) is not
     owed, and that task's head is not fetched for again in this run of
     the host (a new head is). A fetch that fails or waits (the mirror's
@@ -2789,6 +2789,19 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     once a fetch (an attach's, a follow's) brings it into the mirror.
     The attach, the follow and this check change a sandbox's code one at
     a time.
+  - **What leads a prompt** (rtfvdnq5). A task's first prompt, and the
+    first of a session resumed, starts with what became of its earlier work
+    (*Earlier work*, below) and, when its sandbox was made again with its
+    pushed branch beside the checkout (`upstream/coalesce/<task>` there,
+    and no local branch of that name), with where that branch is. The host
+    makes it as the prompt goes, once the branches owed are in, and once
+    for a prompt that delivers several things; a prompt tried or told again
+    has it made again. What cannot be read for it (the task, the sandbox or
+    its git state, or the mirror's fetch, when it is needed) holds the
+    prompt as above, with no turn recorded for it, said once on the task
+    (`start_held:earlier`): without it, the agent may start again from the
+    base. So does a mirror that is not there yet, for a task whose work the
+    board says was pushed. A project without a repository has none of this.
 - **Code out:** each task's work goes on its own branch,
   `coalesce/<task>`. The agent instructions' sandbox variant says so:
   create a subtask's branch from `upstream/<base>` or from a prerequisite's
@@ -3245,7 +3258,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   own branch (`coalesce/<task>@<head>`, the export's) names a head, while
   the mirror says the branch is gone from the repository, had its
   earlier work pushed, then merged (squashed, as the host merges) or
-  dropped; its sandbox may still hold the old commits.
+  dropped; its sandbox may still hold the old commits. Only a mirror that
+  can tell is believed: one that has that commit (it saw the push), or one
+  fetched for this (rtfvdnq5); if that fetch fails, the prompt is held.
   Before the first prompt of the task's next session (a start or a
   resume), the host tells its agent which, from the forge's answer about
   the task's last `pr` link:

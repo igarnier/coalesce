@@ -1108,6 +1108,7 @@ type fake = {
           and its reason (abscind 86901f8's transient ones among them) *)
   mutable refuse_delete : string list;  (** sandboxes (by id) whose next deletion is refused (once per occurrence) *)
   mutable refuse_suspend : string list;  (** sandboxes (by id) whose next suspend is refused (once per occurrence) *)
+  mutable on_import : string -> unit;  (** called with the branch, once it is in *)
   mutable refuse_status : string list;  (** sandboxes (by id) whose next git status is refused (once per occurrence) *)
   mutable info_status : int option;  (** GET /v1/info answered with this status instead (g9sbk5yf) *)
   mutable exit_ends : bool;
@@ -1146,7 +1147,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; activity = `As_it_is; on_busy = ignore; drop = ignore; remove = ignore; refuse_attach = 0; refuse_exited = false; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None; exit_ends = false } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; activity = `As_it_is; on_busy = ignore; drop = ignore; remove = ignore; refuse_attach = 0; refuse_exited = false; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; on_import = ignore; refuse_status = []; info_status = None; exit_ends = false } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1532,7 +1533,10 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
             fake.refuse_import <- drop fake.refuse_import;
             respond 500 (Some (`Assoc [ ("error", `String "refused by the test") ]))
           end
-          else if import id ~branch ~start file then respond 200 (Some (`Assoc []))
+          else if import id ~branch ~start file then begin
+            fake.on_import branch;
+            respond 200 (Some (`Assoc []))
+          end
           else respond 400 (Some (`Assoc [ ("reason", `String "bad_bundle") ]))
       | `GET, [ "v1"; "sandboxes"; id; "export" ] when workspaces <> None && fake.refuse_export <> [] -> (
           match fake.refuse_export with
@@ -6595,7 +6599,8 @@ let test_earlier_work () =
     }
   in
   (* A new session: told whatever was marked (80f2dfbq, B4b). *)
-  let said ?(forge = Some forge) () = Option.map (fun (h, m) -> (h, Coalesce_core.Shown.to_string m)) (E.check (ws forge) ~fresh:true (task admin a)) in
+  let check ws ~fresh v = match E.check ws ~fresh v with Ok r -> r | Error e -> Alcotest.failf "cannot be told: %s" e in
+  let said ?(forge = Some forge) () = Option.map (fun (h, m) -> (h, Coalesce_core.Shown.to_string m)) (check (ws forge) ~fresh:true (task admin a)) in
   let says what sub = match said () with Some (h, m) -> Alcotest.(check string) (what ^ ": the head") short h; Alcotest.(check bool) (what ^ ": " ^ m) true (contains m sub) | None -> Alcotest.failf "%s: nothing said" what in
   (* The branch still in the repository: nothing to say. *)
   Alcotest.(check bool) "the branch there: nothing" true (said () = None);
@@ -6627,13 +6632,13 @@ let test_earlier_work () =
      names it, with its pull request. *)
   let v = task admin a in
   Alcotest.(check bool) "nothing for the body before" true (E.in_body (ws (Some forge)) c v = None);
-  (match E.check (ws (Some forge)) ~fresh:false v with Some (h, _) -> E.mark (ws (Some forge)) v h | None -> Alcotest.fail "nothing to tell");
+  (match check (ws (Some forge)) ~fresh:false v with Some (h, _) -> E.mark (ws (Some forge)) v h | None -> Alcotest.fail "nothing to tell");
   let v = task admin a in
   (* The told mark, at the full head the link's short one names. *)
   Alcotest.(check bool) "the mark: Earlier_work at the full head" true (Hosted.Told.mem (Earlier_work (Result.get_ok (Hosted.head_of_string head))) v.task.hosted.told);
   Alcotest.(check bool) "  no field written" true (Task.String_map.find_opt "host.earlier_work" v.task.fields = None);
-  Alcotest.(check bool) "told once: a resumed session, nothing" true (E.check (ws (Some forge)) ~fresh:false v = None);
-  Alcotest.(check bool) "  a new session: told, whatever the mark" true (E.check (ws (Some forge)) ~fresh:true v <> None);
+  Alcotest.(check bool) "told once: a resumed session, nothing" true (check (ws (Some forge)) ~fresh:false v = None);
+  Alcotest.(check bool) "  a new session: told, whatever the mark" true (check (ws (Some forge)) ~fresh:true v <> None);
   (match E.in_body (ws (Some forge)) c v with
   | Some s -> Alcotest.(check bool) ("the body: " ^ s) true (contains s ("up to " ^ short ^ ", merged as #1 (" ^ pr_url ^ ")"))
   | None -> Alcotest.fail "the body names nothing");
@@ -6641,7 +6646,7 @@ let test_earlier_work () =
      the first one only. *)
   let init_short = String.sub init 0 12 in
   ignore (ok (C.edit_task admin "demo" a { Op.empty_patch with links = Some [ { Task.rel = Task.Commit; target = branch ^ "@" ^ init_short } ] }));
-  (match E.check (ws (Some forge)) ~fresh:false (task admin a) with
+  (match check (ws (Some forge)) ~fresh:false (task admin a) with
   | Some (h, _) -> Alcotest.(check string) "another head: told" init_short h
   | None -> Alcotest.fail "another head: nothing told");
   (* A link an agent may write: a head that is no commit's name. *)
@@ -6654,9 +6659,36 @@ let test_earlier_work () =
   ignore (ok (C.edit_task admin "demo" a { Op.empty_patch with links = Some [ { Task.rel = Task.Commit; target = branch ^ "@" ^ short } ] }));
   sh (Printf.sprintf "%s merge -q --no-ff -s ours -m Merge %s && git -C %s push -q origin main" git_c head (q work));
   (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
-  match said ~forge:None () with
+  (match said ~forge:None () with
   | Some (_, m) -> Alcotest.(check bool) ("a merge commit: merged: " ^ m) true (contains m "was merged into main;" && not (contains m "pull request #"))
-  | None -> Alcotest.fail "a merge commit: nothing said"
+  | None -> Alcotest.fail "a merge commit: nothing said");
+  (* rtfvdnq5: pushed since the mirror's last fetch, which has neither the
+     branch nor the commit: it is fetched, and nothing is said to be gone. The
+     repository away, it cannot be told. *)
+  let pushed msg =
+    sh (Printf.sprintf "%s checkout -q -B %s main && %s commit -q --allow-empty -m %s && git -C %s push -q -f origin %s" git_c branch git_c msg (q work) branch);
+    let h = String.trim (In_channel.with_open_bin (Filename.concat work (".git/refs/heads/" ^ branch)) In_channel.input_all) in
+    ignore (ok (C.edit_task admin "demo" a { Op.empty_patch with links = Some [ { Task.rel = Task.Commit; target = branch ^ "@" ^ String.sub h 0 12 } ] }));
+    h
+  in
+  let h = pushed "Again" in
+  let away = origin ^ ".away" in
+  Sys.rename origin away;
+  (match E.check (ws None) ~fresh:true (task admin a) with
+  | Error e -> Alcotest.(check bool) ("away: " ^ e) true (contains e "which the mirror lacks, and the mirror's fetch failed")
+  | Ok _ -> Alcotest.fail "away: told all the same");
+  Sys.rename away origin;
+  Alcotest.(check bool) "not in the mirror yet" false (Code.has_commit c h);
+  Alcotest.(check bool) "pushed since: nothing" true (said ~forge:None () = None);
+  Alcotest.(check bool) "fetched for it" true (Code.has_commit c h);
+  (* Pushed and deleted since: fetched, and gone. *)
+  sh (Printf.sprintf "git -C %s push -q origin --delete %s" (q work) branch);
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  ignore (pushed "Then_deleted");
+  sh (Printf.sprintf "git -C %s push -q origin --delete %s" (q work) branch);
+  match said ~forge:None () with
+  | Some (_, m) -> Alcotest.(check bool) ("deleted since: " ^ m) true (contains m "is no longer a branch in the repository")
+  | None -> Alcotest.fail "deleted since: nothing said"
 
 (* A session never starts in a sandbox without its code (1zqf8d7w): a new
    sandbox whose base import is refused is held (no prompt, the reason
@@ -7002,6 +7034,124 @@ let test_host_owed_prompt () =
   eventually "t3's mark taken back" (fun () -> not (marked t3));
   Eio.Promise.resolve stopper ();
   released admin bob
+
+(* rtfvdnq5: work pushed since the mirror's last fetch, of which only the commit
+   link says so (its owner changed), in a workstream whose sandbox runs (w's turn,
+   which never ends, and a long follow): its agent is told where the work is, and
+   not that it is gone. Each of ilias's tasks given to bob:
+   1. t, the forge up;
+   2. t2, the forge away as its session opens: held, then told;
+   3. t3, its sandbox's git state unread once the branch is in: held, then
+      told. *)
+let test_host_told_where () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let br x = "coalesce/" ^ Id.to_string x in
+  (* Pushed by another, and recorded by its commit link only. *)
+  let pushed x =
+    let b = br x in
+    sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m theirs && git -C %s push -q origin %s" git_c b git_c (q work) b);
+    let h = String.trim (In_channel.with_open_bin (Filename.concat work (".git/refs/heads/" ^ b)) In_channel.input_all) in
+    ignore (ok (C.edit_task admin "demo" x { Op.empty_patch with links = Some [ { Task.rel = Commit; target = b ^ "@" ^ String.sub h 0 12 } ] }))
+  in
+  let r = create admin ~owner:bob "r" in
+  ignore (create admin ~owner:bob ~parent:r "w");
+  let t = create admin ~parent:r "t" in
+  let t2 = create admin ~parent:r "t2" in
+  let t3 = create admin ~parent:r "t3" in
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, lines, has = fake_host ~tmp () in
+  let base = { base with env = ("FAKE_ACP_SILENT_BEGIN", "1") :: base.env } in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 3600. }; repo = None }
+  in
+  let sandbox = "abscind-demo-" ^ Id.to_string r in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~fetch_retry:(1., 1.) ~sw ~client:bob_c config stop;
+  eventually ~timeout:40. "w silent" (fun () -> has "silent begin");
+  let asked x = List.exists (fun (en : Entry.t) -> en.kind = Question) (ok (C.entries admin "demo" (Entry.Task x))) in
+  let give x = ignore (ok (C.assign admin "demo" x ~owner:bob ~steal:false ())) in
+  let held x sub = List.length (entries_with admin x ~sub) in
+  let gone () = List.exists (fun l -> contains l "gone from the repository" || contains l "is no longer a branch") (lines ()) in
+  let told x =
+    eventually ~timeout:60. (Id.to_string x ^ " prompted") (fun () -> asked x);
+    Alcotest.(check int) "told where its work is, once" 1
+      (List.length (List.filter (fun l -> contains l "leads " && contains l ("your pushed branch is beside it, at upstream/" ^ br x)) (lines ())));
+    Alcotest.(check bool) "nothing said to be gone" false (gone ())
+  in
+  (* 1. *)
+  pushed t;
+  give t;
+  told t;
+  Alcotest.(check int) "not held" 0 (held t "**Prompt held**");
+  (* 2. *)
+  pushed t2;
+  let away = origin ^ ".away" in
+  Sys.rename origin away;
+  give t2;
+  eventually ~timeout:40. "t2 held" (fun () -> held t2 "**Prompt held**" = 1);
+  Alcotest.(check bool) "t2 not prompted" false (asked t2);
+  Sys.rename away origin;
+  told t2;
+  (* 3. *)
+  pushed t3;
+  fake.on_import <- (fun b -> if b = br t3 then fake.refuse_status <- List.init 1000 (fun _ -> sandbox));
+  give t3;
+  eventually ~timeout:40. "t3 held by what leads it" (fun () -> held t3 "its sandbox's git state cannot be read" = 1);
+  Alcotest.(check int) "  the branch in" 1 (held t3 "**Prompt held**: what became of this task's earlier work");
+  Alcotest.(check bool) "t3 not prompted" false (asked t3);
+  fake.refuse_status <- [];
+  told t3;
+  Eio.Promise.resolve stopper ()
+
+(* rtfvdnq5: the project's mirror cannot be made: a task whose work the board
+   says was pushed is held, said once, until it can; another is not. *)
+let test_host_no_mirror () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let a = create admin ~owner:bob "Pushed" and b = create admin ~owner:bob "Not pushed" in
+  let br = "coalesce/" ^ Id.to_string a in
+  sh (Printf.sprintf "%s checkout -q -b %s main && %s commit -q --allow-empty -m theirs && git -C %s push -q origin %s" git_c br git_c (q work) br);
+  let h = String.trim (In_channel.with_open_bin (Filename.concat work (".git/refs/heads/" ^ br)) In_channel.input_all) in
+  ignore (ok (C.edit_task admin "demo" a { Op.empty_patch with links = Some [ { Task.rel = Commit; target = br ^ "@" ^ String.sub h 0 12 } ] }));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  (* A file where the mirrors' directory goes. *)
+  let mirrors = Filename.concat tmp "mirrors" in
+  Out_channel.with_open_bin mirrors ignore;
+  let base, lines, _ = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun _fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let asked x = List.exists (fun (en : Entry.t) -> en.kind = Question) (ok (C.entries admin "demo" (Entry.Task x))) in
+  let held () = List.length (entries_with admin a ~sub:"the project's code is not known") in
+  eventually ~timeout:40. "held, said" (fun () -> held () = 1);
+  eventually ~timeout:40. "the other prompted" (fun () -> asked b);
+  Alcotest.(check bool) "not prompted" false (asked a);
+  Sys.remove mirrors;
+  eventually ~timeout:60. "prompted once it is there" (fun () -> asked a);
+  Alcotest.(check int) "said once" 1 (held ());
+  Alcotest.(check bool) "nothing said to be gone" false (List.exists (fun l -> contains l "is no longer a branch") (lines ()));
+  Eio.Promise.resolve stopper ()
 
 (* A pinned task moved under another root, in a host (twfe5hap, rows 1,
    3 and 8): its session keeps its old root's sandbox, its work is
@@ -11407,8 +11557,9 @@ let test_host_one_opening () =
 
 (* The host's starts and sessions on a scripted agent, in memory (bn0saf2x),
    so that a moment of an opening is exact: [model], while a promise, keeps
-   the model's setting unanswered; [earlier], what runs as a first prompt is
-   built. [prompts]: what the agent was prompted with, each answered at
+   the model's setting unanswered; [making], what runs as the protocol is
+   read for a prompt; [owed] and [lead], the gate's answers as a prompt goes
+   (rtfvdnq5). [prompts]: what the agent was prompted with, each answered at
    once. *)
 type opening_rig = {
   starts : Coalesce_agent.Starts.t;
@@ -11420,7 +11571,9 @@ type opening_rig = {
   say : Yojson.Safe.t -> unit;  (** a message from the agent *)
   model : unit Eio.Promise.t option ref;
   asked_model : bool ref;
-  earlier : (unit -> unit) ref;
+  making : (unit -> unit) ref;
+  owed : (unit -> (unit, string) result) ref;
+  lead : (fresh:bool -> ((Shown.t * (unit -> unit)) option, string) result) ref;
   after_turn : (unit -> unit) ref;  (** what runs after each turn, its session still registered *)
   finished : (unit -> unit) ref;  (** what runs as a done task's work is integrated, its session still registered *)
   delivery : Coalesce_agent.Delivery.t;
@@ -11442,8 +11595,9 @@ let opening_rig ?(opening_wait = Coalesce_agent.Starts.opening_wait) ?(awaits = 
   let module A = Coalesce_agent in
   let log = Watchdog.host_log in
   let member k = function `Assoc l -> Option.value (List.assoc_opt k l) ~default:`Null | _ -> `Null in
-  let model = ref None and asked_model = ref false and earlier = ref ignore and after_turn = ref ignore and finished = ref ignore and prompts = ref [] in
+  let model = ref None and asked_model = ref false and making = ref ignore and after_turn = ref ignore and finished = ref ignore and prompts = ref [] in
   let acked = ref [] and fatal = ref (fun _ -> false) and new_waits = ref None and opened = ref 0 in
+  let owed = ref (fun () -> Ok ()) and lead = ref (fun ~fresh:_ -> Ok None) in
   let answering = ref true and agent_now = ref (fun () -> `Not_idle) and ack_waits = ref None in
   let option current =
     `List
@@ -11504,7 +11658,7 @@ let opening_rig ?(opening_wait = Coalesce_agent.Starts.opening_wait) ?(awaits = 
   in
   let agents : A.Agents.t =
     {
-      protocol = (fun _ -> "THE PROTOCOL"); reviews = visits; answers = visits; link_for = (fun _ -> Some !current); owed_in = (fun _ -> Ok ()); relink = ignore;
+      protocol = (fun _ -> !making (); "THE PROTOCOL"); reviews = visits; answers = visits; link_for = (fun _ -> Some !current); owed_in = (fun _ -> !owed ()); relink = ignore;
       idle = (fun _ ~channel:_ -> !agent_now ()); workdir = (fun _ -> Ok tmp); after_turn = (fun _ -> !after_turn ()); finished = (fun _ _ -> !finished ()); exclusive = { run = (fun _ f -> f ()) };
     }
   in
@@ -11519,6 +11673,7 @@ let opening_rig ?(opening_wait = Coalesce_agent.Starts.opening_wait) ?(awaits = 
       {
         base; sw; clock = (clock () :> float Eio.Time.clock_ty Eio.Resource.t); sessions; state; delivery; opening; visit_end; agents;
         model = (fun () -> Some "fast"); poke = ignore; waiting; turn_ended = ignore; awaits;
+        lead = (fun ~fresh ~root:_ _ -> !lead ~fresh);
       }
   in
   let starts =
@@ -11526,7 +11681,6 @@ let opening_rig ?(opening_wait = Coalesce_agent.Starts.opening_wait) ?(awaits = 
       {
         base; sw; clock = (clock () :> float Eio.Time.clock_ty Eio.Resource.t); opening_wait; fatal = (fun e -> !fatal e);
         runner; sessions; waiting; visit_end; opening; agents; poke = ignore; push = A.Push_expected.create client ~project:"demo";
-        earlier = (fun () -> { A.Starts.check = (fun ~fresh:_ _ -> !earlier (); None) });
       }
   in
   let notify = A.Notify.create { A.Notify.base; runner; starts; sessions; delivery } in
@@ -11542,7 +11696,7 @@ let opening_rig ?(opening_wait = Coalesce_agent.Starts.opening_wait) ?(awaits = 
         A.Runner.link_ended runner link how )
   in
   {
-    starts; runner; sessions; waiting; state; link; say; model; asked_model; earlier; after_turn; finished; delivery; acked; notify; fatal; new_waits; opened; prompts;
+    starts; runner; sessions; waiting; state; link; say; model; asked_model; making; owed; lead; after_turn; finished; delivery; acked; notify; fatal; new_waits; opened; prompts;
     answering; connect; agent_now; ack_waits;
   }
 
@@ -11589,7 +11743,7 @@ let test_first_prompt_fails () =
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
   A.Host_state.opened rig.state a ~channel:"c0" ~session:"old-a";
   A.Waiting.add rig.waiting a feedback_text;
-  rig.earlier := (fun () -> failwith "boom");
+  rig.making := (fun () -> failwith "boom");
   let resume () = A.Starts.resume_session rig.starts (task admin a) ~prompt:None ~acks:[] in
   Alcotest.check_raises "it goes on" (Failure "boom") (fun () -> ignore (resume ()));
   (* Guarded, as at the host's start: asked for again. *)
@@ -11602,7 +11756,7 @@ let test_first_prompt_fails () =
   Alcotest.check_raises "but for what stops the host" (Failure "boom") (fun () -> guarded (fun _ -> true));
   Alcotest.(check bool) "not registered" false (A.Sessions.mem rig.sessions a);
   Alcotest.(check (list string)) "its feedback waits" [ Id.to_string a ] (List.map Id.to_string (A.Waiting.waiting rig.waiting));
-  rig.earlier := ignore;
+  rig.making := ignore;
   Alcotest.(check bool) "resumed" true (resume () <> None);
   eventually "prompted" (fun () -> !(rig.prompts) <> []);
   in_order "its first prompt" (List.hd (List.rev !(rig.prompts))) [ "THE PROTOCOL"; "Begin."; "FEEDBACK" ];
@@ -11619,21 +11773,19 @@ let test_link_ends_in_opening () =
   let a = with_recorded admin bob_c "Paint the shed" "old-a" in
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
   ignore (ok (C.post bob_c "demo" (Entry.Task a) Question "Which colour?"));
-  A.Host_state.opened rig.state a ~channel:"c0" ~session:"old-a";
-  A.Host_state.prompt_taken rig.state a ~session:"old-a";
-  rig.earlier := (fun () -> A.Sessions.link_gone rig.link Lost);
+  rig.making := (fun () -> A.Sessions.link_gone rig.link Lost);
   Alcotest.(check bool) "registered" true (A.Starts.resume_session rig.starts (task admin a) ~prompt:None ~acks:[] <> None);
   eventually "ended" (fun () -> not (A.Sessions.mem rig.sessions a));
   Alcotest.(check int) "prompted with nothing" 0 (List.length !(rig.prompts))
 
 (* A session of bob's live on the rig's agent, in a turn an earlier run
-   started (its prompt "p-1"). *)
-let in_earlier_turn admin bob_c rig =
+   started (its prompt "p-1"); its first, unshown yet, unless [prompted]. *)
+let in_earlier_turn ?(prompted = true) admin bob_c rig =
   let module A = Coalesce_agent in
   let a = with_recorded admin bob_c "Paint the shed" "old-a" in
   ignore (ok (C.claim bob_c "demo" a ~steal:false));
   A.Host_state.set rig.state a (fun _ ->
-      Some { channel = "c1"; session = "old-a"; prompt = Some {|"p-1"|}; acks = []; permission = None; tools_name = None; prompted = true });
+      Some { channel = "c1"; session = "old-a"; prompt = Some {|"p-1"|}; acks = []; permission = None; tools_name = None; prompted });
   A.Runner.await_earlier_turns rig.runner;
   a
 
@@ -11648,9 +11800,9 @@ let test_feedback_fails_in_turn () =
   Eio.Switch.run @@ fun sw ->
   let module A = Coalesce_agent in
   let rig = opening_rig ~sw ~tmp bob_c in
-  let a = in_earlier_turn admin bob_c rig in
+  let a = in_earlier_turn ~prompted:false admin bob_c rig in
   A.Waiting.add rig.waiting a feedback_text;
-  rig.earlier := (fun () -> failwith "boom");
+  rig.making := (fun () -> failwith "boom");
   let guarded f = A.Starts.guarded_resume rig.starts a f in
   guarded (fun () -> ignore (A.Starts.resume_session rig.starts (task admin a) ~prompt:None ~acks:[]));
   Alcotest.(check bool) "registered" true (A.Sessions.mem rig.sessions a);
@@ -11777,9 +11929,9 @@ let test_ends_while_told_in_turn () =
   Eio.Switch.run @@ fun sw ->
   let module A = Coalesce_agent in
   let rig = opening_rig ~sw ~tmp bob_c in
-  let a = in_earlier_turn admin bob_c rig in
+  let a = in_earlier_turn ~prompted:false admin bob_c rig in
   A.Waiting.add rig.waiting a feedback_text;
-  (rig.earlier :=
+  (rig.making :=
      fun () ->
        A.Sessions.link_gone rig.link Exited;
        A.Runner.end_stale rig.runner a;
@@ -11816,6 +11968,66 @@ let woken_round rig =
   retry_round rig
 
 let told rig text = List.length (List.filter (fun p -> contains p text) !(rig.prompts))
+
+(* rtfvdnq5: what leads a prompt is made as it goes: not while a branch owed
+   is not in its sandbox; what cannot be made holds it, said once, with no
+   [Turn] written; then it leads the prompt, and is said to be told once. *)
+let test_led_after_gate () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent in
+  let rig = opening_rig ~sw ~tmp bob_c in
+  let a = create admin "Paint the shed" ~owner:bob in
+  let made = ref [] and told = ref 0 in
+  let notes sub = List.length (entries_with admin a ~sub) in
+  let marks () =
+    List.filter (fun k -> k = "start_held:owed" || k = "start_held:earlier") (List.map Hosted.Told.key_to_string (Hosted.Told.elements (task admin a).task.hosted.told))
+  in
+  let turn () = Option.map (fun (sl : Hosted.slot) -> sl.turn) (task admin a).task.hosted.slot in
+  (rig.owed := fun () -> Error "refused");
+  (rig.lead := fun ~fresh -> made := fresh :: !made; Error "no answer");
+  ignore (rig.connect ~root:a "c5");
+  A.Starts.start_session rig.starts a ~acks:[];
+  eventually "held by its gate" (fun () -> notes "**Prompt held**: a branch owed" = 1);
+  Alcotest.(check (list bool)) "nothing made yet" [] !made;
+  let before = turn () in
+  (rig.owed := fun () -> Ok ());
+  eventually ~timeout:20. "held by its lead" (fun () -> notes "cannot be read: no answer" = 1);
+  Alcotest.(check bool) "no turn written" true (turn () = before);
+  Alcotest.(check int) "nothing prompted" 0 (List.length !(rig.prompts));
+  (rig.lead := fun ~fresh -> made := fresh :: !made; Ok (Some (Shown.literal "THE LEAD", fun () -> incr told)));
+  eventually ~timeout:30. "prompted" (fun () -> !(rig.prompts) <> []);
+  in_order "led" (List.hd !(rig.prompts)) [ "THE LEAD"; "THE PROTOCOL"; "Begin." ];
+  Alcotest.(check bool) "its turn written" true (turn () <> before);
+  eventually "told once" (fun () -> !told = 1);
+  Alcotest.(check bool) "as for a new session" true (List.for_all Fun.id !made);
+  Alcotest.(check int) "said once" 1 (notes "cannot be read: no answer");
+  eventually "the marks taken back" (fun () -> marks () = []);
+  link_ends rig
+
+(* rtfvdnq5: two items in one prompt, each with a lead: made once, as for a new
+   session if one is, before the first of them. Its making fails first. *)
+let test_led_once () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent in
+  let rig = opening_rig ~sw ~tmp bob_c in
+  let a = create admin "Paint the shed" ~owner:bob in
+  let made = ref [] in
+  (rig.lead :=
+     fun ~fresh ->
+       made := fresh :: !made;
+       if List.length !made = 1 then failwith "boom" else Ok (Some (Shown.literal "THE LEAD", ignore)));
+  let item ?lead text = A.Sessions.item ?lead (Shown.literal text) in
+  ignore
+    (A.Runner.register ~kind:Own rig.runner rig.link a "old-a" ~transcript:"" ~first:(Some (item "FIRST")));
+  let s = Option.get (A.Sessions.find rig.sessions a) in
+  A.Runner.enqueue rig.runner s (item ~lead:(Led { fresh = false }) "SECOND");
+  A.Runner.enqueue rig.runner s (item ~lead:(Led { fresh = true }) "THIRD");
+  eventually ~timeout:20. "prompted" (fun () -> told rig "THIRD" = 1);
+  in_order "once, before the first led" (String.concat "\n" (List.rev !(rig.prompts))) [ "FIRST"; "THE LEAD"; "SECOND"; "THIRD" ];
+  Alcotest.(check (list bool)) "made again once it failed" [ true; true ] !made;
+  link_ends rig
 
 (* 416jscq6: an agent that does not answer session/new: its caller goes on
    after a while, the other tasks with it, and a message on the first is held.
@@ -11905,7 +12117,7 @@ let test_opening_fails_late () =
   let late ~sw ~acks =
     let rig = opening_rig ~opening_wait:0.3 ~sw ~tmp bob_c in
     let go_on, fail = Eio.Promise.create () in
-    (rig.earlier := fun () -> Eio.Promise.await go_on; failwith "boom");
+    (rig.making := fun () -> Eio.Promise.await go_on; failwith "boom");
     A.Waiting.add rig.waiting a feedback_text;
     List.iter
       (fun id ->
@@ -12892,7 +13104,11 @@ let test_own_lost_told ~what ~how () =
         ignore (A.Delivery.start rig.delivery n);
         A.Sessions.item ~acks:[ n.id ] text
     | `Feedback -> A.Sessions.item ~feedback:text text
-    | `Continue -> A.Sessions.item text
+    (* Led (rtfvdnq5), what leads it made at each prompt. *)
+    | `Continue ->
+        let made = ref 0 in
+        rig.lead := (fun ~fresh:_ -> incr made; Ok (Some (Shown.literal (Printf.sprintf "LEAD %d" !made), ignore)));
+        A.Sessions.item ~lead:(Led { fresh = false }) text
   in
   rig.answering := false;
   let link, ends = rig.connect ~root:a "c5" in
@@ -12940,7 +13156,8 @@ let test_own_lost_told ~what ~how () =
       eventually "its turn over" (fun () -> A.Runner.stale_turn rig.runner a = None);
       (match (what, how) with
       | `Notification, _ -> eventually "its notification held" (fun () -> held () = [ n.id ])
-      | (`Feedback | `Continue), `Timer -> eventually "told again" (fun () -> !(rig.prompts) = [ "TOLD"; "TOLD" ])
+      | `Feedback, `Timer -> eventually "told again" (fun () -> !(rig.prompts) = [ "TOLD"; "TOLD" ])
+      | `Continue, `Timer -> eventually "told again" (fun () -> !(rig.prompts) = [ "LEAD 2\n\nTOLD"; "LEAD 1\n\nTOLD" ])
       | (`Feedback | `Continue), _ ->
           (* Its session leaves, to be resumed. *)
           eventually "a resume asked for" (fun () -> A.Waiting.resume_wanted rig.waiting a);
@@ -15329,7 +15546,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "a task's path, checked (b7vre2z2)" `Quick test_local_workdir; Alcotest.test_case "a path refused, in a host (b7vre2z2)" `Quick test_host_workdir_refused; Alcotest.test_case "resumed by a local host (5ebk0g4g)" `Quick test_host_resume_not_known; Alcotest.test_case "a message after a permission (shmahnv3)" `Quick test_host_message_after_permission; Alcotest.test_case "the first prompt leads (bn0saf2x)" `Quick test_first_prompt_leads; Alcotest.test_case "the first prompt fails (bn0saf2x)" `Quick test_first_prompt_fails; Alcotest.test_case "the link ends in the opening (bn0saf2x)" `Quick test_link_ends_in_opening; Alcotest.test_case "feedback that fails in an earlier turn (bn0saf2x)" `Quick test_feedback_fails_in_turn; Alcotest.test_case "an earlier turn ends in the opening (bn0saf2x)" `Quick test_earlier_turn_ends_in_opening; Alcotest.test_case "feedback on a dead link (b33sn9wx)" `Quick test_feedback_on_dead_link; Alcotest.test_case "told to an ended session (b33sn9wx)" `Quick test_told_to_ended; Alcotest.test_case "ended while told in a turn (b33sn9wx)" `Quick test_ends_while_told_in_turn; Alcotest.test_case "an opening that takes long (416jscq6)" `Quick test_slow_opening; Alcotest.test_case "reassigned while being opened (416jscq6)" `Quick test_reassigned_in_opening; Alcotest.test_case "a subtask ready while being opened (416jscq6)" `Quick test_subtask_ready_in_opening; Alcotest.test_case "an opening that fails late (416jscq6)" `Quick test_opening_fails_late; Alcotest.test_case "a model never set (416jscq6)" `Quick test_model_never_set; Alcotest.test_case "ACP: no answer in time (416jscq6)" `Quick test_acp_silent; Alcotest.test_case "away and back (42dfjdsj)" `Quick test_away_and_back; Alcotest.test_case "assigned during a visit (42dfjdsj)" `Quick test_assigned_in_visit; Alcotest.test_case "ready below a visit (42dfjdsj)" `Quick test_ready_below_visit; Alcotest.test_case "a visit's task not read (42dfjdsj)" `Quick test_visit_not_read; Alcotest.test_case "reopened at its end (42dfjdsj)" `Quick test_reopened_at_end; Alcotest.test_case "a message at its end (42dfjdsj)" `Quick test_message_at_end; Alcotest.test_case "a late stop (42dfjdsj)" `Quick test_late_stop; Alcotest.test_case "ready with the stop (42dfjdsj)" `Quick test_ready_with_stop; Alcotest.test_case "one opening at a time (qehtqj3c)" `Quick test_host_one_opening; Alcotest.test_case "turned away, then woken (qehtqj3c)" `Quick test_host_opening_wakes; Alcotest.test_case "a reopened task's start held (qehtqj3c)" `Quick test_host_start_reopened; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "a rewrite, what is pushed not known" `Quick test_code_receive_pushed_unknown; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the mirror's fetches back off" `Quick test_fetch_backoff; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "a task's path, checked (b7vre2z2)" `Quick test_local_workdir; Alcotest.test_case "a path refused, in a host (b7vre2z2)" `Quick test_host_workdir_refused; Alcotest.test_case "resumed by a local host (5ebk0g4g)" `Quick test_host_resume_not_known; Alcotest.test_case "a message after a permission (shmahnv3)" `Quick test_host_message_after_permission; Alcotest.test_case "the first prompt leads (bn0saf2x)" `Quick test_first_prompt_leads; Alcotest.test_case "the first prompt fails (bn0saf2x)" `Quick test_first_prompt_fails; Alcotest.test_case "a lead made as its prompt goes (rtfvdnq5)" `Quick test_led_after_gate; Alcotest.test_case "one lead for a prompt (rtfvdnq5)" `Quick test_led_once; Alcotest.test_case "the link ends in the opening (bn0saf2x)" `Quick test_link_ends_in_opening; Alcotest.test_case "feedback that fails in an earlier turn (bn0saf2x)" `Quick test_feedback_fails_in_turn; Alcotest.test_case "an earlier turn ends in the opening (bn0saf2x)" `Quick test_earlier_turn_ends_in_opening; Alcotest.test_case "feedback on a dead link (b33sn9wx)" `Quick test_feedback_on_dead_link; Alcotest.test_case "told to an ended session (b33sn9wx)" `Quick test_told_to_ended; Alcotest.test_case "ended while told in a turn (b33sn9wx)" `Quick test_ends_while_told_in_turn; Alcotest.test_case "an opening that takes long (416jscq6)" `Quick test_slow_opening; Alcotest.test_case "reassigned while being opened (416jscq6)" `Quick test_reassigned_in_opening; Alcotest.test_case "a subtask ready while being opened (416jscq6)" `Quick test_subtask_ready_in_opening; Alcotest.test_case "an opening that fails late (416jscq6)" `Quick test_opening_fails_late; Alcotest.test_case "a model never set (416jscq6)" `Quick test_model_never_set; Alcotest.test_case "ACP: no answer in time (416jscq6)" `Quick test_acp_silent; Alcotest.test_case "away and back (42dfjdsj)" `Quick test_away_and_back; Alcotest.test_case "assigned during a visit (42dfjdsj)" `Quick test_assigned_in_visit; Alcotest.test_case "ready below a visit (42dfjdsj)" `Quick test_ready_below_visit; Alcotest.test_case "a visit's task not read (42dfjdsj)" `Quick test_visit_not_read; Alcotest.test_case "reopened at its end (42dfjdsj)" `Quick test_reopened_at_end; Alcotest.test_case "a message at its end (42dfjdsj)" `Quick test_message_at_end; Alcotest.test_case "a late stop (42dfjdsj)" `Quick test_late_stop; Alcotest.test_case "ready with the stop (42dfjdsj)" `Quick test_ready_with_stop; Alcotest.test_case "one opening at a time (qehtqj3c)" `Quick test_host_one_opening; Alcotest.test_case "turned away, then woken (qehtqj3c)" `Quick test_host_opening_wakes; Alcotest.test_case "a reopened task's start held (qehtqj3c)" `Quick test_host_start_reopened; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "a rewrite, what is pushed not known" `Quick test_code_receive_pushed_unknown; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the mirror's fetches back off" `Quick test_fetch_backoff; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
@@ -15394,7 +15611,7 @@ let () =
           Alcotest.test_case "the head the board says was pushed" `Quick test_pushed_head;
           Alcotest.test_case "what became of the earlier work" `Quick test_earlier_work;
           Alcotest.test_case "the state file, named after the principal" `Quick test_state_file_name;
-          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "the branches owed, before every prompt" `Quick test_host_owed_prompt; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held; Alcotest.test_case "what is known of the code in a sandbox, and its waits" `Quick test_seed_hold; Alcotest.test_case "a sandbox whose code cannot be given, said" `Quick test_not_seeded_said; Alcotest.test_case "a sandbox whose code cannot be given, in a host" `Quick test_held_in_host;
+          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "the branches owed, before every prompt" `Quick test_host_owed_prompt; Alcotest.test_case "told where its pushed work is (rtfvdnq5)" `Quick test_host_told_where; Alcotest.test_case "pushed work, and no mirror yet (rtfvdnq5)" `Quick test_host_no_mirror; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held; Alcotest.test_case "what is known of the code in a sandbox, and its waits" `Quick test_seed_hold; Alcotest.test_case "a sandbox whose code cannot be given, said" `Quick test_not_seeded_said; Alcotest.test_case "a sandbox whose code cannot be given, in a host" `Quick test_held_in_host;
           Alcotest.test_case "one task, two sandboxes, in a host" `Quick test_host_two_slots;
           Alcotest.test_case "the earlier work told, in a host" `Quick (test_host_earlier_work ~resume:true);
           Alcotest.test_case "the earlier work told again to a new session" `Quick (test_host_earlier_work ~resume:false); Alcotest.test_case "the six's form: an old session field not resumed" `Quick test_host_old_session_field;
