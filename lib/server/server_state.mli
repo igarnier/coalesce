@@ -1,7 +1,7 @@
 (** The server's state (SPEC §9): the data directory and registry, the
     projects' stores, the notifier and live streams, web sessions, and
     what writes keep (idempotency, leases). Built by {!create}; the
-    projects' stores are opened by {!Publish.catch_up}.
+    projects' stores are opened by {!Publish.open_stores}.
 
     Each field is a module's own state, reached through that module's
     functions (Stores, Lease, Sessions, Live_hub, Notifier, Idempotency

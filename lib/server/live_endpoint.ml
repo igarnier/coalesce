@@ -136,5 +136,7 @@ let handle ~clock ?(keepalive = default_keepalive) ~on_close app (req : Api_http
       | s -> Some (`Stream (headers, s))
       | exception Api_http.Fail e -> Some (`Response (Api_http.error_response e))
       | exception (Store.Invalid_store msg | Failure msg) ->
-          Some (`Response (Api_http.error_response (Api_error.make 500 "internal" msg))))
+          Some (`Response (Api_http.error_response (Api_error.make 500 "internal" msg)))
+      | exception (Git.Error _ as e) ->
+          Some (`Response (Api_http.error_response (Api_error.make 500 "internal" (Printexc.to_string e)))))
   | _ -> None

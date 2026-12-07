@@ -18,6 +18,7 @@ let server_version = "0.1.0"
 
 let create ?session_ttl ?secure_cookies ?write_limits ~sizes ~dd ~registry ~init_store ~open_store ~timeout () =
   let t = Server_state.create ?session_ttl ?secure_cookies ?write_limits ~sizes ~dd ~registry ~init_store ~open_store ~timeout () in
+  Publish.open_stores t;
   List.iter (Publish.catch_up t) registry.projects;
   t
 

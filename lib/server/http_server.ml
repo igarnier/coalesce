@@ -123,7 +123,7 @@ let make_app ?session_ttl ?secure_cookies ?write_limits ~sizes env dd ~hook_exe 
     ~init_store:(fun ~principals ~git_dir project ~actor -> Store.init ~hook_exe ~sizes ~principals mgr ~git_dir ~branch:"coalesce" project ~actor)
     ~open_store:(fun ~principals ~git_dir ~branch ->
       let git = Git.v mgr ~git_dir in
-      (* Every store is opened at start (Publish.catch_up): every hook
+      (* Every store is opened at start (Publish.open_stores): every hook
          carries the server's sizes from then on. *)
       Store.install_hook ~sizes git ~exe:hook_exe ~branch;
       Store.open_ ~sizes ~principals git ~branch)

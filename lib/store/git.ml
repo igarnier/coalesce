@@ -149,25 +149,33 @@ let ls_tree_sized ?dir t commit =
                  match int_of_string_opt size with Some n -> Some ({ mode; oid = of_git ~cmd:"ls-tree" oid; path }, n) | None -> None)
              | _ -> None))
 
-(** Contents of many blobs, in one [cat-file --batch] process. *)
+(** Contents of many blobs, in one [cat-file --batch] process. An object
+    that is missing, which git answers with status 0, is an {!Error} too
+    (4sh91ayx). *)
 let cat_blobs t oids =
   match oids with
   | [] -> []
   | _ ->
       let out = output ~stdin:(String.concat "\n" oids ^ "\n") t [ "cat-file"; "--batch" ] in
       let len = String.length out in
+      let fail stderr = raise (Error { args = [ "cat-file"; "--batch" ]; status = 0; stderr }) in
       let rec go pos acc = function
         | [] -> List.rev acc
         | oid :: rest -> (
-            let nl = String.index_from out pos '\n' in
+            let nl =
+              match if pos <= len then String.index_from_opt out pos '\n' else None with
+              | Some nl -> nl
+              | None -> fail "truncated output"
+            in
             let header = String.sub out pos (nl - pos) in
             match String.split_on_char ' ' header with
             | [ _; "blob"; size ] ->
                 let size = int_of_string size in
-                if nl + 1 + size > len then failwith "git cat-file: truncated output";
+                if nl + 1 + size > len then fail "truncated output";
                 let content = String.sub out (nl + 1) size in
                 go (nl + 1 + size + 1) (content :: acc) rest
-            | _ -> failwith (Printf.sprintf "git cat-file: unexpected %S for %s" header oid))
+            | [ _; "missing" ] -> fail (Printf.sprintf "object %s is missing" oid)
+            | _ -> fail (Printf.sprintf "unexpected %S for %s" header oid))
       in
       go 0 [] oids
 

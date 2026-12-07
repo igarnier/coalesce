@@ -691,3 +691,31 @@ other, with what the parser says of the file, escaped; status 5.
   $ validate
   branch coalesce does not exist
   [5]
+
+`serve` on a data directory with broken projects (4sh91ayx): not started,
+every one named with its problem, escaped, and status 5; no backtrace.
+
+  $ cp -r data broken
+  $ STORE=broken/projects/demo/store.git
+  $ settings bad.toml
+  $ run $GUARD coalesce serve --data broken --listen 127.0.0.1:0
+  coalesce: the server is not started: 1 project cannot be opened
+    demo: <rev>: invalid coalesce.toml: id: invalid project id "de\027[31mmo"
+  Check one again with: coalesce admin validate --data broken --project PROJECT
+  [5]
+
+A file's object missing from the repository: said by `serve`, and by the
+command it names.
+
+  $ cp -r data lacking
+  $ STORE=lacking/projects/demo/store.git
+  $ blob=$(git -C $STORE rev-parse coalesce:coalesce.toml)
+  $ rm -f $STORE/objects/$(echo $blob | sed 's|^..|&/|')
+  $ run $GUARD coalesce serve --data lacking --listen 127.0.0.1:0
+  coalesce: the server is not started: 1 project cannot be opened
+    demo: git cat-file: object <rev> is missing
+  Check one again with: coalesce admin validate --data lacking --project PROJECT
+  [5]
+  $ run coalesce admin validate --data lacking --project demo
+  git cat-file: object <rev> is missing
+  [5]

@@ -10,8 +10,9 @@ type t = Server_state.t
 
 val server_version : string
 
-(** The state, the projects' stores opened and caught up
-    ({!Publish.catch_up}). *)
+(** The state, the projects' stores all opened, then caught up
+    ({!Publish.open_stores}, {!Publish.catch_up}; {!Publish.Broken} stops
+    it). *)
 val create :
   ?session_ttl:float ->
   ?secure_cookies:bool ->

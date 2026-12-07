@@ -10,8 +10,19 @@ open Coalesce_store
     notifications its state now contradicts retired (§6.3). *)
 val process : Server_state.t -> Registry.project -> Store.revision list -> unit
 
-(** On startup: the project's store opened, and the revisions after its
-    cursor processed. *)
+(** Projects that stop the server's start, each with what is wrong with it
+    ({!Coalesce_store.Store.problem_of_exn}); 4sh91ayx, Ilias's choice. *)
+exception Broken of (string * string) list
+
+(** On startup, first: every project's store opened, so that nothing is
+    published by a start that stops. {!Broken} with all those that cannot
+    be. *)
+val open_stores : Server_state.t -> unit
+
+(** On startup, then: the revisions after the project's cursor processed. A
+    cursor the store cannot start from is restarted from the head, said on
+    stderr. {!Broken} if git fails otherwise: the cursor stays, and the next
+    start goes on from it. *)
 val catch_up : Server_state.t -> Registry.project -> unit
 
 (** What other writers committed to a project's store (or every

@@ -103,6 +103,9 @@ let run f =
   | exception Sys_error m ->
       eline [ lit "coalesce: "; esc m ];
       1
+  | exception (Coalesce_store.Git.Error _ as e) ->
+      eline [ lit "coalesce: "; esc (Option.value ~default:"" (Coalesce_store.Store.problem_of_exn e)) ];
+      1
 
 (* ---------- Common options ---------- *)
 
@@ -1864,7 +1867,17 @@ let serve =
        | None -> usage "expected HOST:PORT"
      in
      try Eio_main.run (fun env -> Coalesce_server.Http_server.run ~secure_cookies ~allowed_hosts ~limits ~sizes env ~data ~host ~port)
-     with Coalesce_server.Datadir.Locked m -> die 1 "%s" m
+     with
+     | Coalesce_server.Datadir.Locked m -> die 1 "%s" m
+     | Coalesce_server.Publish.Broken l ->
+         (* Every one named (4sh91ayx). What a store's files hold is in the
+            problems: escaped. *)
+         let n = List.length l in
+         eline
+           [ lit "coalesce: the server is not started: "; esc (string_of_int n); lit (if n = 1 then " project cannot be opened" else " projects cannot be opened") ];
+         List.iter (fun (id, problem) -> eline [ lit "  "; esc id; lit ": "; esc problem ]) l;
+         eline [ lit "Check one again with: coalesce admin validate --data "; esc data; lit " --project PROJECT" ];
+         raise (Exit_with 5)
 
 let admin_cmds =
   let init =
@@ -1914,10 +1927,13 @@ let admin_cmds =
        (* Read-only: the sizes bound writes, of which there are none here. *)
        let store =
          try Coalesce_store.Store.open_ ~sizes:Coalesce_core.Sizes.default ~principals:Coalesce_store.Store.anyone git ~branch:"coalesce"
-         with Coalesce_store.Store.Invalid_store problem ->
-           (* Not even opened: that is the problem, said as the others. *)
-           line [ esc problem ];
-           raise (Exit_with 5)
+         with e -> (
+           match Coalesce_store.Store.problem_of_exn e with
+           | None -> raise e
+           | Some problem ->
+               (* Not even opened: that is the problem, said as the others. *)
+               line [ esc problem ];
+               raise (Exit_with 5))
        in
        let snap = Coalesce_store.Store.snapshot store in
        (* The warnings too (W1–W4, without the registry: membership and known

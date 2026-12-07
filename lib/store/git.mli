@@ -83,7 +83,8 @@ val ls_tree : ?dir:string -> t -> oid -> entry list
     before reading. *)
 val ls_tree_sized : ?dir:string -> t -> oid -> (entry * int) list
 
-(** Contents of many blobs, in one [cat-file --batch] process, in order. *)
+(** Contents of many blobs, in one [cat-file --batch] process, in order.
+    {!Error} if one is missing (4sh91ayx). *)
 val cat_blobs : t -> oid list -> string list
 
 (** Contents of [path] at [commit], if it exists. *)

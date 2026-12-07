@@ -638,6 +638,18 @@ type t = {
 
 exception Invalid_store of string
 
+let problem_of_exn = function
+  | Invalid_store m | Sys_error m -> Some m
+  | Git.Error { args; status; stderr } ->
+      let args = List.filter (fun a -> not (String.starts_with ~prefix:"--git-dir=" a)) args in
+      let said = String.split_on_char '\n' stderr |> List.map String.trim |> List.filter (( <> ) "") in
+      Some
+        (Printf.sprintf "git %s: %s"
+           (match args with [] -> "" | a :: _ -> a)
+           (match said with [] -> Printf.sprintf "status %d" status | l -> String.concat "; " l))
+  | Unix.Unix_error (e, _, file) -> Some (if file = "" then Unix.error_message e else file ^ ": " ^ Unix.error_message e)
+  | _ -> None
+
 let ref_ t = Git.branch_ref t.branch
 let snapshot t = t.snap
 let git t = t.git
@@ -733,8 +745,11 @@ let sync t =
 (** Events of the revisions after [from] up to the current head, recomputed
     from git (used to catch up after a restart, §9.3). *)
 let events_since t ~from =
-  match load_snapshot t.git from with
-  | Error e -> raise (Invalid_store e)
+  match
+    if Git.rev_parse t.git (from : Git.oid :> string) = None then Error (Printf.sprintf "%s is not a commit of the store" (from :> string))
+    else load_snapshot t.git from
+  with
+  | Error _ as e -> e
   | Ok start ->
       let commits = Git.rev_list t.git ~from:(Some from) ~to_:t.snap.commit in
       let _, revs =
@@ -745,7 +760,7 @@ let events_since t ~from =
             (after, { commit; actor; op = None; events = events_of_step t ~actor snap after added; paths } :: acc))
           (start, []) commits
       in
-      List.rev revs
+      Ok (List.rev revs)
 
 (* ---------- Writes ---------- *)
 

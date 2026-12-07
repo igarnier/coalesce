@@ -78,6 +78,13 @@ type revision = {
     not load. *)
 exception Invalid_store of string
 
+(** What is wrong with a store, if that is what the exception says
+    (4sh91ayx): {!Invalid_store}, git failing in it ({!Git.Error}), or its
+    files not readable. [None] for any other: a fault of ours, or git that
+    cannot be run. On one line, but for what the store's files hold: to
+    escape where it is printed. *)
+val problem_of_exn : exn -> string option
+
 (** What the store needs to know of principals, from the server (it knows
     none itself): given at construction, so that no store runs without
     them. *)
@@ -118,8 +125,10 @@ val now : unit -> Timestamp.t
 val sync : t -> revision list
 
 (** Revisions after [from] up to the current head, recomputed from git
-    (used to catch up after a restart, §9.3). *)
-val events_since : t -> from:Git.oid -> revision list
+    (used to catch up after a restart, §9.3). [Error] if there is nothing to
+    start from: [from] is not a commit of the store, or its snapshot does not
+    load (the store was broken there, and repaired since; 4sh91ayx). *)
+val events_since : t -> from:Git.oid -> (revision list, string) result
 
 (** {1 Writes}
 

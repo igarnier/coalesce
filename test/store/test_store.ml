@@ -122,7 +122,7 @@ let test_ops_and_reload () =
     (State.tasks s1);
   Alcotest.(check bool) "same etags" true (Id.Map.equal String.equal snap.etags (Store.snapshot reloaded).etags);
   (* Events recomputed from git after a "restart" match. *)
-  let revs = Store.events_since reloaded ~from:c0 in
+  let revs = Result.get_ok (Store.events_since reloaded ~from:c0) in
   Alcotest.(check int) "revisions since init" 5 (List.length revs);
   Alcotest.(check (list string)) "last revision events" [ "prereq_done"; "task_ready" ]
     (names (Some (List.nth revs 4)))

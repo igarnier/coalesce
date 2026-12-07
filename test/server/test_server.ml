@@ -1038,6 +1038,117 @@ let test_damaged_cursor () =
       let head = Option.get (Git.rev_parse git "refs/heads/coalesce") in
       Alcotest.(check string) "restarted from the head" ((head :> string) ^ "\n") (In_channel.with_open_bin cursor In_channel.input_all))
 
+(* A commit on the branch of [project]'s store, written to it directly: no
+   hook checks it. *)
+let commit_directly ~data project changes =
+  let git = Git.v (Eio.Stdenv.process_mgr (env ())) ~git_dir:(Filename.concat data (Printf.sprintf "projects/%s/store.git" project)) in
+  let parent = Option.get (Git.rev_parse git "refs/heads/coalesce") in
+  let tree = Git.write_tree git ~base:(Some parent) changes in
+  let who = { Git.name = "bob"; email = "bob@example.com"; date = "2026-11-12T10:00:00Z" } in
+  let c = Git.commit_tree git ~tree ~parent:(Some parent) ~author:who ~committer:who ~message:"by hand\n" in
+  ignore (Git.update_ref git ~ref_:"refs/heads/coalesce" ~old:(Some parent) ~new_:c);
+  (c :> string)
+
+(* What is wrong with each project, when the server does not start. *)
+let start_stopped data =
+  match
+    Http_server.make_app ~sizes:Coalesce_core.Sizes.default (env ()) (Datadir.v data) ~hook_exe:(coalesce_exe ())
+  with
+  | _ -> Alcotest.fail "started"
+  | exception Coalesce_server.Publish.Broken l -> l
+
+let read_file f = In_channel.with_open_bin f In_channel.input_all
+let toml_of ~data project =
+  let git = Git.v (Eio.Stdenv.process_mgr (env ())) ~git_dir:(Filename.concat data (Printf.sprintf "projects/%s/store.git" project)) in
+  Option.get (Git.show git (Option.get (Git.rev_parse git "refs/heads/coalesce")) Layout.project_file)
+
+(* Projects that cannot be opened stop the start (4sh91ayx): every one is
+   named, and nothing is published, not even of a sound one among them; once
+   repaired, the server starts and publishes. *)
+let test_broken_projects () =
+  let base = Filename.temp_dir "coalesce-broken" "" in
+  let data = Filename.concat base "data" in
+  Fun.protect ~finally:(fun () -> rm_rf base) @@ fun () ->
+  let admin_token = ref "" and a = ref (Id.of_string_exn "00000000") in
+  with_server ~data (fun ~sw ~server ~token ~data:_ ->
+      admin_token := Option.get token;
+      let admin = client ~sw ~server !admin_token in
+      ignore (ok (C.create_project admin ~id:"attic" ~name:"Attic"));
+      let admin, _ = setup ~sw ~server ~token in
+      ignore (ok (C.create_project admin ~id:"shed" ~name:"Shed"));
+      a := create admin "A" ~owner:bob);
+  let git = Git.v (Eio.Stdenv.process_mgr (env ())) ~git_dir:(store_dir data) in
+  let t = State.get (Store.snapshot (Store.open_ ~sizes:Coalesce_core.Sizes.default ~principals:Store.anyone git ~branch:"coalesce")).state !a in
+  ignore
+    (commit_directly ~data "demo"
+       [ (Layout.task_file !a, Some (Task_file.print { t with state = Done { closure = { at = t.created_at; by = bob }; reason = Plain } })) ]);
+  let attic = toml_of ~data "attic" in
+  ignore (commit_directly ~data "attic" [ (Layout.project_file, Some "name = \n") ]);
+  let shed = Filename.concat data "projects/shed/store.git" in
+  Sys.rename shed (shed ^ ".away");
+  let cursor = Filename.concat data "projects/demo/cursor" in
+  let before = read_file cursor in
+  (match List.sort compare (start_stopped data) with
+  | [ ("attic", p); ("shed", q) ] ->
+      Alcotest.(check bool) ("the file named: " ^ p) true (contains ~sub:"invalid coalesce.toml" p);
+      Alcotest.(check bool) ("the directory named: " ^ q) true (contains ~sub:"projects/shed/store.git" q)
+  | l -> Alcotest.failf "broken: %s" (String.concat ", " (List.map fst l)));
+  Alcotest.(check string) "the sound one not published" before (read_file cursor);
+  ignore (commit_directly ~data "attic" [ (Layout.project_file, Some attic) ]);
+  Sys.rename (shed ^ ".away") shed;
+  with_server ~data (fun ~sw ~server ~token:_ ~data:_ ->
+      let kinds = List.map (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind) (ok (C.inbox (client ~sw ~server !admin_token))) in
+      Alcotest.(check (list string)) "published once repaired" [ "task_done" ] kinds)
+
+(* A cursor that the store cannot start from does not stop the start
+   (4sh91ayx). A store broken while the server runs has its cursor at the
+   broken revision: repaired by a later one, it starts, from the head, and
+   publishes what follows. So with a cursor that names no commit. Git failing
+   there otherwise stops it, the cursor kept. *)
+let test_unusable_cursor () =
+  let base = Filename.temp_dir "coalesce-cursor" "" in
+  let data = Filename.concat base "data" in
+  Fun.protect ~finally:(fun () -> rm_rf base) @@ fun () ->
+  let cursor = Filename.concat data "projects/demo/cursor" in
+  let admin_token = ref "" and bob_token = ref "" and broken = ref "" and good = ref "" in
+  with_server ~data (fun ~sw ~server ~token ~data:_ ->
+      admin_token := Option.get token;
+      let admin, _ = setup ~sw ~server ~token in
+      bob_token := snd (ok (C.create_token admin bob ~name:"cursor" ()));
+      good := toml_of ~data "demo";
+      broken := commit_directly ~data "demo" [ (Layout.project_file, Some "name = \n") ];
+      Coalesce_server.App.sync_all (Option.get !app_ref));
+  Alcotest.(check string) "the cursor at the broken revision" (!broken ^ "\n") (read_file cursor);
+  Alcotest.(check (list string)) "stopped, broken" [ "demo" ] (List.map fst (start_stopped data));
+  let starts_from_head what =
+    with_server ~data (fun ~sw ~server ~token:_ ~data:_ ->
+        let admin = client ~sw ~server !admin_token and bob_c = client ~sw ~server !bob_token in
+        let git = Git.v (Eio.Stdenv.process_mgr (env ())) ~git_dir:(store_dir data) in
+        Alcotest.(check string) (what ^ ": from the head") ((Option.get (Git.rev_parse git "refs/heads/coalesce") :> string) ^ "\n") (read_file cursor);
+        let t = create admin what ~owner:bob in
+        ignore (ok (C.claim bob_c "demo" t ~steal:false));
+        ignore (ok (C.complete bob_c "demo" t ~force:false ()));
+        Alcotest.(check bool) (what ^ ": what follows, published") true
+          (List.exists (fun (n : V1.Notification.t) -> contains ~sub:(Id.to_string t) n.message && V1.Notification.kind_to_string n.kind = "task_done") (ok (C.inbox admin))))
+  in
+  ignore (commit_directly ~data "demo" [ (Layout.project_file, Some !good) ]);
+  starts_from_head "repaired";
+  Out_channel.with_open_bin cursor (fun oc -> output_string oc (String.make 40 'a' ^ "\n"));
+  starts_from_head "no commit";
+  (* A file of the cursor's revision gone from the store, the head whole. *)
+  let at = commit_directly ~data "demo" [ (Layout.project_file, Some (!good ^ "# kept for the cursor\n")) ] in
+  ignore (commit_directly ~data "demo" [ (Layout.project_file, Some !good) ]);
+  Out_channel.with_open_bin cursor (fun oc -> output_string oc (at ^ "\n"));
+  let git = Git.v (Eio.Stdenv.process_mgr (env ())) ~git_dir:(store_dir data) in
+  let blob = String.trim (Git.For_tests.output git [ "rev-parse"; at ^ ":" ^ Layout.project_file ]) in
+  let file = Filename.concat (store_dir data) (Printf.sprintf "objects/%s/%s" (String.sub blob 0 2) (String.sub blob 2 38)) in
+  Sys.rename file (file ^ ".away");
+  (match start_stopped data with
+  | [ ("demo", p) ] ->
+      Alcotest.(check bool) ("the object and the cursor named: " ^ p) true (contains ~sub:(blob ^ " is missing") p && contains ~sub:cursor p)
+  | _ -> Alcotest.fail "not demo alone");
+  Alcotest.(check string) "the cursor kept" (at ^ "\n") (read_file cursor)
+
 (* Agent profiles (§9.2, Profiles): created, replaced and deleted by server
    admins, read by anyone; checked; named by agent principals, at creation
    or later by a server admin or the agent's sponsor; not deleted while in
@@ -2694,6 +2805,8 @@ let () =
           Alcotest.test_case "notification kinds" `Quick test_notification_kinds;
           Alcotest.test_case "readiness" `Quick test_readiness;
           Alcotest.test_case "a damaged publication cursor" `Quick test_damaged_cursor;
+          Alcotest.test_case "projects that cannot be opened" `Quick test_broken_projects;
+          Alcotest.test_case "a cursor the store cannot start from" `Quick test_unusable_cursor;
           Alcotest.test_case "the bundle bounded at the source" `Quick test_bounded_context;
           Alcotest.test_case "hook upgrade" `Quick test_hook_upgrade;
           Alcotest.test_case "web UI" `Quick test_web_ui;

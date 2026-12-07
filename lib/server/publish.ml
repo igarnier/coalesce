@@ -51,13 +51,36 @@ let process t (project : Registry.project) (revs : Store.revision list) =
     revs;
   if revs <> [] then retire_stale t project
 
-(** On startup: open the store and deliver the notifications of revisions
-    made while the server was down. *)
-let catch_up t (project : Registry.project) =
-  let store = t.open_store ~principals:(Registry.store_principals t.registry project.id) ~git_dir:(Datadir.store_dir t.dd project.id) ~branch:project.branch in
-  Stores.add t.stores project.id store;
+exception Broken of (string * string) list
+
+let open_stores t =
+  let broken =
+    List.filter_map
+      (fun (project : Registry.project) ->
+        match
+          t.open_store ~principals:(Registry.store_principals t.registry project.id) ~git_dir:(Datadir.store_dir t.dd project.id) ~branch:project.branch
+        with
+        | store ->
+            Stores.add t.stores project.id store;
+            None
+        | exception e -> (
+            match Store.problem_of_exn e with
+            | Some problem -> Some (project.id, problem)
+            | None -> raise e))
+      t.registry.projects
+  in
+  if broken <> [] then raise (Broken broken)
+
+let catch_up_store t (project : Registry.project) store =
   let head = (Store.snapshot store).commit in
-  let reset () = Datadir.atomic_write (Datadir.cursor_file t.dd project.id) ((head :> string) ^ "\n") in
+  let restart why =
+    prerr_endline
+      (Printf.sprintf
+         "coalesce: %s: %s: restarted from the head; notifications for revisions since the last published one may have \
+          been skipped"
+         project.id why);
+    Datadir.atomic_write (Datadir.cursor_file t.dd project.id) ((head :> string) ^ "\n")
+  in
   match Option.map String.trim (Datadir.read_file (Datadir.cursor_file t.dd project.id)) with
   | Some c when c = (head :> string) -> retire_stale t project
   | Some c -> (
@@ -65,15 +88,26 @@ let catch_up t (project : Registry.project) =
          (rgt4g15b): one that is not is a damaged cursor, said, and
          started again from the head. *)
       match Coalesce_store.Git.oid c with
-      | Some from -> process t project (Store.events_since store ~from)
-      | None ->
-          prerr_endline
-            (Printf.sprintf
-               "coalesce: %s: the publication cursor is not an object id: restarted from the head; notifications for \
-                revisions since the last published one may have been skipped"
-               project.id);
-          reset ())
-  | None -> reset ()
+      | Some from -> (
+          (* Nor does one that the store cannot start from stop the server:
+             broken while it ran, the store has its cursor at the broken
+             revision, and is repaired by a later one (4sh91ayx). *)
+          match Store.events_since store ~from with
+          | Ok revs -> process t project revs
+          | Error e -> restart (Printf.sprintf "the publication cursor cannot be started from (%S)" e))
+      | None -> restart "the publication cursor is not an object id")
+  | None -> Datadir.atomic_write (Datadir.cursor_file t.dd project.id) ((head :> string) ^ "\n")
+
+let catch_up t (project : Registry.project) =
+  match Stores.find t.stores project.id with
+  | None -> ()
+  | Some store -> (
+      try catch_up_store t project store
+      with e -> (
+        match Store.problem_of_exn e with
+        | Some problem ->
+            raise (Broken [ (project.id, Printf.sprintf "the revisions since its cursor, %s: %s" (Datadir.cursor_file t.dd project.id) problem) ])
+        | None -> raise e))
 
 let sync_project t (project : Registry.project) =
   match Stores.find t.stores project.id with

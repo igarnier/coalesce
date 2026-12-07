@@ -1295,6 +1295,19 @@ rename it over the old one.
 - `registry.json` is small and changes rarely. It is always rewritten whole, which makes every change to it atomic: written to a temporary file in the same directory (mode 600), synced, then renamed over it.
 - **Its own format** (p1b90ps1): defined field by field by the server (`Registry_file`), not borrowed from the API's representations, so that a change to the API does not change the file. Its `version` is 1. The reader is strict, since a field lost quietly here (a token's restriction, a `disabled`) would be a security change: another `version` (a newer server's file) is refused; an unknown field, at any level, is refused rather than dropped at the next save; a field that is present must decode, `null` included (a token's `projects` or `role_cap` that does not is an error for the whole file, never "unrestricted"); `disabled` and `server_admin` are required booleans. The server does not start on a refused file, and says what and where. A stored profile that breaks a rule made since is kept as it is (§9.2, *Profiles*).
 - **Notification ids are deterministic:** `<commit>-<n>`, where `<n>` is the event's index within that commit. Processing a revision first adds its notifications to the inboxes, skipping ids already present, and only then advances `cursor`. After a crash between the two steps, reprocessing the revision creates no duplicates.
+- **The start** (4sh91ayx, Ilias's choice): the server opens every project's
+  store, then publishes the revisions after each cursor, then serves. Stores
+  that cannot be opened (an invalid `coalesce.toml`, no branch, git failing
+  in the repository, an object missing, files not readable) stop it, before
+  anything is published: `coalesce serve` names every one, with what is wrong
+  with it and the command that checks it again (`coalesce admin validate`),
+  and exits with 5. It may have written the stores' hooks (§8.4) by then.
+  A cursor that cannot be started from does not stop it (not an object id,
+  not a commit of the store, or a revision whose `coalesce.toml` is invalid:
+  a store broken while the server runs has its cursor there, and is repaired
+  by a later revision): the cursor restarts from the head, said on stderr,
+  since notifications may be skipped. Git failing there otherwise stops the
+  start, the cursor kept and its file named.
 - There is no index cache in v1. The index is rebuilt from the store at startup.
 - All access goes through one storage interface, so SQLite can replace these files if the volume of notifications ever requires it.
 
@@ -1373,7 +1386,7 @@ coalesce serve --data DIR [--listen HOST:PORT] [--secure-cookies] [--allowed-hos
 coalesce admin init --data DIR --handle H [--name N] [--password-file F|-]  # prints the first admin's token
 coalesce admin password --data DIR --handle H --password-file F|-  # server stopped; ends H's sessions
 coalesce admin new-identity --data DIR                    # server stopped; a copy of a data directory: a new identity (§9.2)
-coalesce admin validate --data DIR --project P             # exit code 5 if the store has problems
+coalesce admin validate --data DIR --project P             # exit code 5 if the store has problems, or cannot be opened
 coalesce admin pre-receive [--branch B] [--git-dir DIR]    # run by the pre-receive hook (§8.4)
 ```
 Write commands accept `--if-match ETAG`.

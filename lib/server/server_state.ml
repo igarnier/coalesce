@@ -1,7 +1,7 @@
 (* The server's state (SPEC §9): the data directory and registry, the
    projects' stores, the notifier and live streams, web sessions, and what
    writes keep (idempotency, leases). Built here; the projects' stores are
-   opened by Publish.catch_up. *)
+   opened by Publish.open_stores. *)
 
 open Coalesce_core
 open Coalesce_format
