@@ -19,7 +19,10 @@ type ctx = {
   me : Handle.t;
   server : string option;  (** the server's identity: whose sandboxes are ours (Control_plane.Owned) *)
   project : string;
-  views : unit -> Task_view.t Id.Map.t;
+  tasks : unit -> (Task_view.t Id.Map.t, string) result;
+      (** the project's tasks, read now. What decides a sandbox's code reads
+          them once, and not read is not "none" (rtfvdnq5) *)
+  views : unit -> Task_view.t Id.Map.t;  (** the same, none if not read *)
   may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)
   code : unit -> Code.t option;  (** the project's mirror, if it has code *)
   expects_push : Task_view.t -> bool;  (** a host will push the task's round ({!Push_expected}) *)
@@ -43,6 +46,8 @@ type ctx = {
   on_attached : unit -> unit;  (** an agent became reachable *)
   log : string -> unit;
 }
+
+let read_tasks ctx = Result.map_error (fun e -> "the project's tasks cannot be read: " ^ e) (ctx.tasks ())
 
 (* What a sandbox is for: sessions of one kind (Sessions.kind: its own
    work, a review, an answer), as its labels say. A task has at most one
@@ -204,8 +209,8 @@ let holds_code ~base ~checkout (g : Control_plane.git_state option) =
    its owner and status: a member with an open prerequisite is not ready,
    so no session starts from it yet. Each with what it is, for the log,
    and its task. *)
-let owed_set ctx root =
-  let idx = Workstreams.index ~me:ctx.me (ctx.views ()) in
+let owed_set ctx ~views root =
+  let idx = Workstreams.index ~me:ctx.me views in
   let ms = Workstreams.members idx root in
   let members = List.filter_map (fun (m : Task_view.t) -> if Id.equal m.task.id root then None else Some m.task.id) ms in
   let member_ids = Id.Set.of_list (root :: members) in
@@ -266,6 +271,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
       let result =
         let ( let* ) = Result.bind in
         let* state = status in
+        let* views = read_tasks ctx in
         let fetched = Code.fetch c in
         let upstream = Option.map (fun (g : Control_plane.git_state) -> g.upstream) state in
         (* Whether the mirror can tell what [task]'s branch is: it was just
@@ -278,7 +284,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
           let pushed =
             let ( let* ) = Option.bind in
             let* task = task in
-            let* v = Id.Map.find_opt task (ctx.views ()) in
+            let* v = Id.Map.find_opt task views in
             Option.map (fun head -> (Code.Task_branch.of_task task, head)) (Earlier_work.pushed_head v)
           in
           match (fetched, upstream, pushed) with
@@ -299,7 +305,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
            also reviews, is seeded for its work all the same. *)
         (match kind with Review -> checked_out := "review/" ^ id | Answer -> checked_out := "answer/" ^ id | Own -> ());
         let* () = match kind with Review | Answer -> seen (Some root) | Own -> Ok () in
-        match (kind, Id.Map.find_opt root (ctx.views ())) with
+        match (kind, Id.Map.find_opt root views) with
         (* A review: the reviewed branch, checked out to read. *)
         | Review, Some v when Owed.pushed v ->
             Code.seed_branch c ~upstream ~import ~branch ~start:("review/" ^ id)
@@ -339,7 +345,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
                member's pushed branch the sandbox has neither there nor
                locally: by the sandbox's own refs, so a failed import is
                tried again at the next attach. *)
-            let idx = Workstreams.index ~me:ctx.me (ctx.views ()) in
+            let idx = Workstreams.index ~me:ctx.me views in
             let first = Option.map (fun (v : Task_view.t) -> v.task.id) (Workstreams.carrier idx root) in
             let start = Option.map Code.Task_branch.of_task first in
             (match start with Some b -> checked_out := (b :> string) | None -> checked_out := Code.branch c);
@@ -368,7 +374,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
                 (fun acc (what, task) ->
                   let* () = acc in
                   bring_in ctx c ~import ~root ~upstream ~skip what (Code.Task_branch.of_task task))
-                (Ok ()) (owed_set ctx root)
+                (Ok ()) (owed_set ctx ~views root)
               |> Result.map_error (fun e -> member_failed := true; owed := e; e)
             in
             Ok made)
@@ -428,10 +434,10 @@ let owed_in t root =
   | Some c, Some id ->
       with_code_lock t slot @@ fun () ->
       let ( let* ) = Result.bind in
-      let views = ctx.views () in
+      let* views = read_tasks ctx in
       (* Bounded by the tasks: a task gone from the views is forgotten. *)
       Hashtbl.filter_map_inplace (fun (task, _) () -> if Id.Map.mem task views then Some () else None) t.fetched_absent;
-      let owed = owed_set ctx root in
+      let owed = owed_set ctx ~views root in
       (* The heads the board records pushed that the mirror's branch
          lacks, not already found lacking after a fetch. *)
       let lacking () =

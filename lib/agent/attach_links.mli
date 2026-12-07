@@ -20,7 +20,10 @@ type ctx = {
   me : Handle.t;
   server : string option;  (** the server's identity: whose sandboxes are ours (Control_plane.Owned) *)
   project : string;
-  views : unit -> Task_view.t Id.Map.t;
+  tasks : unit -> (Task_view.t Id.Map.t, string) result;
+      (** the project's tasks, read now. What decides a sandbox's code reads
+          them once, and not read is not "none" (rtfvdnq5) *)
+  views : unit -> Task_view.t Id.Map.t;  (** the same, none if not read *)
   may_be_in_turn : Id.t -> bool;  (** the reconciler's question (no suspension mid-turn) *)
   code : unit -> Code.t option;  (** the project's mirror, if it has code *)
   expects_push : Task_view.t -> bool;  (** a host will push the task's round ({!Push_expected}) *)

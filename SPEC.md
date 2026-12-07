@@ -2724,9 +2724,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     Started from the base or an older head, its export would be no
     fast-forward of that work. The head is the typed work's, at the forge,
     else the task's last commit link's (`coalesce/<task>@<head>`), which a
-    change of owner leaves. Another branch, pushed meanwhile, is absent
-    from the mirror, and so not owed, until a fetch brings it (but see
-    each prompt, below). A branch owed beside the code that cannot be
+    change of owner leaves. So is a sandbox without code while the project's
+    tasks cannot be read: they say which branch it starts on. Another
+    branch, pushed meanwhile, is absent from the mirror, and so not owed,
+    until a fetch brings it (but see each prompt, below). A branch owed beside the code that cannot be
     brought in does not hold the link: the session opens, and its prompts
     are held (below). Otherwise it sends an incremental bundle since the
     sandbox's `upstream/<base>`, or a complete one if the mirror does not
@@ -2775,8 +2776,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     branch gone from the forge (merged and deleted, or deleted) is not
     owed, and that task's head is not fetched for again in this run of
     the host (a new head is). A fetch that fails or waits (the mirror's
-    backoff, above), an import refused, or
-    a git state unreadable holds the prompt: kept unacknowledged,
+    backoff, above), an import refused, or a git state or the project's
+    tasks unreadable holds the prompt: kept unacknowledged,
     prompted again in front of what arrived meanwhile (after 5 seconds,
     then twice as long after each one held in a row, a minute at most),
     and said once on the task (the told mark `start_held:owed`, "Prompt

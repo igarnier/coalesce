@@ -465,17 +465,16 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
       (* A sandbox per task, kept here (so that one is not suspended in the
          middle of a turn), and an agent connection per sandbox. *)
       let spec = sb.spec in
-      let views () =
-        match errors t "tasks" (C.tasks client config.project C.no_filter) with
-        | Some l -> List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l
-        | None -> Id.Map.empty
-      in
+      let by_id = List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty in
+      let tasks () = C.tasks client config.project C.no_filter |> Result.map by_id |> Result.map_error (Format.asprintf "%a" C.pp_error) in
+      let views () = match errors t "tasks" (C.tasks client config.project C.no_filter) with Some l -> by_id l | None -> Id.Map.empty in
       (* A turn left running in the workstream of [r] (by an earlier run, from
          its state file, or on a link lost since): the agent is in it, perhaps
          waiting for a permission, before this run has even attached. The
          reconciler keeps such a sandbox, and attaching goes ahead (the relay
-         then sends the permission request again). The workstream root of a task (one
-         sandbox per workstream): over one index of the views read now. *)
+         then sends the permission request again). The workstream root of a
+         task (one sandbox per workstream): over one index of the views read
+         now. *)
       let stale_turn_in r =
         let idx = Workstreams.index ~me:me.handle (views ()) in
         Runner.stale_turn_in t.runner ~root_of:(Sandbox_rules.root_of idx) r
@@ -739,6 +738,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
             me = me.handle;
             server = server_id;
             project = config.project;
+            tasks;
             views;
             may_be_in_turn;
             code = get_code;
