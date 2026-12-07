@@ -78,6 +78,12 @@ val resume_session : t -> Task_view.t -> prompt:Coalesce_core.Shown.t option -> 
     waiting feedback dropped with it. *)
 val resume_pending : t -> Coalesce_core.Id.t -> unit
 
+(** A resume of the task's session, [f], unless it has one registered. What
+    [f] raises is logged and the resume asked for again
+    ({!Waiting.want_resume}), but for a cancellation and what is [fatal]
+    (it stops the host). *)
+val guarded_resume : t -> fatal:(exn -> bool) -> Coalesce_core.Id.t -> (unit -> unit) -> unit
+
 (** The session stopped, told why. *)
 val stop_session : t -> Sessions.session -> reason:string -> acks:string list -> unit
 

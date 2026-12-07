@@ -329,7 +329,7 @@ let resume t (v : Task_view.t) ~prompt ~acks =
          is registered). [fresh]: a new session. Built before the session is
          registered: if it raises, the saved record still says whether the
          session was prompted, and the feedback taken above is put back. *)
-      let first ~fresh ~in_turn =
+      let first ~fresh =
         try
           let reattached = "[coalesce] The agent host restarted; this session was reattached." in
           let restart =
@@ -364,9 +364,6 @@ let resume t (v : Task_view.t) ~prompt ~acks =
           let item text = Some (Sessions.item ~acks ?feedback ?on_taken:(Option.map snd earlier) text) in
           let led text = item (match earlier with Some (m, _) -> Shown.concat (Shown.literal "\n\n") [ m; text ] | None -> text) in
           match (prompt, told) with
-          (* In a turn an earlier run started: that turn may be its first
-             prompt's, unshown yet; it carries on by itself. *)
-          | None, _ when in_turn -> None
           (* Never prompted: its first prompt, then what came with the
              resume. Not [led], by the earlier work: the first prompt
              carries it. *)
@@ -391,12 +388,14 @@ let resume t (v : Task_view.t) ~prompt ~acks =
         let registered first = Runner.register ~kind:Own ?tools t.runner link task sid ~transcript ~first in
         let told_nothing = function None -> Runner.ack t.runner acks | Some _ -> () in
         (* In a turn an earlier run started: registered at once, with no yield
-           since the look, for its requests and updates wait for it; what it
-           is told, after that turn, is built then. *)
+           since the look, for its requests and updates wait for it. With
+           nothing to tell it, it carries on by itself: that turn may be its
+           first prompt's, unshown yet. What came with the resume is built
+           then, and told after that turn. *)
         if Runner.stale_turn t.runner task <> None then begin
           let s = registered None in
           let item =
-            try first ~fresh:false ~in_turn:true
+            try if prompt = None then None else first ~fresh:false
             with e ->
               (* The feedback put back: to this session, which is there. *)
               let bt = Printexc.get_raw_backtrace () in
@@ -408,7 +407,7 @@ let resume t (v : Task_view.t) ~prompt ~acks =
           s
         end
         else begin
-          let item = first ~fresh:false ~in_turn:false in
+          let item = first ~fresh:false in
           let s = registered item in
           told_nothing item;
           s
@@ -455,7 +454,7 @@ let resume t (v : Task_view.t) ~prompt ~acks =
         (* Its agent went: a new session is not tried on it. *)
         | `Failed Session_open.Gone -> Error Session_open.Gone
         | `Failed Refused | `None ->
-            Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"" ~first:(first ~fresh:true ~in_turn:false)
+            Runner.open_and_register ~kind:Own t.runner link task ~cwd ~transcript:"" ~first:(first ~fresh:true)
       in
       match session with
       | Error Gone -> later ()
@@ -553,6 +552,16 @@ let resume_pending t task =
   | Error e ->
       t.base.log (Format.asprintf "%s: to resume: %a" (Id.to_string task) C.pp_error e);
       Waiting.want_resume t.waiting task
+
+(* One resume that fails loses none of the others, and is asked for again
+   unless another fiber (the inbox's) registered the session meanwhile. *)
+let guarded_resume t ~fatal task f =
+  try if not (Sessions.mem t.sessions task) then f () with
+  | Eio.Cancel.Cancelled _ as e -> raise e
+  | e when fatal e -> raise e
+  | e ->
+      t.base.log (Printf.sprintf "%s: to resume: %s" (Id.to_string task) (Printexc.to_string e));
+      if not (Sessions.mem t.sessions task) then Waiting.want_resume t.waiting task
 
 (* The session of an earlier run that would see to [task]: its own, open,
    recorded, at or above it. *)

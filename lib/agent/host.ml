@@ -146,8 +146,8 @@ let rec forever log what f =
       log (Printf.sprintf "%s: %s (going on)" what (Printexc.to_string e));
       forever log what f
 
-let handle_guarded t (n : Notification.t) =
-  Notify.guarded t.notify ~fatal:(function Lease_lost _ | Agent_exited _ -> true | _ -> false) n
+let fatal = function Lease_lost _ | Agent_exited _ -> true | _ -> false
+let handle_guarded t (n : Notification.t) = Notify.guarded t.notify ~fatal n
 
 (* One state file (and mirror) per server, principal and project, in
    [dir] (6wfv0g6f: by handle, so that a new token of the same principal
@@ -984,8 +984,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
   | Ok l ->
       List.iter
         (fun (v : Task_view.t) ->
-          if v.task.hosted.session <> None && not (Sessions.mem t.sessions v.task.id) then
-            ignore (Starts.resume_session t.starts v ~prompt:None ~acks:[]))
+          if v.task.hosted.session <> None then
+            Starts.guarded_resume t.starts ~fatal v.task.id (fun () -> ignore (Starts.resume_session t.starts v ~prompt:None ~acks:[])))
         l);
   (* What an earlier run's turn delivered, kept until its session's resume
      (p313z66r): handled here at once, while that session is registered. The
@@ -1016,14 +1016,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
         let pending = Waiting.take_resumes t.waiting in
         List.iter
           (fun task ->
-            (* Each guarded: one that fails loses none of the others, and
-               is asked for again unless another fiber (the inbox's)
-               registered the session meanwhile. *)
-            (try if not (Sessions.mem t.sessions task) then Starts.resume_pending t.starts task with
-            | (Eio.Cancel.Cancelled _ | Lease_lost _ | Agent_exited _) as e -> raise e
-            | e ->
-                t.log (Printf.sprintf "%s: to resume: %s" (Id.to_string task) (Printexc.to_string e));
-                if not (Sessions.mem t.sessions task) then Waiting.want_resume t.waiting task);
+            Starts.guarded_resume t.starts ~fatal task (fun () -> Starts.resume_pending t.starts task);
             release task)
           pending;
         List.iter (handle_guarded t) (Delivery.take_held t.delivery);
