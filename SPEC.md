@@ -1801,8 +1801,10 @@ instruction to work on it; questions and answers go through the board
   it is still open: the session stopped (its task reassigned; a cancelled
   or done task's question the server closes, §5.1), or failed with its
   link alive (its agent, answered cancelled, does not ask again); the
-  agent's exit (an attach ending with an exit frame); another agent found
-  at the attach (its sandbox remade: the earlier agent's request cannot
+  agent's exit (an attach ending with an exit frame), or the agent gone
+  without it (a new channel within an attach, its sandbox not there any
+  more), found so at the end of a link or when one is asked for; another
+  agent found at the attach (its sandbox remade: the earlier agent's request cannot
   come into it), before the earlier run's turn is ended, so that the
   sandbox is not suspended for the stale question (17sz80q9); a new
   session's start on the task (an earlier session's request cannot come

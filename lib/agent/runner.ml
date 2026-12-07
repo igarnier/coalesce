@@ -76,10 +76,11 @@ let end_stale t task =
   settle_delivered t task ~ended:false;
   forget_stale t task
 
-let end_stale_on t ~channel =
-  Hashtbl.fold (fun _ e acc -> if String.equal e.on_channel channel then e.of_task :: acc else acc) t.stale []
-  |> List.sort_uniq Id.compare
-  |> List.iter (end_stale t)
+(* Its question first: the turn keeps the sandbox in use, and once it is over,
+   a question still open would have the reconciler suspend it (17sz80q9). *)
+let agent_gone t task ~why =
+  Permissions.close_if_ours t.ctx.base ~sessions:t.ctx.sessions task ~why;
+  end_stale t task
 
 (* What such a turn delivered, kept from the inbox until its session is
    resumed (run_session, after [`Idle]), released to it: unless such a turn
@@ -157,6 +158,31 @@ let enqueue t s item =
   | _ ->
       t.ctx.base.log (Printf.sprintf "%s: its session ended before it was told: kept" (Id.to_string s.task));
       ignore (kept t s [ item ] ~feedback:(fun text -> ignore (give_feedback t s.task text)))
+
+(* Its sessions' permission requests will never be answered through it:
+   released. Lost, the relay resends them to the next attach, which finds their
+   questions open, and the agent may still be in an earlier run's turn, which is
+   awaited, its link asked for again by its owner (fgrk1yre). The agent gone,
+   nothing comes back (5cwtj0p0): so for the tasks of its sessions, whatever
+   turn they are in (one of them may await a turn on another channel, its task
+   moved to this sandbox since), and for those with an earlier run's turn on its
+   channel, which may have no session. *)
+let link_ended t (link : Sessions.link) (ended : Sessions.ending) =
+  let on_it () =
+    let l = ref [] in
+    Sessions.iter t.ctx.sessions (fun s -> if s.link == link then l := s :: !l);
+    !l
+  in
+  let ours = on_it () in
+  List.iter (fun s -> ignore (Sessions.resolve_permission s (Ended { final = ended <> Lost }))) ours;
+  let gone why =
+    Hashtbl.fold (fun _ e acc -> if String.equal e.on_channel link.conn then e.of_task :: acc else acc) t.stale (List.map (fun (s : Sessions.session) -> s.task) ours)
+    |> List.sort_uniq Id.compare
+    |> List.iter (fun task -> agent_gone t task ~why)
+  in
+  (match ended with Exited -> gone "its agent exited" | Gone -> gone "its agent is gone" | Lost -> ());
+  (* Its sessions woken, which then end. *)
+  List.iter (fun s -> enqueue t s (Sessions.item Shown.empty)) (on_it ())
 
 (* What is queued, taken. *)
 let drain (s : Sessions.session) =
@@ -550,7 +576,7 @@ let run_session t s ~earlier =
         abandon ~why:`In_turn t s ~undelivered:[]
       end
       else begin
-      (* Its agent gone: its link's end ends the turn (end_stale_on). *)
+      (* Its agent gone: its link's end ends the turn (link_ended). *)
       let how = Eio.Promise.await ended in
       forget_stale t s.task;
       (* Handled again from now, but after [`Idle]: an own session then
@@ -678,12 +704,11 @@ let open_and_register ~kind t link task ~cwd ~transcript ~first =
 
 (* ---------- The turns an earlier run left running ---------- *)
 
-(* The turns an earlier run left running (its saved state): their
-   responses will come to us, as stale ones (perhaps as soon as we
-   attach). Each gets an owner, whether or not a session ever takes it:
-   the turn ends by exactly one of its response (on_stale), its agent's
-   channel ending (end_stale), its agent found idle, or the owner's timer,
-   whichever comes first.
+(* One turn awaited: its response will come to us, as a stale one (perhaps as
+   soon as we attach). It gets an owner, whether or not a session ever takes
+   it: it ends by exactly one of its response (on_stale), its agent gone
+   (end_stale), its agent found idle, or the owner's timer, whichever comes
+   first.
 
    Idle (p313z66r): the response never comes if the earlier run received it
    and stopped before recording it, or stopped before sending the prompt it
@@ -757,7 +782,8 @@ let await_turn t task ~prompt ~channel ~acks ~timeout ~every =
       | e -> log (Printf.sprintf "%s: the earlier run's turn: %s" (Id.to_string task) (Printexc.to_string e)));
       `Stop_daemon)
 
-(* Those the saved state has in flight, at the host's start. *)
+(* Those an earlier run left running: in flight in the saved state, at the
+   host's start. *)
 let await_earlier_turns t ~timeout ~every =
   Host_state.iter t.ctx.state (fun task (a : Host_state.agent_state) ->
       Option.iter (fun prompt -> await_turn t task ~prompt ~channel:a.channel ~acks:a.acks ~timeout ~every) a.prompt)

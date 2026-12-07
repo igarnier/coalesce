@@ -1085,6 +1085,7 @@ type fake = {
   mutable busy_route : bool;  (** the busy route exists (abscind since pt6w50dr) *)
   mutable on_busy : string -> unit;  (** called with the id after a busy read is answered *)
   mutable drop : string -> unit;  (** drops the connection of the host attached to a sandbox, by id *)
+  mutable remove : string -> unit;  (** a sandbox removed by hand, by id: its connection dropped, with no word of its agent's end *)
   mutable refuse_attach : int;  (** the next attaches refused for good (409), so many *)
   mutable refuse_exited : bool;  (** attaches refused as abscind's when the agent has exited (409, with its exitStatus) *)
   mutable lose_answer : string option;
@@ -1144,7 +1145,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; drop = ignore; refuse_attach = 0; refuse_exited = false; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None; exit_ends = false } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; drop = ignore; remove = ignore; refuse_attach = 0; refuse_exited = false; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None; exit_ends = false } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1272,6 +1273,15 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
         a
   in
   fake.drop <- (fun id -> Option.iter (fun (a : relay_agent) -> a.drop ()) (Hashtbl.find_opt agents id));
+  fake.remove <-
+    (fun id ->
+      fake.sandboxes <- List.filter (fun (_, (_, f)) -> List.assoc_opt "id" f <> Some (`String id)) fake.sandboxes;
+      Option.iter
+        (fun (a : relay_agent) ->
+          Hashtbl.remove agents id;
+          a.drop ();
+          a.kill ())
+        (Hashtbl.find_opt agents id));
   let relay_session (a : relay_agent) ic oc =
     let dropped, drop = Eio.Promise.create () in
     a.drop <- (fun () -> ignore (Eio.Promise.try_resolve drop ()));
@@ -1564,6 +1574,8 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
               respond 409 (Some (`Assoc [ ("reason", `String "nothing_to_export") ]))
             else respond 400 (Some (`Assoc [ ("reason", `String "git"); ("error", `String "bad ref") ]))
           end)
+      | `GET, [ "v1"; "sandboxes"; id; "attach" ] when agent <> None && not (List.exists (fun (k, _) -> id_of k = id) fake.sandboxes) ->
+          respond 404 (Some (`Assoc [ ("error", `String ("no sandbox " ^ id)) ]))
       | `GET, [ "v1"; "sandboxes"; _; "attach" ] when agent <> None && fake.refuse_exited ->
           respond 409 (Some (`Assoc [ ("error", `String "the agent has exited"); ("sandbox", `Assoc [ ("state", `String "exited"); ("exitStatus", `Int 3) ]) ]))
       | `GET, [ "v1"; "sandboxes"; id; "attach" ] when agent <> None && fake.refuse_attach > 0 ->
@@ -10529,6 +10541,11 @@ let cancel_notes admin task why =
 let sandboxed_config ~tmp base control =
   { base with Coalesce_agent.Host.sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 60. }; repo = None }
 
+(* The reconciler's passes close together: a sandbox that ended is
+   recreated by one. *)
+let passing_often config =
+  { config with Coalesce_agent.Host.sandboxes = Option.map (fun (s : Coalesce_agent.Host.sandboxes) -> { s with spec = { s.spec with interval = 0.5 } }) config.Coalesce_agent.Host.sandboxes }
+
 (* The task reassigned while its permission waits: the session stops for
    good, the agent is answered cancelled and the question closed with one
    note. Before that, the rule on the entry as the server returns it (its
@@ -10642,6 +10659,32 @@ let test_permission_agent_exits () =
   Out_channel.with_open_bin go ignore;
   eventually "the agent exited" (fun () -> has "exiting in its permission");
   eventually "closed with a note" (fun () -> (not (open_question admin a)) && cancel_notes admin a "its agent exited" <> []);
+  Eio.Time.sleep (clock ()) 1.;
+  Alcotest.(check int) "one note" 1 (List.length (cancel_notes admin a "Permission cancelled"));
+  Eio.Promise.resolve stopper ()
+
+(* The sandbox removed while a permission waits (fgrk1yre): its agent is gone
+   without its exit, and nothing will receive an answer. Closed, as at an
+   exit, and the sandbox made again. *)
+let test_permission_sandbox_removed () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, _ = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  let config = passing_often (sandboxed_config ~tmp base control) in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~retry_every:0.5 ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let key = "demo/" ^ Id.to_string a in
+  answer admin a "Blue.";
+  eventually "the permission question" (fun () -> permission_question admin a <> None && open_question admin a);
+  let q = (Option.get (permission_question admin a)).key in
+  (* Not made again meanwhile: another agent's channel would close it too. *)
+  fake.refuse_put <- List.init 10_000 (fun _ -> key);
+  fake.remove ("abscind-demo-" ^ Id.to_string a);
+  eventually "closed with a note" (fun () -> (not (still_waiting_on admin a q)) && cancel_notes admin a "its agent is gone" <> []);
+  fake.refuse_put <- [];
+  eventually "its sandbox made again" (fun () -> List.mem key (keys fake));
   Eio.Time.sleep (clock ()) 1.;
   Alcotest.(check int) "one note" 1 (List.length (cancel_notes admin a "Permission cancelled"));
   Eio.Promise.resolve stopper ()
@@ -10783,11 +10826,6 @@ let saved_prompted file task =
       | _ -> None)
   | _ -> None
   | exception _ -> None
-
-(* The reconciler's passes close together: a sandbox that ended is
-   recreated by one. *)
-let passing_often config =
-  { config with Coalesce_agent.Host.sandboxes = Option.map (fun (s : Coalesce_agent.Host.sandboxes) -> { s with spec = { s.spec with interval = 0.5 } }) config.Coalesce_agent.Host.sandboxes }
 
 (* The earlier work told to a session that already had a turn, whose agent
    goes in the turn that tells it (k55p5xwm). Having shown nothing of it, it
@@ -12666,22 +12704,52 @@ let test_turns_by_channel () =
   A.Runner.await_earlier_turns rig.runner ~timeout:60. ~every:60.;
   let awaited () = List.map (fun t -> A.Runner.stale_turn rig.runner t <> None) [ a; b; c; d ] in
   Alcotest.(check (list bool)) "all awaited" [ true; true; true; true ] (awaited ());
-  A.Runner.end_stale_on rig.runner ~channel:"c0";
+  (* A question of [b]'s turn, asked by the earlier run: no session awaits it. *)
+  let question t =
+    ignore
+      (ok
+         (C.As_host.post ~choices:[ "Allow once"; "Reject" ] (C.As_host.of_client bob_c) "demo" (Entry.Task t) Question
+            "The agent asks permission to run:\n\n```\nrm -rf build\n```"))
+  in
+  question b;
+  let other ~conn = A.Sessions.make_link ~conn ~acp:rig.link.acp ~load_session:false ~resume_session:true ~mcp_mode:`None ~root:None ~confined:false in
+  let over link how =
+    A.Sessions.link_gone link how;
+    A.Runner.link_ended rig.runner link how
+  in
+  over (other ~conn:"c0") Lost;
+  Alcotest.(check (pair (list bool) bool)) "a link lost: all awaited, the question open" ([ true; true; true; true ], true) (awaited (), open_question admin b);
+  over (other ~conn:"c0") Exited;
+  Alcotest.(check (pair bool int)) "its question closed, with a note" (false, 1) (open_question admin b, List.length (cancel_notes admin b "its agent exited"));
   Alcotest.(check (list bool)) "those on the channel over" [ false; false; true; true ] (awaited ());
   (* [c]: its own session, [d]: a visit's, on one link. *)
   ignore (A.Runner.register ~kind:Own rig.runner rig.link c "c" ~transcript:"" ~first:None);
   ignore (A.Runner.register ~kind:Answer rig.runner rig.link d "d" ~transcript:"" ~first:None);
   Eio.Time.sleep (clock ()) 0.1;
-  let over = ref 0 in
-  rig.after_turn := (fun () -> incr over);
+  let seen = ref 0 in
+  rig.after_turn := (fun () -> incr seen);
   (* [c]'s response and the link's loss in the same moment. *)
   A.Runner.on_stale rig.runner ~task:c (`String "c") (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]);
   link_ends rig;
   eventually "both ended" (fun () -> not (A.Sessions.mem rig.sessions c || A.Sessions.mem rig.sessions d));
-  Alcotest.(check int) "that turn seen to its end, the visit's not" 1 !over;
+  Alcotest.(check int) "that turn seen to its end, the visit's not" 1 !seen;
   let in_flight t = match A.Host_state.find rig.state t with Some { prompt = Some _; _ } -> true | _ -> false in
   Alcotest.(check (list bool)) "the visit's turn still awaited, that one over" [ false; false; false; true ] (awaited ());
   Alcotest.(check (pair bool bool)) "its prompt in flight, that one's not" (false, true) (in_flight c, in_flight d);
+  (* A session that awaits a turn on another channel than its link's (its task
+     moved to that sandbox since): its agent's exit ends that wait too. *)
+  A.Runner.end_stale rig.runner d;
+  A.Host_state.set rig.state d (fun _ -> None);
+  let e = create admin "e" ~owner:bob in
+  A.Host_state.set rig.state e (fun _ ->
+      Some { channel = "c8"; session = "e"; prompt = Some {|"e"|}; acks = []; permission = None; tools_name = None; prompted = true });
+  A.Runner.await_earlier_turns rig.runner ~timeout:60. ~every:60.;
+  let link = other ~conn:"c9" in
+  ignore (A.Runner.register ~kind:Own rig.runner link e "e" ~transcript:"" ~first:None);
+  Eio.Time.sleep (clock ()) 0.1;
+  over link Exited;
+  eventually "it ended with its link" (fun () -> not (A.Sessions.mem rig.sessions e));
+  Alcotest.(check bool) "its turn over" true (A.Runner.stale_turn rig.runner e = None);
   Alcotest.(check (list string)) "nothing prompted" [] !(rig.prompts)
 
 (* Told to stop while its turn was awaited: told so, not resumed. *)
@@ -15010,7 +15078,7 @@ let () =
           Alcotest.test_case "restart: a permission answered meanwhile" `Quick (test_host_permission_answered_down `Saved);
           Alcotest.test_case "restart: a request saved without its question" `Quick (test_host_permission_answered_down `Legacy);
           Alcotest.test_case "permission: the task reassigned" `Quick test_permission_reassigned;
-          Alcotest.test_case "permission: the agent exits" `Quick test_permission_agent_exits;
+          Alcotest.test_case "permission: the agent exits" `Quick test_permission_agent_exits; Alcotest.test_case "a permission waiting, its sandbox removed (fgrk1yre)" `Quick test_permission_sandbox_removed;
           Alcotest.test_case "permission: a local host restarted" `Quick test_permission_local_restart;
           Alcotest.test_case "permission: a new session on the task" `Quick test_permission_new_session;
           Alcotest.test_case "permission: another agent, slow to attach" `Quick (test_permission_slow_attach ~resume:false);

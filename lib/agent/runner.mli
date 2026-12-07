@@ -26,8 +26,8 @@
     - only a turn the agent ended counts against a visit (Visit_end);
     - an earlier run's turn ends by exactly one of its response
       ({!on_stale}), its agent gone ({!end_stale}; not its link lost alone,
-      fgrk1yre), or its owner (its agent idle, or the timer), and its saved prompt is then cleared unless a session took it
-      over.
+      fgrk1yre), or its owner (its agent idle, or the timer), and its saved
+      prompt is then cleared unless a session took it over.
     The first is checked at run time (Sessions.add); the others hold by the
     code's structure. *)
 
@@ -149,8 +149,16 @@ val on_stale : t -> task:Id.t -> Yojson.Safe.t -> Yojson.Safe.t -> unit
     alone, its agent perhaps still in it (fgrk1yre). *)
 val end_stale : t -> Id.t -> unit
 
-(** Every such turn on [channel]: its agent gone. *)
-val end_stale_on : t -> channel:string -> unit
+(** The agent of [task] is gone, whatever turn it was in: its permission
+    question closed, if it is ours and open ([why], in its note), then such a
+    turn of it ended. *)
+val agent_gone : t -> Id.t -> why:string -> unit
+
+(** A link is over ({!Sessions.link_gone} already said so): its sessions'
+    requests released, their agent gone ({!agent_gone}) unless the link was
+    only lost, with that of every such turn on its channel; and its sessions
+    woken, to end. *)
+val link_ended : t -> Sessions.link -> Sessions.ending -> unit
 
 (** Such a turn of [task], if any, until it ends. *)
 val stale_turn : t -> Id.t -> earlier_end Eio.Promise.t option

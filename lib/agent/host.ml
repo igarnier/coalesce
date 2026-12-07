@@ -762,49 +762,18 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
                     (match Runner.saved t.runner st with
                     | Some a when a.channel <> conn ->
                         (* Another agent: the earlier one's permission
-                           request cannot come into it, so its question is
-                           closed, whether a session is then reopened, or
-                           opened, or not. Before its turn is ended: the
-                           turn keeps the sandbox in use, and once it is
-                           over, a question still open would have the
-                           reconciler suspend it (17sz80q9). *)
-                        Permissions.close_if_ours base ~sessions st
-                          ~why:"another agent runs in its sandbox, which the earlier request cannot reach";
-                        Runner.end_stale t.runner st
+                           request cannot come into it, whether a session is
+                           then reopened, or opened, or not. *)
+                        Runner.agent_gone t.runner st ~why:"another agent runs in its sandbox, which the earlier request cannot reach"
                     | _ -> ());
                     Session_open.register ~kind:(Session_open.kind_of t.opening st) t.opening st)
                   (slot_tasks ~root ~kind));
-            (* Their turns over, as if their link had said it; their
-               questions closed first, as above. *)
             on_no_agent =
-              (fun ~root ~kind ->
-                List.iter
-                  (fun st ->
-                    if Runner.stale_turn t.runner st <> None then begin
-                      Permissions.close_if_ours base ~sessions st ~why:"its agent is gone";
-                      Runner.end_stale t.runner st
-                    end)
-                  (slot_tasks ~root ~kind));
+              (fun ~root ~kind -> List.iter (fun st -> Runner.agent_gone t.runner st ~why:"its agent is gone") (slot_tasks ~root ~kind));
             on_link_end =
               (fun ~root ~ended link why ->
-                let exited = ended = Sessions.Exited in
-                (* Its permission requests will never be answered through
-                   it: released. Lost, the relay resends them to the next
-                   attach, which finds their questions open; the agent
-                   exited, nothing will: for good, their questions closed
-                   (5cwtj0p0). *)
-                Sessions.iter sessions (fun s ->
-                    if s.link == link then begin
-                      ignore (Sessions.resolve_permission s (Ended { final = exited }));
-                      if exited then Permissions.close_if_ours base ~sessions s.task ~why:"its agent exited"
-                    end);
-                (* Its agent gone, the turns an earlier run left on it are
-                   over. Lost, it may still be in them: they are awaited, and
-                   its link asked for again by their owners (fgrk1yre). *)
-                (match ended with Exited | Gone -> Runner.end_stale_on t.runner ~channel:link.conn | Lost -> ());
                 log (Printf.sprintf "%s: %s" (Id.to_string root) why);
-                (* Wake its sessions, which then end. *)
-                Sessions.iter sessions (fun s -> if s.link == link then Runner.enqueue t.runner s (Sessions.item Shown.empty)));
+                Runner.link_ended t.runner link ended);
             held_wait;
             on_attached = (fun () -> Runner.wake_retry t.runner);
             log;
