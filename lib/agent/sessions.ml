@@ -8,6 +8,12 @@ type item = { text : Shown.t; acks : string list; feedback : Shown.t option; clo
 
 let item ?(acks = []) ?feedback ?(close = false) ?(on_taken = ignore) text = { text; acks; feedback; close; on_taken }
 
+(** How a link ended, as far as its agent goes: it exited; it is there no
+    more without having said so (another runs in its place, its sandbox was
+    removed); or only the link is known to be over, and the agent may still
+    run, in its turn (fgrk1yre). *)
+type ending = Exited | Gone | Lost
+
 (* A connection to an agent process: the one local agent (shared by every
    session), or a task's agent in its sandbox (one per task). *)
 type link = {
@@ -21,6 +27,8 @@ type link = {
       (** how sessions reach the coalesce tools: MCP over ACP, HTTP at this
           base URL, or not at all *)
   mutable alive : bool;
+  ended : ending Eio.Promise.t;  (** once not [alive], how it ended *)
+  ended_as : ending Eio.Promise.u;
   root : Id.t option;  (** with sandboxes: the workstream root whose sandbox this is *)
   confined : bool;
       (** in a sandbox whose egress is an allow-list (abscind's
@@ -153,9 +161,12 @@ let one_opening t task f =
 let sid_key conn sid = conn ^ "\n" ^ sid
 
 let make_link ~conn ~acp ~load_session ~resume_session ~mcp_mode ~root ~confined =
-  { conn; acp; load_session; resume_session; mcp_mode; alive = true; root; confined }
+  let ended, ended_as = Eio.Promise.create () in
+  { conn; acp; load_session; resume_session; mcp_mode; alive = true; ended; ended_as; root; confined }
 
-let link_gone l = l.alive <- false
+let link_gone l how =
+  l.alive <- false;
+  ignore (Eio.Promise.try_resolve l.ended_as how)
 
 let make_session ~task ~sid ~link ~kind ~tools ~transcript =
   { task; sid; link; kind; tools; queue = Eio.Stream.create max_int; transcript = Transcript.create transcript; turn = Idle; asking = Eio.Mutex.create (); pending = None }

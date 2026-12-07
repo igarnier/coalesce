@@ -1,7 +1,7 @@
 type known = Held of { since : float; why : string } | Handed_out | Not_known
 
-(* [wait]: the last one doubled, for the next; [pause] and [until]: the one it
-   is in. *)
+(* [wait]: the doubled wait reached so far; [pause]: the one it is in, until
+   [until]: that one, or the mirror's when it was given ([due]). *)
 type hold = { since : float; wait : float; pause : float; until : float; why : string }
 type state = Is_held of hold | Is_out
 

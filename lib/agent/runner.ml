@@ -32,13 +32,16 @@ type ctx = {
    run and not recorded, or the prompt was never sent. *)
 type earlier_end = [ `Response | `Lost | `Idle ]
 
+(* Such a turn awaited: its task, and its agent's channel. *)
+type earlier = { of_task : Id.t; on_channel : string; over : earlier_end Eio.Promise.t; end_as : earlier_end Eio.Promise.u }
+
 type t = {
   ctx : ctx;
   held_said : (Id.t * Hosted.kind, unit) Hashtbl.t;
       (** the tasks this run said "start held" on: said once a run, whatever
           becomes of its told mark (S5) *)
   pin_logged : (Id.t, unit) Hashtbl.t;  (** a typed pin other than today's root, logged once *)
-  stale : (string, Id.t * earlier_end Eio.Promise.t * earlier_end Eio.Promise.u) Hashtbl.t;
+  stale : (string, earlier) Hashtbl.t;
       (** turns an earlier run of the host started and did not see end, by
           prompt id: resolved once ended, with how. One resolved [`Idle]
           stays until its session takes it out (run_session) *)
@@ -57,14 +60,14 @@ let settle_delivered t task ~ended = Delivery.settle_delivered t.ctx.delivery ta
 (* The turn an earlier run left running on [task], if any: done once its
    stale response comes, its agent goes or is idle, or it is given up. *)
 let stale_turn t task =
-  Hashtbl.fold (fun _ (task', p, _) acc -> if Id.equal task task' then Some p else acc) t.stale None
+  Hashtbl.fold (fun _ e acc -> if Id.equal task e.of_task then Some e.over else acc) t.stale None
 
 (* Out of the table; what it delivered is left as it is. *)
 let forget_stale t task =
   Hashtbl.filter_map_inplace
-    (fun _ ((task', p, u) as e) ->
-      if Id.equal task task' then (
-        if not (Eio.Promise.is_resolved p) then Eio.Promise.resolve u `Lost;
+    (fun _ e ->
+      if Id.equal task e.of_task then (
+        ignore (Eio.Promise.try_resolve e.end_as `Lost);
         None)
       else Some e)
     t.stale
@@ -72,6 +75,11 @@ let forget_stale t task =
 let end_stale t task =
   settle_delivered t task ~ended:false;
   forget_stale t task
+
+let end_stale_on t ~channel =
+  Hashtbl.fold (fun _ e acc -> if String.equal e.on_channel channel then e.of_task :: acc else acc) t.stale []
+  |> List.sort_uniq Id.compare
+  |> List.iter (end_stale t)
 
 (* What such a turn delivered, kept from the inbox until its session is
    resumed (run_session, after [`Idle]), released to it: unless such a turn
@@ -94,14 +102,17 @@ let save_transcript t s =
 
 let drop_kept t task = Host_state.drop_kept t.ctx.state task
 
-(* [keep]: its saved state kept for its resume (its agent gone with
-   something undelivered), no prompt in flight. *)
-let forget_session ?(keep = false) t s =
+(* [keep]: its saved state, for its resume: [`Session], no prompt in flight
+   (its agent gone with something undelivered); [`Turn], as it is, its prompt
+   too (an earlier run's turn that goes on). *)
+let forget_session ?(keep = `Nothing) t s =
   (* What is kept by task (its tools, its saved state) is that session's
      only if it was the one registered. *)
   if Sessions.remove t.ctx.sessions s then
-    if keep then Host_state.set t.ctx.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with prompt = None; acks = [] }))
-    else Host_state.set t.ctx.state s.task (fun _ -> None);
+    (match keep with
+    | `Turn -> ()
+    | `Session -> Host_state.set t.ctx.state s.task (Option.map (fun (a : Host_state.agent_state) -> { a with prompt = None; acks = [] }))
+    | `Nothing -> Host_state.set t.ctx.state s.task (fun _ -> None));
   (* Its sandbox may go now. *)
   t.ctx.poke ()
 
@@ -163,9 +174,13 @@ let drain (s : Sessions.session) =
    [`Told], handled again, or none, [`Untold]); its fiber failed; or its
    agent is idle after such a turn whose response never came ([`Idle]): a
    resume is always asked for then, which finds the session still live and
-   gives it its next prompt. The retry loop is not woken: an agent that goes at each
-   prompt, its sandbox still running, or a session that fails at each turn,
-   would be tried without a pause. It has its pace, and an attach wakes it.
+   gives it its next prompt; or only its link was lost, its agent perhaps
+   still in an earlier run's turn ([`In_turn], fgrk1yre): that turn is still
+   awaited, by its owner, with its saved state and what it delivered left as
+   they are, and a resume is asked for, which finds the session in it. The
+   retry loop is not woken: an agent that goes at each prompt, its sandbox
+   still running, or a session that fails at each turn, would be tried
+   without a pause. It has its pace, and an attach wakes it.
    A visit is started again by its own loop while it is owed. An idle session
    asks for nothing: its link's end wakes it with an empty item, and one
    suspended while its question waits would be asked for until the reply. *)
@@ -179,20 +194,27 @@ let abandon ~why t s ~undelivered =
   ignore (Sessions.resolve_permission s (Ended { final }));
   (match why with
   | `Idle -> () (* closed by run_session, before its queue is looked at *)
-  | `Gone _ | `Failed -> if final then Permissions.close_if_ours t.ctx.base ~sessions:t.ctx.sessions s.task ~why:"its session failed");
+  | `Gone _ | `Failed | `In_turn -> if final then Permissions.close_if_ours t.ctx.base ~sessions:t.ctx.sessions s.task ~why:"its session failed");
   let turn = Sessions.end_turn s in
   let items =
     kept t s (undelivered @ turn @ drain s) ~feedback:(fun text ->
         Waiting.put_back t.ctx.waiting s.task text;
         Waiting.want_resume t.ctx.waiting s.task)
   in
-  if s.kind = Own && (why = `Idle || why = `Gone (Some `Untold)) then Waiting.want_resume t.ctx.waiting s.task;
+  if s.kind = Own && (why = `Idle || why = `In_turn || why = `Gone (Some `Untold)) then Waiting.want_resume t.ctx.waiting s.task;
   (* Its agent gone, its saved state says whether it ever took a prompt: a
      resume then gives it its first one again, not "continue" (e9qa1d9t).
      On a live link, forgotten: the same channel would be taken for a
      session still live in its agent; kept if it is (idle). *)
-  let keep = match why with `Idle -> true | `Gone (Some _) -> not final | `Gone None | `Failed -> (not final) && items <> [] in
-  forget_session ~keep:(keep && s.kind = Own) t s
+  let session kept = if kept && s.kind = Own then `Session else `Nothing in
+  let keep =
+    match why with
+    | `In_turn -> `Turn
+    | `Idle -> session true
+    | `Gone (Some _) -> session (not final)
+    | `Gone None | `Failed -> session ((not final) && items <> [])
+  in
+  forget_session ~keep t s
 
 (* A step after a turn (saving its transcript, exporting, integrating):
    its failure is logged, and the session goes on (the export is retried by
@@ -510,7 +532,8 @@ let run_session t s ~earlier =
   (* A turn an earlier run of the host started and did not see end: the
      agent is still in it. Nothing is prompted until it ends (its response
      comes, as stale) or the agent goes, or its owner (started with the
-     host) finds the agent idle or gives up on it. *)
+     host) finds the agent idle or gives up on it. Its link lost, and that
+     alone: the turn goes on without this session (fgrk1yre). *)
   match earlier with
   | None -> loop []
   | Some ended ->
@@ -519,6 +542,15 @@ let run_session t s ~earlier =
          another fiber than the retry loop's, so a resume is asked for only
          if there is none (two starts at once would collide). *)
       let delivered = match Host_state.find t.ctx.state s.task with Some a -> a.acks | None -> [] in
+      let link_over =
+        Eio.Fiber.first (fun () -> ignore (Eio.Promise.await ended); None) (fun () -> Some (Eio.Promise.await s.link.ended))
+      in
+      if link_over = Some Sessions.Lost && not (Eio.Promise.is_resolved ended) then begin
+        t.ctx.base.log (Printf.sprintf "%s: its link lost in the turn an earlier run started, which is still awaited" (Id.to_string s.task));
+        abandon ~why:`In_turn t s ~undelivered:[]
+      end
+      else begin
+      (* Its agent gone: its link's end ends the turn (end_stale_on). *)
       let how = Eio.Promise.await ended in
       forget_stale t s.task;
       (* Handled again from now, but after [`Idle]: an own session then
@@ -560,7 +592,7 @@ let run_session t s ~earlier =
         settle ();
         loop []
       end
-
+      end
 
 
 (* [s]'s model as it should be (the profile's; none: the agent's default),
@@ -659,9 +691,9 @@ let open_and_register ~kind t link task ~cwd ~transcript ~first =
    hello, and the sandbox is busy until the response is there to send: two
    reads in a row that say idle, on one connection, and no response will
    come. *)
-let await_earlier_turns t ~timeout ~every =
+let await_turn t task ~prompt ~channel ~acks ~timeout ~every =
   let log = t.ctx.base.log in
-  let until_idle task ~channel =
+  let until_idle () =
     let rec go last =
       Eio.Time.sleep t.ctx.clock every;
       match
@@ -679,61 +711,62 @@ let await_earlier_turns t ~timeout ~every =
     in
     go None
   in
+  let p, u = Eio.Promise.create () in
+  Hashtbl.replace t.stale prompt { of_task = task; on_channel = channel; over = p; end_as = u };
+  List.iter (fun id -> Delivery.note_delivered t.ctx.delivery id task) acks;
+  Eio.Fiber.fork_daemon ~sw:t.ctx.sw (fun () ->
+      (* Guarded: whatever it raises ends this fiber, logged,
+         never the host. *)
+      (try
+         (* Its workstream's link asked for, so that the relay can
+            deliver the response: through link_for, the same
+            running test as any attach (no sandbox that should
+            stay suspended is attached). *)
+         ignore ((t.ctx.agents ()).link_for task);
+         (match
+            Eio.Time.with_timeout t.ctx.clock timeout (fun () ->
+                Ok
+                  (Eio.Fiber.first
+                     (fun () -> ignore (Eio.Promise.await p))
+                     (fun () -> until_idle ())))
+          with
+         | Ok () when Eio.Promise.is_resolved p -> ()
+         | Ok () -> (
+             log (Printf.sprintf "%s: the turn an earlier run started: its agent is idle and no response came; given up" (Id.to_string task));
+             (* Its own session settles what the turn delivered,
+                once resumed (run_session). With none, or a visit's,
+                nothing would: here, at once, as at the timeout. *)
+             match Sessions.find t.ctx.sessions task with
+             | Some s when s.kind = Own -> Eio.Promise.resolve u `Idle
+             | _ -> end_stale t task)
+         | Error `Timeout ->
+             log (Printf.sprintf "%s: the turn an earlier run started did not end; given up" (Id.to_string task));
+             end_stale t task);
+         (* Awaited no more, ended or given up: a pass asked for, as
+            at a turn's end, so that its slot is compared and SH-1
+            may release it (80f2dfbq, B1a). *)
+         t.ctx.turn_ended ();
+         (* Its saved prompt cleared, unless a session took the
+            turn over (it clears it itself): a later run must not
+            await it again. *)
+         if not (Sessions.mem t.ctx.sessions task) then
+           Host_state.set t.ctx.state task
+             (Option.map (fun (a : Host_state.agent_state) -> { a with prompt = None; acks = [] }))
+       with
+      | Eio.Cancel.Cancelled _ as e -> raise e
+      | e -> log (Printf.sprintf "%s: the earlier run's turn: %s" (Id.to_string task) (Printexc.to_string e)));
+      `Stop_daemon)
+
+(* Those the saved state has in flight, at the host's start. *)
+let await_earlier_turns t ~timeout ~every =
   Host_state.iter t.ctx.state (fun task (a : Host_state.agent_state) ->
-      Option.iter
-        (fun prompt ->
-          let p, u = Eio.Promise.create () in
-          Hashtbl.replace t.stale prompt (task, p, u);
-          List.iter (fun id -> Delivery.note_delivered t.ctx.delivery id task) a.acks;
-          Eio.Fiber.fork_daemon ~sw:t.ctx.sw (fun () ->
-              (* Guarded: whatever it raises ends this fiber, logged,
-                 never the host. *)
-              (try
-                 (* Its workstream's link asked for, so that the relay can
-                    deliver the response: through link_for, the same
-                    running test as any attach (no sandbox that should
-                    stay suspended is attached). *)
-                 ignore ((t.ctx.agents ()).link_for task);
-                 (match
-                    Eio.Time.with_timeout t.ctx.clock timeout (fun () ->
-                        Ok
-                          (Eio.Fiber.first
-                             (fun () -> ignore (Eio.Promise.await p))
-                             (fun () -> until_idle task ~channel:a.channel)))
-                  with
-                 | Ok () when Eio.Promise.is_resolved p -> ()
-                 | Ok () -> (
-                     log (Printf.sprintf "%s: the turn an earlier run started: its agent is idle and no response came; given up" (Id.to_string task));
-                     (* Its own session settles what the turn delivered,
-                        once resumed (run_session). With none, or a visit's,
-                        nothing would: here, at once, as at the timeout. *)
-                     match Sessions.find t.ctx.sessions task with
-                     | Some s when s.kind = Own -> Eio.Promise.resolve u `Idle
-                     | _ -> end_stale t task)
-                 | Error `Timeout ->
-                     log (Printf.sprintf "%s: the turn an earlier run started did not end; given up" (Id.to_string task));
-                     end_stale t task);
-                 (* Awaited no more, ended or given up: a pass asked for, as
-                    at a turn's end, so that its slot is compared and SH-1
-                    may release it (80f2dfbq, B1a). *)
-                 t.ctx.turn_ended ();
-                 (* Its saved prompt cleared, unless a session took the
-                    turn over (it clears it itself): a later run must not
-                    await it again. *)
-                 if not (Sessions.mem t.ctx.sessions task) then
-                   Host_state.set t.ctx.state task
-                     (Option.map (fun (a : Host_state.agent_state) -> { a with prompt = None; acks = [] }))
-               with
-              | Eio.Cancel.Cancelled _ as e -> raise e
-              | e -> log (Printf.sprintf "%s: the earlier run's turn: %s" (Id.to_string task) (Printexc.to_string e)));
-              `Stop_daemon))
-        a.prompt)
+      Option.iter (fun prompt -> await_turn t task ~prompt ~channel:a.channel ~acks:a.acks ~timeout ~every) a.prompt)
 
 (* The response to a turn an earlier run started, come as a stale one. *)
 let on_stale t ~task id (msg : Yojson.Safe.t) =
   let log = t.ctx.base.log in
   match Hashtbl.find_opt t.stale (Yojson.Safe.to_string id) with
-  | Some (_, p, u) ->
+  | Some e ->
       let stop =
         match msg with
         | `Assoc l -> (
@@ -749,16 +782,16 @@ let on_stale t ~task id (msg : Yojson.Safe.t) =
       | ("failed" | "?"), _ | _, None -> ()
       | _, Some a -> Host_state.prompt_taken t.ctx.state task ~session:a.session);
       settle_delivered t task ~ended:true;
-      if not (Eio.Promise.is_resolved p) then Eio.Promise.resolve u `Response;
+      ignore (Eio.Promise.try_resolve e.end_as `Response);
       Hashtbl.remove t.stale (Yojson.Safe.to_string id)
   | None -> log (Printf.sprintf "%s: response to unknown request %s" (Id.to_string task) (Yojson.Safe.to_string id))
 
 (* A turn an earlier run left running in the workstream of [root], still
    awaited. *)
 let stale_turn_in t ~root_of root =
-  Hashtbl.fold (fun _ (task, p, _) acc -> acc || ((not (Eio.Promise.is_resolved p)) && Id.equal (root_of task) root)) t.stale false
+  Hashtbl.fold (fun _ e acc -> acc || ((not (Eio.Promise.is_resolved e.over)) && Id.equal (root_of e.of_task) root)) t.stale false
 
-let any_stale_turn t = Hashtbl.fold (fun _ (_, p, _) acc -> acc || not (Eio.Promise.is_resolved p)) t.stale false
+let any_stale_turn t = Hashtbl.fold (fun _ e acc -> acc || not (Eio.Promise.is_resolved e.over)) t.stale false
 
 let saved t task = Host_state.find t.ctx.state task
 let dropped t task ~session = Host_state.dropped t.ctx.state task ~session

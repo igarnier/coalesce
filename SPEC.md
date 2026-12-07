@@ -2471,8 +2471,9 @@ and an ACP request made after the agent is gone fails at once.
   with the earlier process, and the host starts again with the new one.
 - **Ending:** the exit frame ends the channel with the agent's status. A
   refusal before the upgrade with the sandbox's record ends it too: with
-  its `exitStatus` when the agent has exited and agentd is gone; as lost
-  for a stale epoch, a sandbox not in relay mode, or an unknown sandbox.
+  its `exitStatus` when the agent has exited and agentd is gone; as gone,
+  its agent with it, for an unknown sandbox; as lost for a stale epoch or a
+  sandbox not in relay mode. A new channel within an attach is gone too.
 
 `coalesce agent attach SANDBOX [--control URL] [--control-token-file F] [--prompt TEXT] [--cwd DIR] [--allow]`
 checks the transport: it attaches to a relay-mode sandbox (by id or
@@ -2566,6 +2567,16 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     the earlier host's prompt, an id of an earlier epoch, which the relay
     delivers to the new host. It also ends if the agent goes, or after 30
     minutes.
+  - **The agent goes** when it exits, when another is found in its place (a
+    new channel), or when its sandbox is not there any more: every such turn
+    on its channel is over. A link lost otherwise (the two minutes of
+    *Reattaching* over, an attach refused, the channel closed by the host,
+    its seed held) says nothing of the agent, which may still be in its turn
+    (fgrk1yre): the turn stays awaited, within the same 30 minutes, and the
+    link is asked for again. Its session ends with the link, but nothing is
+    recorded as over: its prompt stays in the state file, what it delivered
+    stays out of the inbox, and on the next link the session is registered in
+    that turn again.
   - Then the session goes on as after any turn.
   - Another channel means another agent: the recorded turn is over.
 - **Working directory:** `/workspace`, the sandbox's workspace volume,
@@ -2698,8 +2709,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     from the mirror, and so not owed, until a fetch brings it (but see
     each prompt, below). A branch owed beside the code that cannot be
     brought in does not hold the link: the session opens, and its prompts
-    are held (below). Otherwise it sends an incremental bundle since the sandbox's `upstream/<base>`, or a complete one if the
-    mirror does not have that commit.
+    are held (below). Otherwise it sends an incremental bundle since the
+    sandbox's `upstream/<base>`, or a complete one if the mirror does not
+    have that commit.
   - **A link that is held** (53fz0s4n) is tried again, by another attach,
     15 seconds later, then twice as long after each one held in a row, 5
     minutes at most; when the mirror's fetch is what failed, as soon as the

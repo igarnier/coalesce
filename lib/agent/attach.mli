@@ -36,7 +36,10 @@ type json = Yojson.Safe.t
 
 type ending =
   | Exited of Exit_status.t option  (** The agent exited, with how ([None]: not said): one type with a record's exitStatus *)
-  | Lost of string  (** Refused or unreachable: why. *)
+  | Gone of string
+      (** The agent is there no more, without its exit: another runs in its
+          place (a new channel), or its sandbox is not there: which. *)
+  | Lost of string  (** Refused, unreachable, or closed by this host: why. The agent may still run. *)
 
 type config = {
   base : Uri.t;

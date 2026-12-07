@@ -32,10 +32,12 @@ type ctx = {
       (** before a channel's first message: the tools of the workstream's
           sessions registered (a relay replays their calls at once), an
           earlier run's turns over if [conn] is another agent *)
-  on_link_end : root:Id.t -> exited:bool -> Sessions.link -> string -> unit;
-      (** the link's agent is gone (the link already marked so and
-          forgotten), and why: what becomes of its sessions. [exited]: the
-          attach ended with its agent's exit ([Exited]), not lost *)
+  on_link_end : root:Id.t -> ended:Sessions.ending -> Sessions.link -> string -> unit;
+      (** the link is over (already marked so and forgotten), how, and why:
+          what becomes of its sessions *)
+  on_no_agent : root:Id.t -> kind:Sessions.kind -> unit;
+      (** an attach found the sandbox's agent exited, or not there: no link
+          was made, so no {!on_link_end} says so *)
   held_wait : float * float;
       (** after an attach held by its seed, the wait before the next: the
           first and the longest ({!Seed_hold.create}) *)

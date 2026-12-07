@@ -20,11 +20,13 @@
     - a session's saved state exists while it is registered, and is gone
       once it is forgotten, unless its agent went with something
       undelivered: kept then for its resume ([prompted]), until that, or
-      {!drop_kept} (its resume dropped, or its task over or another's);
+      {!drop_kept} (its resume dropped, or its task over or another's); or
+      its link alone was lost, in an earlier run's turn: kept with that
+      turn's prompt;
     - only a turn the agent ended counts against a visit (Visit_end);
     - an earlier run's turn ends by exactly one of its response
-      ({!on_stale}), its channel ending ({!end_stale}), or its owner's
-      timer, and its saved prompt is then cleared unless a session took it
+      ({!on_stale}), its agent gone ({!end_stale}; not its link lost alone,
+      fgrk1yre), or its owner (its agent idle, or the timer), and its saved prompt is then cleared unless a session took it
       over.
     The first is checked at run time (Sessions.add); the others hold by the
     code's structure. *)
@@ -143,8 +145,12 @@ val release_delivered : t -> Id.t -> unit
 (** The response to such a turn, come as a stale one. *)
 val on_stale : t -> task:Id.t -> Yojson.Safe.t -> Yojson.Safe.t -> unit
 
-(** Such a turn of [task]: ended (its channel gone, another agent there). *)
+(** Such a turn of [task]: ended, its agent gone. Never for a link lost
+    alone, its agent perhaps still in it (fgrk1yre). *)
 val end_stale : t -> Id.t -> unit
+
+(** Every such turn on [channel]: its agent gone. *)
+val end_stale_on : t -> channel:string -> unit
 
 (** Such a turn of [task], if any, until it ends. *)
 val stale_turn : t -> Id.t -> earlier_end Eio.Promise.t option

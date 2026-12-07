@@ -31,10 +31,12 @@ type ctx = {
       (** before a channel's first message: the tools of the workstream's
           sessions registered (a relay replays their calls at once), an
           earlier run's turns over if [conn] is another agent *)
-  on_link_end : root:Id.t -> exited:bool -> Sessions.link -> string -> unit;
-      (** the link's agent is gone (the link already marked so and
-          forgotten), and why: what becomes of its sessions. [exited]: the
-          attach ended with its agent's exit ([Exited]), not lost *)
+  on_link_end : root:Id.t -> ended:Sessions.ending -> Sessions.link -> string -> unit;
+      (** the link is over (already marked so and forgotten), how, and why:
+          what becomes of its sessions *)
+  on_no_agent : root:Id.t -> kind:Sessions.kind -> unit;
+      (** an attach found the sandbox's agent exited, or not there: no link
+          was made, so no {!on_link_end} says so *)
   held_wait : float * float;
       (** after an attach held by its seed, the wait before the next: the
           first and the longest ({!Seed_hold.create}) *)
@@ -238,12 +240,12 @@ let bring_in ctx c ~import ~root ~upstream ~skip what (b : Code.Task_branch.t) =
           Ok ()
 
 (* [Ok ()]: seeded, the link may be handed out (and with [Owed]: above). A
-   fetch of the mirror that fails is logged, and the sandbox is seeded from the mirror as it
-   is (the host's copy of the base): a forge down does not stop work from
-   starting. But not a sandbox without code whose task was pushed at a
-   commit the mirror lacks ([seen], 2yngrpsp): started from the base, its
-   export would be no fast-forward of that work. A step that fails holds
-   the link, unless the sandbox held its code already (then it is handed
+   fetch of the mirror that fails is logged, and the sandbox is seeded from
+   the mirror as it is (the host's copy of the base): a forge down does not
+   stop work from starting. But not a sandbox without code whose task was
+   pushed at a commit the mirror lacks ([seen], 2yngrpsp): started from the
+   base, its export would be no fast-forward of that work. A step that fails
+   holds the link, unless the sandbox held its code already (then it is handed
    out as it is, logged). *)
 let seed ctx ~(kind : Sessions.kind) ~root id =
   match ctx.code () with
@@ -488,10 +490,15 @@ let attach t ((kind, task) as slot : slot) =
       | Error (Attach.Lost why) ->
           ctx.log (Printf.sprintf "%s: cannot attach: %s" (Id.to_string task) why);
           None
+      | Error (Attach.Gone why) ->
+          ctx.log (Printf.sprintf "%s: cannot attach: %s" (Id.to_string task) why);
+          ctx.on_no_agent ~root:task ~kind;
+          None
       | Error (Attach.Exited status) ->
           ctx.log
             (Printf.sprintf "%s: the agent has exited (%s)" (Id.to_string task)
                (Exit_status.describe status));
+          ctx.on_no_agent ~root:task ~kind;
           None
       | Ok a -> (
           let conn = Option.value (Attach.channel a) ~default:(Secret.hex 16) in
@@ -523,19 +530,20 @@ let attach t ((kind, task) as slot : slot) =
                   ~root:(Some task) ~confined:(Control_plane.Egress.confined r.egress)
               in
               Eio.Fiber.fork_daemon ~sw:ctx.sw (fun () ->
-                  let exited, why =
+                  let (ended : Sessions.ending), why =
                     match Eio.Promise.await (Attach.ending a) with
-                    | Attach.Exited status -> (true, "the agent exited: " ^ Exit_status.describe status)
-                    | Attach.Lost why -> (false, why)
+                    | Attach.Exited status -> (Exited, "the agent exited: " ^ Exit_status.describe status)
+                    | Attach.Gone why -> (Gone, why)
+                    | Attach.Lost why -> (Lost, why)
                   in
-                  Sessions.link_gone link;
+                  Sessions.link_gone link ended;
                   (match Hashtbl.find_opt t.links (kind, task) with
                   | Some l when l == link ->
                       Hashtbl.remove t.links (kind, task);
                       Hashtbl.remove t.sandbox_of (kind, task);
                       Hashtbl.remove t.attached (kind, task)
                   | _ -> ());
-                  ctx.on_link_end ~root:task ~exited link why;
+                  ctx.on_link_end ~root:task ~ended link why;
                   `Stop_daemon);
               (* The code, before any session starts in it: the link is
                  handed out (in the table, which link_for answers from) only

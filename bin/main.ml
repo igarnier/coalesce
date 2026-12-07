@@ -1712,7 +1712,7 @@ let agent_cmds =
          }
        in
        match Coalesce_agent.Attach.connect ~log ~sw ~net:(Eio.Stdenv.net env) ~clock ~state:(Coalesce_agent.Attach.State.create ()) config with
-       | Error (Coalesce_agent.Attach.Lost why) -> die 1 "%s" why
+       | Error (Coalesce_agent.Attach.Lost why | Gone why) -> die 1 "%s" why
        | Error (Exited status) ->
            die 1 "the agent has exited: %s" (Coalesce_agent.Exit_status.describe status)
        | Ok link ->
@@ -1748,7 +1748,7 @@ let agent_cmds =
                | Some (Exited status) ->
                    log ("the agent exited: " ^ Coalesce_agent.Exit_status.describe status);
                    raise (Exit_with (status_code status))
-               | Some (Lost why) -> die 1 "%s" why
+               | Some (Lost why | Gone why) -> die 1 "%s" why
                | None -> die 1 "%s" m)
   in
   (* By hand, by whoever runs the host (xjqryv5a): the volumes, and a reset. *)

@@ -713,6 +713,20 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
           };
       let following = Forge_follow.create ws in
       let follow_reviews () = Forge_follow.follow_reviews following in
+      (* The tasks with a session in a sandbox, by its slot (twfe5hap, row 11):
+         a workstream's, its root and the saved sessions of its own tasks
+         whose root it is; a visit's, the visit's session alone. Never a
+         session of the root's other sandbox. *)
+      let slot_tasks ~root ~(kind : Sessions.kind) =
+        let idx = Workstreams.index ~me:me.handle (views ()) in
+        List.sort_uniq Id.compare
+          (match kind with
+          | Own ->
+              List.filter
+                (fun st -> Id.equal (Sandbox_rules.root_of idx st) root && Session_open.kind_of t.opening st = Own)
+                (root :: Runner.saved_tasks t.runner)
+          | Review | Answer -> List.filter (fun st -> Session_open.kind_of t.opening st = kind) [ root ])
+      in
       (* The workstreams' agents (Attach_links): what happens to sessions
          is the host's, given as functions. *)
       let links =
@@ -743,19 +757,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
                their turns over if this is another agent. *)
             prepare =
               (fun ~root ~kind ~conn ->
-                (* The link's own sessions, by its slot (twfe5hap, row 11):
-                   a workstream's, the saved sessions of its own tasks whose
-                   root it is; a visit's, the visit's session alone. Never
-                   a session of the root's other sandbox. *)
-                let idx = Workstreams.index ~me:me.handle (views ()) in
-                let members =
-                  match kind with
-                  | Sessions.Own ->
-                      List.filter
-                        (fun st -> Id.equal (Sandbox_rules.root_of idx st) root && Session_open.kind_of t.opening st = Own)
-                        (root :: Runner.saved_tasks t.runner)
-                  | Review | Answer -> List.filter (fun st -> Session_open.kind_of t.opening st = kind) [ root ]
-                in
                 List.iter
                   (fun st ->
                     (match Runner.saved t.runner st with
@@ -772,9 +773,21 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
                         Runner.end_stale t.runner st
                     | _ -> ());
                     Session_open.register ~kind:(Session_open.kind_of t.opening st) t.opening st)
-                  (List.sort_uniq Id.compare members));
+                  (slot_tasks ~root ~kind));
+            (* Their turns over, as if their link had said it; their
+               questions closed first, as above. *)
+            on_no_agent =
+              (fun ~root ~kind ->
+                List.iter
+                  (fun st ->
+                    if Runner.stale_turn t.runner st <> None then begin
+                      Permissions.close_if_ours base ~sessions st ~why:"its agent is gone";
+                      Runner.end_stale t.runner st
+                    end)
+                  (slot_tasks ~root ~kind));
             on_link_end =
-              (fun ~root ~exited link why ->
+              (fun ~root ~ended link why ->
+                let exited = ended = Sessions.Exited in
                 (* Its permission requests will never be answered through
                    it: released. Lost, the relay resends them to the next
                    attach, which finds their questions open; the agent
@@ -785,14 +798,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
                       ignore (Sessions.resolve_permission s (Ended { final = exited }));
                       if exited then Permissions.close_if_ours base ~sessions s.task ~why:"its agent exited"
                     end);
-                Sessions.iter sessions (fun s -> if s.link == link then Runner.end_stale t.runner s.task);
-                (* By task, and safe: the root's own stale turn is the
-                   ending link's whatever its kind. A visit's link: the
-                   visit's own session. A workstream's whose root is not
-                   ours (twfe5hap rows 6 and 11): no own session of ours
-                   for that root, so nothing is found; the other sandbox's
-                   sessions are reached by link only, above. *)
-                Runner.end_stale t.runner root;
+                (* Its agent gone, the turns an earlier run left on it are
+                   over. Lost, it may still be in them: they are awaited, and
+                   its link asked for again by their owners (fgrk1yre). *)
+                (match ended with Exited | Gone -> Runner.end_stale_on t.runner ~channel:link.conn | Lost -> ());
                 log (Printf.sprintf "%s: %s" (Id.to_string root) why);
                 (* Wake its sessions, which then end. *)
                 Sessions.iter sessions (fun s -> if s.link == link then Runner.enqueue t.runner s (Sessions.item Shown.empty)));

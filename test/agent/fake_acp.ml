@@ -360,7 +360,23 @@ let () =
              && (not !silenced)
              && (match member "prompt" params with Some (`List (b :: _)) -> contains (str (member "text" b)) "Begin." | _ -> false) ->
           silenced := true;
-          log "silent begin %s" (str (member "sessionId" params))
+          log "silent begin %s" (str (member "sessionId" params));
+          (* FAKE_ACP_SILENT_UNTIL=FILE: an update of its work, then in that
+             turn until FILE is there, which says how it ends: "end", its
+             response; "exit", the agent exits in it (fgrk1yre). *)
+          Option.iter
+            (fun f ->
+              working (str (member "sessionId" params));
+              while not (Sys.file_exists f) do
+                match read_line ~deadline:(Unix.gettimeofday () +. 0.1) () with
+                | Some l -> !dispatch (Yojson.Safe.from_string l)
+                | None -> ()
+              done;
+              let how = In_channel.with_open_bin f In_channel.input_all in
+              Sys.remove f;
+              log "silent begin over: %s" how;
+              if how = "exit" then exit 3 else respond id (`Assoc [ ("stopReason", `String "end_turn") ]))
+            (Sys.getenv_opt "FAKE_ACP_SILENT_UNTIL")
       | "session/prompt" ->
           let sid = str (member "sessionId" params) in
           let text =

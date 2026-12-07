@@ -1086,6 +1086,7 @@ type fake = {
   mutable on_busy : string -> unit;  (** called with the id after a busy read is answered *)
   mutable drop : string -> unit;  (** drops the connection of the host attached to a sandbox, by id *)
   mutable refuse_attach : int;  (** the next attaches refused for good (409), so many *)
+  mutable refuse_exited : bool;  (** attaches refused as abscind's when the agent has exited (409, with its exitStatus) *)
   mutable lose_answer : string option;
       (** the host's answers to the agent's requests that hold this text are
           lost, as if it stopped before sending them *)
@@ -1143,7 +1144,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; drop = ignore; refuse_attach = 0; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None; exit_ends = false } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; on_busy = ignore; drop = ignore; refuse_attach = 0; refuse_exited = false; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; refuse_status = []; info_status = None; exit_ends = false } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1563,6 +1564,8 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
               respond 409 (Some (`Assoc [ ("reason", `String "nothing_to_export") ]))
             else respond 400 (Some (`Assoc [ ("reason", `String "git"); ("error", `String "bad ref") ]))
           end)
+      | `GET, [ "v1"; "sandboxes"; _; "attach" ] when agent <> None && fake.refuse_exited ->
+          respond 409 (Some (`Assoc [ ("error", `String "the agent has exited"); ("sandbox", `Assoc [ ("state", `String "exited"); ("exitStatus", `Int 3) ]) ]))
       | `GET, [ "v1"; "sandboxes"; id; "attach" ] when agent <> None && fake.refuse_attach > 0 ->
           fake.refuse_attach <- fake.refuse_attach - 1;
           fake.calls <- ("ATTACH refused " ^ id) :: fake.calls;
@@ -11493,7 +11496,7 @@ let test_first_prompt_leads () =
   eventually "prompted" (fun () -> !(rig.prompts) <> []);
   in_order "its first prompt" (List.hd (List.rev !(rig.prompts))) [ "THE PROTOCOL"; "Begin."; "FEEDBACK"; "A MESSAGE" ];
   Alcotest.(check int) "in one turn" 1 (List.length !(rig.prompts));
-  A.Sessions.link_gone rig.link
+  A.Sessions.link_gone rig.link Lost
 
 (* bn0saf2x: the building of its first prompt fails, in the resume of a
    session never prompted with feedback waiting: not registered, and the next
@@ -11524,7 +11527,7 @@ let test_first_prompt_fails () =
   Alcotest.(check bool) "resumed" true (resume () <> None);
   eventually "prompted" (fun () -> !(rig.prompts) <> []);
   in_order "its first prompt" (List.hd (List.rev !(rig.prompts))) [ "THE PROTOCOL"; "Begin."; "FEEDBACK" ];
-  A.Sessions.link_gone rig.link
+  A.Sessions.link_gone rig.link Lost
 
 (* bn0saf2x: its agent goes while a resume is being prepared, for a session
    with nothing to be told (its own question waits): the link's end found no
@@ -11539,7 +11542,7 @@ let test_link_ends_in_opening () =
   ignore (ok (C.post bob_c "demo" (Entry.Task a) Question "Which colour?"));
   A.Host_state.opened rig.state a ~channel:"c0" ~session:"old-a";
   A.Host_state.prompt_taken rig.state a ~session:"old-a";
-  rig.earlier := (fun () -> A.Sessions.link_gone rig.link);
+  rig.earlier := (fun () -> A.Sessions.link_gone rig.link Lost);
   Alcotest.(check bool) "registered" true (A.Starts.resume_session rig.starts (task admin a) ~prompt:None ~acks:[] <> None);
   eventually "ended" (fun () -> not (A.Sessions.mem rig.sessions a));
   Alcotest.(check int) "prompted with nothing" 0 (List.length !(rig.prompts))
@@ -11577,7 +11580,7 @@ let test_feedback_fails_in_turn () =
   earlier_turn_ends rig a;
   eventually "told" (fun () -> !(rig.prompts) <> []);
   Alcotest.(check (list string)) "the feedback, once" [ "FEEDBACK" ] !(rig.prompts);
-  A.Sessions.link_gone rig.link
+  A.Sessions.link_gone rig.link Lost
 
 (* bn0saf2x: a session live in a turn an earlier run started, whose response
    comes while its model is being set, its task done in that turn: the turn's
@@ -11607,12 +11610,12 @@ let test_earlier_turn_ends_in_opening () =
   Alcotest.(check bool) "its saved prompt cleared" true
     (match A.Host_state.find rig.state a with None -> true | Some s -> s.prompt = None);
   Alcotest.(check int) "prompted with nothing" 0 (List.length !(rig.prompts));
-  A.Sessions.link_gone rig.link
+  A.Sessions.link_gone rig.link Lost
 
 (* Its link's end, as the host sees it: its sessions woken, to end. *)
 let link_ends rig =
   let module A = Coalesce_agent in
-  A.Sessions.link_gone rig.link;
+  A.Sessions.link_gone rig.link Lost;
   A.Sessions.iter rig.sessions (fun s -> Eio.Stream.add s.queue (A.Sessions.item Shown.empty))
 
 (* b33sn9wx: feedback given in the steps after a turn, its agent gone, the
@@ -11699,7 +11702,7 @@ let test_ends_while_told_in_turn () =
   A.Waiting.add rig.waiting a feedback_text;
   (rig.earlier :=
      fun () ->
-       A.Sessions.link_gone rig.link;
+       A.Sessions.link_gone rig.link Exited;
        A.Runner.end_stale rig.runner a;
        link_ends rig;
        eventually "ended meanwhile" (fun () -> not (A.Sessions.mem rig.sessions a));
@@ -12442,6 +12445,245 @@ let test_idle_reconnected () =
   Alcotest.(check bool) "found idle" true (idle_said m);
   Alcotest.(check int) "one session" 1 (sessions_opened lines)
 
+(* fgrk1yre: a turn that an earlier run left running, its link lost and its
+   agent still in it. The turn is awaited until its response, and its session
+   taken up again in it. *)
+type left_running = {
+  l_admin : C.t;
+  l_bob : C.t;
+  l_fake : fake;
+  l_task : Id.t;
+  l_lines : unit -> string list;
+  l_state : string;
+  ends : string -> unit;  (** the turn's end: "end", its response; "exit", its agent exits *)
+  since : string -> bool;  (** said by the second host, or a later one *)
+  times : string -> int;
+  restarted : ?stale_timeout:float -> unit -> unit;  (** the host stopped, and another started *)
+}
+
+(* A host stopped in its agent's first prompt, and a second awaiting it. *)
+let with_turn_left ?stale_timeout ?(code = false) ?(before_second = fun _ _ -> ()) ?(awaited = true) f =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let until = Filename.concat tmp "silent-until" in
+  let base, agent, state_file, lines, has = sandboxed_fake ~tmp ~resume:true ~env:[ ("FAKE_ACP_SILENT_BEGIN", "1"); ("FAKE_ACP_SILENT_UNTIL", until) ] () in
+  let workspaces =
+    if not code then None
+    else begin
+      let q = Filename.quote in
+      let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" and workspaces = Filename.concat tmp "workspaces" in
+      let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+      sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+      sh (Printf.sprintf "git -c user.name=t -c user.email=t@t -C %s commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+      ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+      Unix.mkdir workspaces 0o755;
+      Some workspaces
+    end
+  in
+  with_control ~agent ?workspaces @@ fun fake control ->
+  let config = passing_often (sandboxed_config ~tmp { base with permissions = policy `Allow } control) in
+  Eio.Switch.run @@ fun sw ->
+  let log = ref [] in
+  let run ?stale_timeout () =
+    let stop, stopper = Eio.Promise.create () in
+    run_host ~log:(fun l -> log := l :: !log; Watchdog.host_log l) ?stale_timeout ~stale_every:0.2 ~retry_every:0.3 ~sw ~client:bob_c config stop;
+    stopper
+  in
+  let stopper = ref (run ()) in
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "in its first turn" (fun () -> has "silent begin fake-1" && saved_prompted state_file a = Some true);
+  let restarted ?stale_timeout () =
+    Eio.Promise.resolve !stopper ();
+    released admin bob;
+    stopper := run ?stale_timeout ()
+  in
+  Eio.Promise.resolve !stopper ();
+  released admin bob;
+  before_second fake a;
+  log := [];
+  stopper := run ?stale_timeout ();
+  let times sub = List.length (List.filter (fun l -> contains l sub) !log) in
+  let l =
+    {
+      l_admin = admin; l_bob = bob_c; l_fake = fake; l_task = a; l_lines = lines; l_state = state_file; restarted; times;
+      since = (fun sub -> times sub > 0);
+      ends =
+        (fun how ->
+          Out_channel.with_open_bin (until ^ ".new") (fun oc -> output_string oc how);
+          Sys.rename (until ^ ".new") until);
+    }
+  in
+  if awaited then eventually "its turn awaited" (fun () -> l.since "waiting for the turn an earlier run started");
+  f l;
+  Eio.Promise.resolve !stopper ()
+
+(* Its saved prompt: in flight as far as a later run would know. *)
+let in_flight l =
+  match Yojson.Safe.from_file l.l_state with
+  | `Assoc t -> ( match List.assoc_opt (Id.to_string l.l_task) t with Some (`Assoc r) -> (match List.assoc_opt "prompt" r with Some (`String _) -> true | _ -> false) | _ -> false)
+  | _ | (exception _) -> false
+
+let prompts_in l = List.filter (fun x -> contains x "prompt fake-") (l.l_lines ())
+let lost_said = "its link lost in the turn an earlier run started"
+
+(* The link lost for good: its connection dropped, then refused. *)
+let lose l =
+  let before = l.times lost_said in
+  l.l_fake.refuse_attach <- 1_000_000;
+  l.l_fake.drop (idle_sandbox l.l_task);
+  eventually "its link lost" (fun () -> l.times lost_said > before)
+
+let attached_again l =
+  let before = l.times "waiting for the turn an earlier run started" in
+  l.l_fake.refuse_attach <- 0;
+  eventually "in its turn again" (fun () -> l.times "waiting for the turn an earlier run started" > before)
+
+let still_awaited l what =
+  Eio.Time.sleep (clock ()) 1.5;
+  Alcotest.(check (list string)) (what ^ ": nothing prompted") [] (prompts_in l);
+  Alcotest.(check bool) (what ^ ": its prompt in flight") true (in_flight l);
+  Alcotest.(check bool) (what ^ ": its assignment neither acknowledged nor handled again") true
+    (List.exists (fun (n : V1.Notification.t) -> V1.Notification.kind_to_string n.kind = "owner_changed") (ok (C.inbox l.l_bob)))
+
+let test_lost_in_turn () =
+  with_turn_left @@ fun l ->
+  (* With nothing to tell it: taken up again by itself. *)
+  lose l;
+  still_awaited l "lost";
+  attached_again l;
+  still_awaited l "attached again";
+  (* Twice in one turn, the second time with a message queued. *)
+  ignore (ok (C.post l.l_admin "demo" (Entry.Task l.l_task) Message "Mind the hinges."));
+  lose l;
+  still_awaited l "lost again";
+  attached_again l;
+  l.ends "end";
+  eventually "told what came meanwhile" (fun () -> List.exists (fun x -> contains x "Mind the hinges.") (prompts_in l));
+  eventually "all acknowledged" (fun () -> ok (C.inbox l.l_bob) = []);
+  Alcotest.(check int) "its response, once" 1 (l.times "the turn an earlier run started ended (end_turn)");
+  Alcotest.(check bool) "its first prompt not given again" false (List.exists (fun x -> contains x ": begin") (prompts_in l));
+  Alcotest.(check int) "the message once" 1 (List.length (List.filter (fun x -> contains x "Mind the hinges.") (prompts_in l)));
+  Alcotest.(check int) "one session" 1 (sessions_opened l.l_lines)
+
+(* The host stopped while the link is lost: the next one awaits the turn. *)
+let test_lost_restarted () =
+  with_turn_left @@ fun l ->
+  lose l;
+  l.restarted ();
+  still_awaited l "restarted";
+  attached_again l;
+  still_awaited l "attached";
+  l.ends "end";
+  eventually "its response" (fun () -> l.since "the turn an earlier run started ended (end_turn)");
+  eventually "all acknowledged" (fun () -> ok (C.inbox l.l_bob) = []);
+  Alcotest.(check int) "one session" 1 (sessions_opened l.l_lines)
+
+(* Its task done, the link lost: its sandbox kept until its agent's turn is
+   over, then let go. *)
+let test_lost_done () =
+  with_turn_left @@ fun l ->
+  let there () = List.mem ("demo/" ^ Id.to_string l.l_task) (keys l.l_fake) in
+  lose l;
+  ignore (ok (C.complete l.l_bob "demo" l.l_task ~force:true ()));
+  Eio.Time.sleep (clock ()) 3.;
+  Alcotest.(check bool) "its sandbox kept" true (there ());
+  Alcotest.(check bool) "its prompt in flight" true (in_flight l);
+  l.l_fake.refuse_attach <- 0;
+  Eio.Time.sleep (clock ()) 2.;
+  Alcotest.(check bool) "still kept, attached again" true (there ());
+  l.ends "end";
+  eventually "its response" (fun () -> l.since "the turn an earlier run started ended (end_turn)");
+  eventually "its sandbox let go" (fun () -> not (there ()));
+  Alcotest.(check (list string)) "nothing prompted" [] (prompts_in l)
+
+(* The link lost, then its agent found exited at the next attach: its turn is
+   over then, not at the timeout. *)
+let test_lost_then_exited () =
+  with_turn_left @@ fun l ->
+  lose l;
+  still_awaited l "lost";
+  l.l_fake.refuse_exited <- true;
+  eventually "found exited" (fun () -> l.since "the agent has exited");
+  eventually "its turn over" (fun () -> not (in_flight l));
+  Alcotest.(check bool) "not given up at the timeout" false (l.since "did not end; given up")
+
+(* Its agent exits with a message queued for its session: an exit, not a lost
+   link. Its turn over, the message told to the next agent. *)
+let test_exit_with_queued () =
+  with_turn_left @@ fun l ->
+  l.l_fake.exit_ends <- true;
+  ignore (ok (C.post l.l_admin "demo" (Entry.Task l.l_task) Message "Mind the hinges."));
+  Eio.Time.sleep (clock ()) 1.;
+  (* No other agent meanwhile, whose channel would end the turn. *)
+  l.l_fake.refuse_put <- List.init 10_000 (fun _ -> "demo/" ^ Id.to_string l.l_task);
+  l.ends "exit";
+  eventually "its turn over" (fun () -> not (in_flight l));
+  Alcotest.(check bool) "by the exit alone" false (l.since "a new channel");
+  l.l_fake.refuse_put <- [];
+  eventually "the message told" (fun () -> List.exists (fun x -> contains x "Mind the hinges.") (prompts_in l));
+  eventually "all acknowledged" (fun () -> ok (C.inbox l.l_bob) = []);
+  Alcotest.(check bool) "never taken for a lost link" false (l.since lost_said)
+
+(* Never attached again: given up at the timeout, once, counted from the
+   host's start. *)
+let test_lost_given_up () =
+  with_turn_left ~stale_timeout:5. @@ fun l ->
+  lose l;
+  eventually "given up" (fun () -> l.since "did not end; given up");
+  eventually "its prompt not in flight" (fun () -> not (in_flight l));
+  l.l_fake.refuse_attach <- 0;
+  eventually "prompted again" (fun () -> prompts_in l <> []);
+  Alcotest.(check int) "given up once" 1 (l.times "did not end; given up")
+
+(* Its sandbox's code cannot be read, so that its link is never handed out:
+   the host closes the channel itself, and the turn is still awaited. *)
+let test_turn_seed_held () =
+  with_turn_left ~code:true ~awaited:false ~before_second:(fun fake a -> fake.refuse_status <- List.init 100_000 (fun _ -> idle_sandbox a)) @@ fun l ->
+  eventually ~timeout:40. "held" (fun () -> l.since ": not handed out");
+  Eio.Time.sleep (clock ()) 1.;
+  Alcotest.(check bool) "its prompt in flight" true (in_flight l);
+  l.l_fake.refuse_status <- [];
+  eventually ~timeout:40. "in its turn" (fun () -> l.since "waiting for the turn an earlier run started");
+  still_awaited l "handed out";
+  l.ends "end";
+  eventually "its response" (fun () -> l.since "the turn an earlier run started ended (end_turn)");
+  eventually "all acknowledged" (fun () -> ok (C.inbox l.l_bob) = [])
+
+(* The turns ended by an agent gone: those on its channel, with a session or
+   not. And a visit's session leaves as a task's own does; a response that
+   comes with the link's loss is the turn's end. *)
+let test_turns_by_channel () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent in
+  let rig = opening_rig ~sw ~tmp bob_c in
+  let left ?(owner = bob) title ~channel =
+    let t = create admin title ~owner in
+    A.Host_state.set rig.state t (fun _ ->
+        Some { channel; session = title; prompt = Some (Printf.sprintf "%S" title); acks = []; permission = None; tools_name = None; prompted = true });
+    t
+  in
+  let a = left "a" ~channel:"c0" and b = left "b" ~channel:"c0" and c = left "c" ~channel:"c1" and d = left "d" ~channel:"c1" ~owner:ilias in
+  A.Runner.await_earlier_turns rig.runner ~timeout:60. ~every:60.;
+  let awaited () = List.map (fun t -> A.Runner.stale_turn rig.runner t <> None) [ a; b; c; d ] in
+  Alcotest.(check (list bool)) "all awaited" [ true; true; true; true ] (awaited ());
+  A.Runner.end_stale_on rig.runner ~channel:"c0";
+  Alcotest.(check (list bool)) "those on the channel over" [ false; false; true; true ] (awaited ());
+  (* [c]: its own session, [d]: a visit's, on one link. *)
+  ignore (A.Runner.register ~kind:Own rig.runner rig.link c "c" ~transcript:"" ~first:None);
+  ignore (A.Runner.register ~kind:Answer rig.runner rig.link d "d" ~transcript:"" ~first:None);
+  Eio.Time.sleep (clock ()) 0.1;
+  let over = ref 0 in
+  rig.after_turn := (fun () -> incr over);
+  (* [c]'s response and the link's loss in the same moment. *)
+  A.Runner.on_stale rig.runner ~task:c (`String "c") (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]);
+  link_ends rig;
+  eventually "both ended" (fun () -> not (A.Sessions.mem rig.sessions c || A.Sessions.mem rig.sessions d));
+  Alcotest.(check int) "that turn seen to its end, the visit's not" 1 !over;
+  let in_flight t = match A.Host_state.find rig.state t with Some { prompt = Some _; _ } -> true | _ -> false in
+  Alcotest.(check (list bool)) "the visit's turn still awaited, that one over" [ false; false; false; true ] (awaited ());
+  Alcotest.(check (pair bool bool)) "its prompt in flight, that one's not" (false, true) (in_flight c, in_flight d);
+  Alcotest.(check (list string)) "nothing prompted" [] !(rig.prompts)
+
 (* Told to stop while its turn was awaited: told so, not resumed. *)
 let test_idle_stopped () =
   with_first_prompt_unsent @@ fun ~sw:_ ~admin ~bob_c:_ ~fake ~lines ~has ~m a ->
@@ -12723,7 +12965,7 @@ let test_attach_unconfirmed () =
   for i = 1 to 10 do A.send link (msg i) done;
   (match Eio.Time.with_timeout_exn clock 10. (fun () -> Eio.Promise.await (A.ending link)) with
   | A.Lost why -> Alcotest.(check bool) ("ended: " ^ why) true (contains why "confirms none")
-  | A.Exited _ -> Alcotest.fail "exited");
+  | A.Exited _ | A.Gone _ -> Alcotest.fail "not lost");
   Alcotest.(check int) "after one reattach" 2 (List.length !requests)
 
 (* The relay's acks of our frames (9kp0ym67), against a relay driven by
@@ -12847,7 +13089,7 @@ let test_attach_acks () =
   A.For_tests.reattach link;
   (match within (fun () -> Eio.Promise.await (A.ending link)) with
   | A.Lost why -> Alcotest.(check bool) ("ended: " ^ why) true (contains why "names 100, above the 3 we sent")
-  | A.Exited _ -> Alcotest.fail "exited");
+  | A.Exited _ | A.Gone _ -> Alcotest.fail "not lost");
   (* 5. A hello below what an ack confirmed: the attach ends, those
      frames being gone. *)
   let port, highest, _, ack, _ = relay (fun h -> if h = 0 then 0 else 1) in
@@ -12860,7 +13102,7 @@ let test_attach_acks () =
   A.For_tests.reattach link;
   (match within (fun () -> Eio.Promise.await (A.ending link)) with
   | A.Lost why -> Alcotest.(check bool) ("ended: " ^ why) true (contains why "below the 3 it had confirmed")
-  | A.Exited _ -> Alcotest.fail "exited");
+  | A.Exited _ | A.Gone _ -> Alcotest.fail "not lost");
   (* 6. left_at_hello by subtraction: frames 2 and 3 left at a hello, two
      more sent, an ack prunes the old ones; the bound then counts from
      the new ones, and a reattach comes when they pass it. *)
@@ -12896,7 +13138,7 @@ let test_attach_acks () =
   push 1;
   match within (fun () -> Eio.Promise.await (A.ending link)) with
   | A.Lost why -> Alcotest.(check bool) ("ended at the ceiling: " ^ why) true (contains why "confirms too little")
-  | A.Exited _ -> Alcotest.fail "exited"
+  | A.Exited _ | A.Gone _ -> Alcotest.fail "not lost"
 
 (* A relay that stops reading (3ezk3hn1): on its first connection it says
    hello and never reads again. The host's sends past its write deadline
@@ -13186,7 +13428,7 @@ let test_attach () =
   Alcotest.(check bool) "then the end" true (next () = None);
   (match Eio.Promise.await (A.ending link) with
   | A.Exited status -> Alcotest.(check (option string)) "exit status" (Some "exit status 3") (Option.map Coalesce_agent.Exit_status.to_string status)
-  | A.Lost why -> Alcotest.fail why);
+  | A.Lost why | A.Gone why -> Alcotest.fail why);
   let answer = Eio.Time.with_timeout_exn clock 10. (fun () -> Eio.Promise.await_exn relay) in
   Alcotest.(check string) "our answer, sent again as seq 2" {|2 "p1"|}
     (Printf.sprintf "%s %s" (s (member "seq" answer)) (s (member "id" (member "msg" answer))));
@@ -13201,8 +13443,8 @@ let test_attach () =
       Alcotest.(check bool) "second: after what we saw" true (has "after=2" second && has "channel=c1" second)
   | l -> Alcotest.failf "%d attaches" (List.length l));
   (* Refusals before the upgrade: the agent has exited, or a newer host. *)
-  let refuse body =
-    Eio.Fiber.fork ~sw (fun () -> ignore (accept (fun _ -> Error (409, body))));
+  let refuse ?(status = 409) body =
+    Eio.Fiber.fork ~sw (fun () -> ignore (accept (fun _ -> Error (status, body))));
     A.connect ~sw ~net ~clock ~state:(A.State.create ()) { config with epoch = epoch_at 6 }
   in
   (match refuse {|{"error":"the sandbox is exited","sandbox":{"state":"exited","exitStatus":{"exitCode":0}}}|} with
@@ -13211,6 +13453,9 @@ let test_attach () =
   (match refuse {|{"error":"epoch 6 is stale: 7 has attached","sandbox":{"state":"running"}}|} with
   | Error (A.Lost why) -> Alcotest.(check bool) "stale" true (String.length why > 0)
   | _ -> Alcotest.fail "expected Lost");
+  (match refuse ~status:404 {|{"error":"no sandbox sb"}|} with
+  | Error (A.Gone why) -> Alcotest.(check bool) "not there" true (contains why "404")
+  | _ -> Alcotest.fail "expected Gone");
   (* The channel exits before its first hello: connect returns, it does
      not wait for ever (84jyqfmf §6). *)
   Eio.Fiber.fork ~sw (fun () ->
@@ -13222,7 +13467,7 @@ let test_attach () =
       Eio.Flow.close flow);
   (match Eio.Time.with_timeout_exn clock 10. (fun () -> A.connect ~sw ~net ~clock ~state:(A.State.create ()) { config with epoch = epoch_at 8 }) with
   | Error (A.Exited _) -> ()
-  | Error (A.Lost why) -> Alcotest.failf "expected Exited, got Lost %s" why
+  | Error (A.Lost why | A.Gone why) -> Alcotest.failf "expected Exited, got %s" why
   | Ok _ -> Alcotest.fail "expected an ending");
   (* The relay now speaks for another agent process (a new channel on
      reattach): the link ends, its sessions gone with the earlier one. *)
@@ -13240,8 +13485,8 @@ let test_attach () =
   (match A.connect ~steady:0.5 ~sw ~net ~clock ~state:(A.State.create ()) { config with epoch = epoch_at 9 } with
   | Ok link -> (
       match Eio.Time.with_timeout_exn clock 30. (fun () -> Eio.Promise.await (A.ending link)) with
-      | A.Lost why -> Alcotest.(check bool) "a new channel ends it" true (contains why "new channel")
-      | A.Exited _ -> Alcotest.fail "expected Lost")
+      | A.Gone why -> Alcotest.(check bool) "a new channel: its agent gone" true (contains why "new channel")
+      | A.Exited _ | A.Lost _ -> Alcotest.fail "expected Gone")
   | Error _ -> Alcotest.fail "the first attach");
   (* A relay that upgrades and never says hello, every time: not a steady
      connection however long it lasts; the attach ends within its patience
@@ -13261,7 +13506,7 @@ let test_attach () =
          A.connect ~patience:3. ~steady:0.2 ~hello_timeout:0.5 ~sw ~net ~clock ~state:(A.State.create ()) { config with epoch = epoch_at 10 })
    with
   | Error (A.Lost why) -> Alcotest.(check bool) "keeps dropping" true (contains why "keeps dropping")
-  | Error (A.Exited _) -> Alcotest.fail "expected Lost"
+  | Error (A.Exited _ | A.Gone _) -> Alcotest.fail "expected Lost"
   | Ok _ -> Alcotest.fail "attached without a hello");
   (* Neither http nor https: refused, nothing sent. *)
   match A.connect ~sw ~net ~clock ~state:(A.State.create ()) { config with base = Uri.of_string (Printf.sprintf "ftp://127.0.0.1:%d" port) } with
@@ -14684,6 +14929,14 @@ let () =
           Alcotest.test_case "idle, no response: its connection reopened" `Quick test_idle_reconnected;
           Alcotest.test_case "idle, no response: told to stop meanwhile" `Quick test_idle_stopped;
           Alcotest.test_case "idle, no response: its task done meanwhile" `Quick test_idle_done;
+          Alcotest.test_case "its link lost in an earlier run's turn (fgrk1yre)" `Quick test_lost_in_turn;
+          Alcotest.test_case "its link lost, the host restarted" `Quick test_lost_restarted;
+          Alcotest.test_case "its link lost, its task done" `Quick test_lost_done;
+          Alcotest.test_case "its link lost, its agent then exited" `Quick test_lost_then_exited;
+          Alcotest.test_case "its agent exits with a message queued" `Quick test_exit_with_queued;
+          Alcotest.test_case "its link lost until the timeout" `Quick test_lost_given_up;
+          Alcotest.test_case "an earlier run's turn, its seed held" `Quick test_turn_seed_held;
+          Alcotest.test_case "the turns an agent's end ends" `Quick test_turns_by_channel;
           Alcotest.test_case "idle, no response: told to continue" `Quick (test_idle_prompted `Continue);
           Alcotest.test_case "idle, no response: a reply told again" `Quick (test_idle_prompted `Message);
           Alcotest.test_case "idle, no response: its question waits" `Quick (test_idle_prompted `Waiting);

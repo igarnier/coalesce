@@ -21,7 +21,10 @@ type json = Yojson.Safe.t
 
 type ending =
   | Exited of Exit_status.t option  (** The agent exited, with how ([None]: not said): one type with a record's exitStatus *)
-  | Lost of string  (** Refused or unreachable: why. *)
+  | Gone of string
+      (** The agent is there no more, without its exit: another runs in its
+          place (a new channel), or its sandbox is not there: which. *)
+  | Lost of string  (** Refused, unreachable, or closed by this host: why. The agent may still run. *)
 
 type config = {
   base : Uri.t;  (** The control plane: http or https (see attach.mli). *)
@@ -386,7 +389,8 @@ let refused t (status, body) =
   match (status, field "state", field "exitStatus") with
   | 409, _, Some s when s <> `Null -> `End (Exited (Exit_status.of_json s))
   | 409, Some (`String ("exited" | "stopped")), _ -> `End (Exited None)
-  | (400 | 401 | 403 | 404 | 409 | 426), _, _ ->
+  | 404, _, _ -> `End (Gone (Printf.sprintf "attach refused (404): %s" (String.trim body)))
+  | (400 | 401 | 403 | 409 | 426), _, _ ->
       ignore t;
       `End (Lost (Printf.sprintf "attach refused (%d): %s" status (String.trim body)))
   | _ -> `Retry (Printf.sprintf "attach failed (%d): %s" status (String.trim body))
@@ -433,7 +437,7 @@ let run t ~first =
           | `New_channel ->
               (* Another agent process (restarted): this link's sessions
                  are gone; it ends, and the host starts again with it. *)
-              let ending = Lost "the agent was restarted (a new channel)" in
+              let ending = Gone "the agent was restarted (a new channel)" in
               resolve_first (Error ending);
               finish t ending
           | `Dropped ->
@@ -457,7 +461,7 @@ let run t ~first =
                 attempt ~dropped:true ~since ~delay:(Float.min 5.0 (delay *. 2.)) ()))
       (* Gone after a drop: removed (e.g. once its session closed), not a
          failure. *)
-      | Error (404, _) when dropped -> finish t (Lost "its sandbox was removed")
+      | Error (404, _) when dropped -> finish t (Gone "its sandbox was removed")
       | Error e -> (
           match refused t e with
           | `End ending ->

@@ -17,6 +17,12 @@ type item = {
 
 val item : ?acks:string list -> ?feedback:Shown.t -> ?close:bool -> ?on_taken:(unit -> unit) -> Shown.t -> item
 
+(** How a link ended, as far as its agent goes: it exited; it is there no
+    more without having said so (another runs in its place, its sandbox was
+    removed); or only the link is known to be over, and the agent may still
+    run, in its turn (fgrk1yre). *)
+type ending = Exited | Gone | Lost
+
 (* A connection to an agent process: the one local agent (shared by every
    session), or a task's agent in its sandbox (one per task). *)
 type link = private {
@@ -30,6 +36,8 @@ type link = private {
       (** how sessions reach the coalesce tools: MCP over ACP, HTTP at this
           base URL, or not at all *)
   mutable alive : bool;
+  ended : ending Eio.Promise.t;  (** once not [alive], how it ended *)
+  ended_as : ending Eio.Promise.u;
   root : Id.t option;  (** with sandboxes: the workstream root whose sandbox this is *)
   confined : bool;
       (** in a sandbox whose egress is an allow-list (abscind's
@@ -123,8 +131,8 @@ val make_link :
   confined:bool ->
   link
 
-(** Its agent is gone (the channel ended): for good. *)
-val link_gone : link -> unit
+(** The link is over, for good, and how. *)
+val link_gone : link -> ending -> unit
 
 (** A new session, idle, its transcript so far given. *)
 val make_session :
