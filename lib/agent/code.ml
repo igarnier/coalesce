@@ -5,6 +5,12 @@
    bundles a sandbox exports, checked, then fetched and pushed. Neither the
    sandbox nor the control plane ever holds a forge credential. *)
 
+type backoff = { now : unit -> float; first : float; longest : float; log : string -> unit }
+
+(* The last fetch failed: its error, how long it is remembered, and until
+   when. *)
+type failing = { error : string; wait : float; until : float }
+
 type t = {
   git : string list -> (string, string) result;  (** run git: its output *)
   isolated : string list -> (string, string) result;
@@ -18,6 +24,8 @@ type t = {
       (** one operation on the mirror at a time: a pruning fetch must not
           run between a receive's fetch and its push (84jyqfmf §6) *)
   network : string list Lazy.t;  (** git's options for the commands that talk to the forge *)
+  backoff : backoff option;
+  mutable failing : failing option;  (** read and written under [lock] *)
 }
 
 (* A task's branch, coalesce/<task> (dysr9des): made from a task id only,
@@ -122,10 +130,10 @@ let process_runner ?(ceiling = Coalesce_request.Deadline.git_ceiling) ~process_m
   | Some (`Signaled n, _, err) -> Error (Printf.sprintf "killed (signal %d), running command: %s\n%s" n command err)
 
 (** The mirror in [dir], created if needed, its remote set to [url]. *)
-let mirror ?isolated ?(stall = Coalesce_request.Deadline.stall) ~git ~dir ~url ~branch () =
+let mirror ?isolated ?(stall = Coalesce_request.Deadline.stall) ?backoff ~git ~dir ~url ~branch () =
   let isolated = Option.value isolated ~default:git in
   let network = lazy (network_options ~git ~dir ~stall) in
-  let t = { git; isolated; dir; url; branch; tmp = Filename.dirname dir; lock = Eio.Mutex.create (); network } in
+  let t = { git; isolated; dir; url; branch; tmp = Filename.dirname dir; lock = Eio.Mutex.create (); network; backoff; failing = None } in
   let add () = Result.map ignore (git [ "-C"; dir; "remote"; "add"; "--end-of-options"; "origin"; url ]) in
   let* () =
     if not (Sys.file_exists dir) then
@@ -141,8 +149,31 @@ let mirror ?isolated ?(stall = Coalesce_request.Deadline.stall) ~git ~dir ~url ~
   in
   Ok t
 
-(** Fetch every branch of the repository into the mirror (same names). *)
-let fetch t = locked t @@ fun () -> Result.map ignore (forge t [ "fetch"; "--quiet"; "--prune"; "--end-of-options"; "origin"; "+refs/heads/*:refs/heads/*" ])
+(* The repository answered, a fetch or a push: the next fetch is tried. *)
+let answered t = t.failing <- None
+
+(* One backoff for every fetch (2yngrpsp), looked at once the lock is held:
+   those that waited behind a fetch that hung are answered at once, not
+   hanging in turn. The error is given again word for word: a caller may
+   put it in what it compares from one pass to the next. A cancelled fetch
+   raises, and leaves it as it was. *)
+let fetch t =
+  locked t @@ fun () ->
+  match (t.backoff, t.failing) with
+  | Some b, Some f when b.now () < f.until -> Error f.error
+  | _ -> (
+      match forge t [ "fetch"; "--quiet"; "--prune"; "--end-of-options"; "origin"; "+refs/heads/*:refs/heads/*" ] with
+      | Ok _ ->
+          answered t;
+          Ok ()
+      | Error error ->
+          Option.iter
+            (fun b ->
+              let wait = match t.failing with None -> b.first | Some f -> Float.min b.longest (f.wait *. 2.) in
+              t.failing <- Some { error; wait; until = b.now () +. wait };
+              b.log (Printf.sprintf "the mirror's fetch failed, not tried again for %.0f s: %s" wait (Log_text.shown ~max:1000 error)))
+            t.backoff;
+          Error error)
 
 (** The tip of [branch] (default: the base branch) in the mirror. *)
 let tip ?branch t =
@@ -409,6 +440,7 @@ let push_unlocked t ~(ref_ : Task_branch.t) ~head =
   | Ok kept when String.trim kept = head -> (
       match forge t [ "push"; "--porcelain"; "--quiet"; "--end-of-options"; "origin"; pending ^ ":" ^ full ] with
       | Ok _ ->
+          answered t;
           (* Pushed: nothing after it can fail the export. The mirror's
              branch follows (the next fetch sets it anyway). *)
           ignore (git t [ "update-ref"; "--end-of-options"; full; head ]);
@@ -417,6 +449,7 @@ let push_unlocked t ~(ref_ : Task_branch.t) ~head =
       | Error e -> (
           match refusal ~ref_ e with
           | Some why ->
+              answered t;
               ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending ]);
               Error (Rejected ("the repository refused it: " ^ why))
           | None -> Error (In_mirror { head; error = "pushing it: " ^ e; tried = true })))

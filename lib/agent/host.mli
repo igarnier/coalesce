@@ -89,7 +89,9 @@ val agent_lines : ?prefix:string -> (string -> unit) -> string -> unit
     minutes, e576j2md). [git_ceiling]: the longest a git command of the
     mirror may run (default an hour, 28c7mr40). [push_retry]: the backoff
     of a push that may pass and the delay before it is said (t56b6ag3,
-    {!Exporter.create}). [local_sweep]: without sandboxes, the period of
+    {!Exporter.create}). [fetch_retry]: the backoff of the mirror's fetches,
+    its first wait and its longest (default 30 s and 5 minutes, 2yngrpsp,
+    {!Code.backoff}). [local_sweep]: without sandboxes, the period of
     the integration sweep ({!val:Local.sweep}, default 60 s, vaz0thbc).
     [legacy_state_file]: the
     state file's name before 6wfv0g6f (after the token, not the
@@ -108,6 +110,7 @@ val run :
   ?push_wait:float ->
   ?git_ceiling:float ->
   ?push_retry:float * float * float ->
+  ?fetch_retry:float * float ->
   ?collect_hold:float ->
   ?retry_every:float ->
   sw:Eio.Switch.t ->

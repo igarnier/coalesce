@@ -22,15 +22,22 @@ module Task_branch : sig
   val task : t -> Coalesce_core.Id.t option
 end
 
+(** How long a failed fetch is remembered (2yngrpsp): [first] seconds, then
+    twice as long after each failure in a row, [longest] at most, counted
+    by [now] from the end of the fetch that failed. [log] is told of each
+    fetch that git ran and that failed. *)
+type backoff = { now : unit -> float; first : float; longest : float; log : string -> unit }
+
 (** The mirror in [dir], created if needed, its remote set to [url];
     [git] runs git and gives its output, with the operator's environment
     (the forge's commands, the mirror's own); [isolated] (default [git])
     runs the commands on what a sandbox sent, without the operator's
     global and system configuration (dysr9des). Bundles are written beside
-    [dir]. *)
+    [dir]. Without [backoff], every {!fetch} runs git. *)
 val mirror :
   ?isolated:(string list -> (string, string) result) ->
   ?stall:float ->
+  ?backoff:backoff ->
   git:(string list -> (string, string) result) ->
   dir:string ->
   url:string ->
@@ -56,7 +63,10 @@ val url : t -> string
 (** The project's base branch. *)
 val branch : t -> string
 
-(** Fetch every branch of the repository into the mirror (same names). *)
+(** Fetch every branch of the repository into the mirror (same names).
+    While a failed fetch is remembered ({!backoff}), its error again, word
+    for word, without running git. A fetch that succeeds ends that, and so
+    does a push that the repository took or refused: it answered. *)
 val fetch : t -> (unit, string) result
 
 (** The tip of [branch] (default: the base branch) in the mirror; [Error]

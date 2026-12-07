@@ -63,10 +63,6 @@ type t = {
       (** (task, head): a head the board records pushed that the mirror's
           branch lacked after a fetch that answered (merged, deleted,
           moved at the forge): not fetched for again this run *)
-  fetch_floor : float;  (** seconds between the gate's fetches while they fail *)
-  mutable fetch_failed : (float * string) option;
-      (** the gate's last fetch, failed: when (the clock's) and why;
-          cleared by one that answers *)
   attaching : (slot, unit) Hashtbl.t;
   states : (string, Attach.State.t) Hashtbl.t;
       (** each sandbox's, by id, for the run (Attach.State): never
@@ -74,11 +70,9 @@ type t = {
           same id is another agent process, which its first hello says *)
 }
 
-let create ?(fetch_floor = 30.) ctx =
+let create ctx =
   {
     ctx;
-    fetch_floor;
-    fetch_failed = None;
     links = Hashtbl.create 8;
     sandbox_of = Hashtbl.create 8;
     code_locks = Hashtbl.create 8;
@@ -250,21 +244,29 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
         let ( let* ) = Result.bind in
         let* state = status in
         let fetched = Code.fetch c in
-        (match fetched with
-        | Ok () -> ()
-        | Error e -> ctx.log (Printf.sprintf "%s: the mirror's fetch failed, seeding from it as it is: %s" (Id.to_string root) (Log_text.shown ~max:1000 e)));
         let upstream = Option.map (fun (g : Control_plane.git_state) -> g.upstream) state in
         (* Whether the mirror can tell what [task]'s branch is: it was just
            fetched, or it has the commit the board says was pushed (its
-           branch gone then was pruned by a fetch that answered). *)
+           branch gone then was pruned by a fetch that answered). [None]:
+           the base alone is wanted. A sandbox without code that goes on
+           after a failed fetch is said; why it failed is said by the
+           mirror, once per fetch tried. *)
         let seen task =
-          match (fetched, upstream, Option.bind (Id.Map.find_opt task (ctx.views ())) Earlier_work.pushed_head) with
-          | Error e, None, Some head when not (Code.has_commit c head) ->
+          let pushed =
+            let ( let* ) = Option.bind in
+            let* task = task in
+            let* v = Id.Map.find_opt task (ctx.views ()) in
+            Option.map (fun head -> (Code.Task_branch.of_task task, head)) (Earlier_work.pushed_head v)
+          in
+          match (fetched, upstream, pushed) with
+          | Ok (), _, _ | Error _, Some _, _ -> Ok ()
+          | Error e, None, Some (b, head) when not (Code.has_commit c head) ->
               Error
-                (Printf.sprintf "%s was pushed at %s, which the mirror lacks, and the mirror's fetch failed: %s"
-                   (Code.Task_branch.of_task task :> string)
-                   head (Log_text.bounded ~max:1000 e))
-          | _ -> Ok ()
+                (Printf.sprintf "%s was pushed at %s, which the mirror lacks, and the mirror's fetch failed: %s" (b :> string) head
+                   (Log_text.bounded ~max:1000 e))
+          | Error _, None, _ ->
+              ctx.log (Id.to_string root ^ ": the mirror's fetch failed, seeding from it as it is");
+              Ok ()
         in
         let import ~branch ?start file = Control_plane.import ctx.control ~fs:ctx.fs id ~branch ?start file in
         let id = Id.to_string root and branch = Code.Task_branch.of_task root in
@@ -272,7 +274,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
            workstream's sandbox whose root is another's, or one this host
            also reviews, is seeded for its work all the same. *)
         (match kind with Review -> checked_out := "review/" ^ id | Answer -> checked_out := "answer/" ^ id | Own -> ());
-        let* () = match kind with Review | Answer -> seen root | Own -> Ok () in
+        let* () = match kind with Review | Answer -> seen (Some root) | Own -> Ok () in
         match (kind, Id.Map.find_opt root (ctx.views ())) with
         (* A review: the reviewed branch, checked out to read. *)
         | Review, Some v when Owed.pushed v ->
@@ -322,7 +324,7 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
             in
             let start = if ours then Some branch else match members with (_, m) :: _ -> Some m | [] -> None in
             (match start with Some b -> checked_out := (b :> string) | None -> checked_out := Code.branch c);
-            let* () = if ours then seen root else match members with (m, _) :: _ -> seen m | [] -> Ok () in
+            let* () = seen (if ours then Some root else match members with (m, _) :: _ -> Some m | [] -> None) in
             let* made =
               match start with
               | None -> Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(Code.branch c) ~import
@@ -435,30 +437,14 @@ let owed_in t root =
         | [] -> Ok ()
         | (task, head) :: _ as l -> (
             let lacks = Printf.sprintf "%s is recorded pushed at %s, which the mirror lacks" (Code.Task_branch.of_task task :> string) head in
-            let now = Eio.Time.now ctx.clock in
-            match t.fetch_failed with
-            (* A fetch that failed: not tried again within the floor, by any
-               gate (the mirror is one): a forge that hangs holds the
-               mirror's lock for the whole call, which exports, the other
-               gates and the follow wait on. *)
-            | Some (at, e) when now -. at < t.fetch_floor ->
-                Error
-                  (Printf.sprintf "%s, and the mirror's fetch failed %.0f s ago (tried again at most every %.0f s while it fails): %s" lacks
-                     (now -. at) t.fetch_floor e)
-            | _ -> (
             match Code.fetch c with
-            | Error e ->
-                let e = Log_text.shown ~max:1000 e in
-                t.fetch_failed <- Some (Eio.Time.now ctx.clock, e);
-                ctx.log (Printf.sprintf "%s: the mirror's fetch for a prompt failed: %s" (Id.to_string root) e);
-                Error (Printf.sprintf "%s, and the mirror's fetch failed: %s" lacks e)
+            | Error e -> Error (Printf.sprintf "%s, and the mirror's fetch failed: %s" lacks (Log_text.shown ~max:1000 e))
             | Ok () ->
-                t.fetch_failed <- None;
                 ctx.log
                   (Printf.sprintf "%s: the mirror fetched for %s, recorded pushed at a head it lacked" (Id.to_string root)
                      (String.concat ", " (List.map (fun (t, _) -> Id.to_string t) l)));
                 List.iter (fun k -> Hashtbl.replace t.fetched_absent k ()) (lacking ());
-                Ok ()))
+                Ok ())
       in
       let* state =
         Result.map_error (fun e -> "its sandbox's git state cannot be read: " ^ Log_text.shown ~max:1000 e) (Control_plane.git_status ctx.control id)

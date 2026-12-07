@@ -42,9 +42,7 @@ type ctx = {
 
 type t
 
-(** [fetch_floor] (default 30 s): the least time between two fetches of
-    {!owed_in}'s while they fail. *)
-val create : ?fetch_floor:float -> ctx -> t
+val create : ctx -> t
 
 (** The live link of the task's workstream, if any; otherwise [None], and
     an attach started in the background (one at a time per workstream):
@@ -77,10 +75,8 @@ val follow_main : t -> unit
     head) it still lacked is recorded, and only that pair is not fetched
     for again in this run (a new round's head fetches again); a task gone
     from the views is forgotten, so the record is bounded by the tasks. A
-    fetch that failed is an [Error]; then no gate (of any workstream: the
-    mirror is one) fetches again before [fetch_floor], an [Error] meanwhile
-    without a fetch, so that a forge that is away is fetched at most every
-    [fetch_floor] while it fails; a fetch that answers ends that.
+    fetch that failed is an [Error], as is one not tried because the last
+    failed ({!Code.fetch}'s backoff, the mirror's, so every workstream's).
 
     A sandbox's code is changed by one fiber at a time: this, and the
     attach's and the follow's seeds, under one lock per sandbox. *)

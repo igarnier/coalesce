@@ -180,7 +180,7 @@ let migrate_state ~log ~legacy (sb : sandboxes) =
       with Sys_error e -> log ("renaming the mirror: " ^ e)
   end
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?collect_hold ?(retry_every = 15.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?(fetch_retry = (30., 300.)) ?collect_hold ?(retry_every = 15.) ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* Step 3.0's shadow, once made (below, with the sandboxes): asked by
      the reconciler's gate, poked by a turn's end and an export's outcome. *)
@@ -565,7 +565,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
               ~mirror:(fun (r : V1.Project_info.repository) ->
                 (try Sys.mkdir (Filename.dirname sb.state_file) 0o700 with Sys_error _ -> ());
                 (try Sys.mkdir mirrors 0o700 with Sys_error _ -> ());
-                match Code.mirror ~isolated:t.git_isolated ~git:t.git ~dir ~url:r.url ~branch:r.branch () with
+                let first, longest = fetch_retry in
+                let backoff = { Code.now = (fun () -> Eio.Time.now clock); first; longest; log } in
+                match Code.mirror ~isolated:t.git_isolated ~backoff ~git:t.git ~dir ~url:r.url ~branch:r.branch () with
                 | Ok c ->
                     code := Some c;
                     Ok c

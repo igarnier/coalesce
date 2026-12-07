@@ -321,7 +321,7 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
   (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
-let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?collect_hold ~sw ~client config stop =
+let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_timeout ?push_wait ?push_retry ?(fetch_retry = (0.2, 1.)) ?legacy_state_file ?collect_hold ~sw ~client config stop =
   let server, _ = !last_server in
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
@@ -331,7 +331,7 @@ let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_ti
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ?retry_every ?profile_interval ?stale_timeout ?push_wait ?push_retry ?legacy_state_file ?collect_hold ~log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?retry_every ?profile_interval ?stale_timeout ?push_wait ?push_retry ~fetch_retry ?legacy_state_file ?collect_hold ~log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () ->
           Eio.Promise.await stop;
@@ -6235,6 +6235,8 @@ let test_seed_held () =
   let started t = Watchdog.said_since me (Id.to_string t ^ ": session ") in
   Alcotest.(check bool) "e not started from the base" false (started e);
   Alcotest.(check bool) "f not started from the older head" false (started f);
+  Alcotest.(check bool) "nor said to be seeded from the mirror" false
+    (List.exists (fun t -> Watchdog.said_since me (Id.to_string t ^ ": the mirror's fetch failed, seeding")) [ e; f ]);
   Sys.rename away origin;
   let on_its_work t b =
     eventually ~timeout:60. (b ^ " handed out, the repository back") (fun () -> started t);
@@ -6413,7 +6415,7 @@ let test_host_owed_prompt () =
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
   let m0 = Watchdog.mark () in
-  run_host ~sw ~client:bob_c config stop;
+  run_host ~fetch_retry:(15., 15.) ~sw ~client:bob_c config stop;
   (* w's first turn taken, never ended: the sandbox runs. *)
   eventually ~timeout:40. "w's turn under way" (fun () -> Watchdog.said_since m0 "attached to sandbox" && Sys.file_exists dir);
   eventually "w silent" (fun () -> has "silent begin");
@@ -6445,14 +6447,13 @@ let test_host_owed_prompt () =
   let mf = Watchdog.mark () in
   finish b2;
   eventually ~timeout:40. "t2 held, said" (fun () -> notes t2 = 1 && marked t2);
-  (* Held over a dozen seconds (its gate every 5 s): one fetch, the next
-     not before the floor (30 s). *)
-  Eio.Time.sleep (clock ()) 12.;
+  (* Its gate tries every 5 s, the mirror's backoff (15 s here) runs git
+     once (2yngrpsp). *)
+  Eio.Time.sleep (clock ()) 7.;
   Alcotest.(check bool) "t2 not prompted" false (asked t2);
-  Alcotest.(check int) "fetched once while it fails" 1 (Watchdog.count_since mf "the mirror's fetch for a prompt failed");
-  Alcotest.(check bool) "the floor said" true (Watchdog.said_since mf "tried again at most every 30 s while it fails");
+  Alcotest.(check int) "fetched once while it fails" 1 (Watchdog.count_since mf "the mirror's fetch failed, not tried again for 15 s: ");
   Sys.rename away origin;
-  eventually ~timeout:45. "t2 prompted once the forge answers, past the floor" (fun () -> asked t2);
+  eventually ~timeout:45. "t2 prompted once the forge answers, past the backoff" (fun () -> asked t2);
   Alcotest.(check string) "f in, at its pushed head" hf (up (br f));
   eventually "t2's mark taken back" (fun () -> not (marked t2));
   Alcotest.(check int) "said once" 1 (notes t2);
@@ -11685,6 +11686,79 @@ let test_code_forge_stalls () =
   Alcotest.(check bool) "a stalled transfer ends by git's own limit, well before the ceiling" true (Eio.Time.now clock -. t0 < 15.);
   Alcotest.(check bool) "git and git-remote-http gone after" true (settled port)
 
+(* The backoff of the mirror's fetches (2yngrpsp), on a git and a clock of
+   the test's: the waits double up to the longest, counted from the end of
+   the fetch that failed; meanwhile the same error, git not run; those that
+   waited behind a fetch are answered without one of their own; a fetch
+   that succeeds ends it, and a push the repository took or refused, not one
+   that failed to reach it; a cancelled fetch leaves it as it was. *)
+let test_fetch_backoff () =
+  let module Code = Coalesce_agent.Code in
+  Eio_main.run @@ fun _ ->
+  let now = ref 1000. and runs = ref 0 and logged = ref [] in
+  let head = String.make 40 'a' in
+  let refused branch = "exited (code 1), running command: git push\nno\n[stdout]\n!\trefs/x:refs/heads/" ^ branch ^ "\t[remote rejected] (no)\n" in
+  let fetch = ref (fun () -> Ok "") and push = ref (fun () -> Ok "") in
+  let git args =
+    if List.mem "fetch" args then (incr runs; !fetch ())
+    else if List.mem "push" args then !push ()
+    else if List.mem "rev-parse" args then Ok head
+    else Ok ""
+  in
+  let dir = Filename.concat (Filename.temp_dir "coalesce-backoff" "") "mirror.git" in
+  let backoff = { Code.now = (fun () -> !now); first = 30.; longest = 300.; log = (fun l -> logged := l :: !logged) } in
+  let c = match Code.mirror ~backoff ~git ~dir ~url:"u" ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  let fetched = Alcotest.(result unit string) in
+  let ran what n expected =
+    let before = !runs in
+    Alcotest.check fetched what expected (Code.fetch c);
+    Alcotest.(check int) (what ^ ": git run") n (!runs - before)
+  in
+  let failures = ref 0 in
+  (* A hanging fetch: 60 s pass in it, and each failure has its own text. *)
+  let fails () = incr failures; now := !now +. 60.; Error (Printf.sprintf "away %d" !failures) in
+  fetch := fails;
+  List.iteri
+    (fun i wait ->
+      let e = Error (Printf.sprintf "away %d" (i + 1)) in
+      ran (Printf.sprintf "failure %d" (i + 1)) 1 e;
+      now := !now +. wait -. 1.;
+      ran (Printf.sprintf "%.0f s not over" wait) 0 e;
+      now := !now +. 1.)
+    [ 30.; 60.; 120.; 240.; 300.; 300. ];
+  Alcotest.(check int) "logged once per fetch tried" 6 (List.length !logged);
+  (* A success ends it. *)
+  fetch := (fun () -> Ok "");
+  ran "answered" 1 (Ok ());
+  ran "then every fetch runs" 1 (Ok ());
+  (* From the first wait again; those that queued behind it run nothing. *)
+  let before = !runs in
+  fetch := (fun () -> Eio.Fiber.yield (); fails ());
+  let results = Eio.Fiber.List.map (fun () -> Code.fetch c) [ (); (); () ] in
+  Alcotest.(check (list fetched)) "three at once, one answer" (List.init 3 (fun _ -> Error "away 7")) results;
+  Alcotest.(check int) "one git" 1 (!runs - before);
+  (* A push: one that did not reach the repository changes nothing, one
+     taken or refused ends it. *)
+  let ref_ = Code.Task_branch.of_task (Result.get_ok (Id.of_string "abcd1234")) in
+  let pushes r = push := (fun () -> r); ignore (Code.push c ~ref_ ~head) in
+  fetch := fails;
+  pushes (Error "exited (code 128), running command: git push\nno route");
+  ran "a push that failed" 0 (Error "away 7");
+  pushes (Ok "");
+  ran "a push taken" 1 (Error "away 8");
+  pushes (Error (refused (ref_ :> string)));
+  ran "a push refused" 1 (Error "away 9");
+  (* Cancelled: neither a failure nor an answer. *)
+  now := !now +. 30.;
+  fetch := (fun () -> Eio.Fiber.await_cancel ());
+  Eio.Fiber.first (fun () -> ignore (Code.fetch c)) (fun () -> Eio.Fiber.yield ());
+  fetch := fails;
+  ran "after a cancelled fetch, tried" 1 (Error "away 10");
+  now := !now +. 59.;
+  ran "the second wait, not the third" 0 (Error "away 10");
+  now := !now +. 1.;
+  ran "over" 1 (Error "away 11")
+
 (* The sandbox's reported tip of the base branch (dysr9des): its own word,
    so the agent's. Not an object id (an option such as --all, which would
    put every branch of the mirror in the bundle it is sent; or anything
@@ -12709,7 +12783,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the mirror's fetches back off" `Quick test_fetch_backoff; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;

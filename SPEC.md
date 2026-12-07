@@ -1888,6 +1888,7 @@ instruction to work on it; questions and answers go through the board
   | An event on a live stream (SSE) | clients (the CLI, the agent host, the web UI) | 1 MiB per line and per event's data; past it, the stream ends with an error (bgpv2ctd) | `Sse.max_line` |
   | One message on MCP's stdio | `coalesce mcp` | 64 MiB (one line): past it, answered `-32700` and skipped (c3cq15ma) | `Mcp.max_line` |
   | A git command of the project's mirror | host (Code) | a stalled transfer with the forge (fetch, push) ends after 60 s without progress, by git's own instruments: over http(s) its low-speed limit (below 1 KB/s for 60 s), over ssh the connection's keep-alive, unless the operator chose the ssh command (`GIT_SSH_COMMAND`, `GIT_SSH`, `core.sshCommand`); a slow transfer goes on. Any command at most an hour, a last resort (`agent host --git-timeout`). Each in a process group of its own, so that its end takes git's helpers (git-remote-https, ssh) with it (28c7mr40) | `Deadline.stall`, `Deadline.git_ceiling` |
+  | Fetches of the project's mirror while they fail | host (Code) | one wait for all of them: 30 s after a failure, doubled after each in a row, 5 minutes at most; ended by a fetch or a push that the repository answers (2yngrpsp) | `Host.run`'s `fetch_retry` |
   | A line to a local agent's stdin | host (ACP stdio) | bounded by progress: the agent reading nothing of it for 10 minutes is stuck, and its whole process group is killed (the client then ends as for an agent that exited); a slow agent, reading late, goes on. The agent runs in a process group of its own, so that this and the host's stop end what the operator's `/bin/sh -c` started, exec'd or not (28c7mr40) | `Acp.start ?stall` (`Deadline.file`), `Process_group` |
   | One frame's write to the relay | host | 60 s; past it, or on any failed write, the socket is broken (never written to again), the connection dropped, and the attach reattaches, sending again what is unconfirmed. No write is protected from cancellation: a stop always ends one (3ezk3hn1; a protected write on a closed peer was the agent tests' stall, 19d5msdz). A sender waits behind a blocked one for up to that long | `Deadline.request` (`Websocket.connect ?write_deadline`) |
   | Our frames to the relay, unconfirmed | host | 16 MiB sent since the last hello and not acked: then a reattach, whose hello confirms them; nothing confirmed since (by an ack or that hello) while frames wait ends the attach (nyr516cx). Against a relay that acks (9kp0ym67), never reached. Whatever the progress, 64 MiB unconfirmed (4 × the bound, plus one frame) ends it ("the relay confirms too little") | `Attach.default_max_unconfirmed`, `Attach.ceiling` |
@@ -2614,6 +2615,19 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     follows its `upstream/<base>` too, its checked-out branch left as it
     is (ckp0nwm0). An import only changes
     upstream refs, never the agent's branches or working tree.
+  - **While the mirror's fetch fails** (2yngrpsp, Ilias's choice of 5
+    minutes), every fetch of it waits, whatever asks for it (a seed, a
+    prompt, an export, the pass over the typed values): the mirror is one,
+    and a forge that hangs holds it for the whole fetch. 30 seconds after
+    the first failure, then twice as long after each one in a row, 5
+    minutes at most, counted from the end of the fetch that failed. Until
+    then the fetch answers the same error at once, and each caller does
+    what it does on a failure. A fetch that succeeds ends it, and so does a
+    push the repository took or refused. So after an outage the host may
+    take 5 minutes to see the forge again: the prompts and new sandboxes
+    held, a collection begun, and the pushes waiting in the mirror (tried
+    once a fetch has answered, by their own backoff too) wait that long.
+    Each failed fetch is logged once, by the mirror.
   - **Before each prompt** (ckp0nwm0, Ilias's choice "every prompt") of
     a session of the workstream's own work (not a review's or an
     answer's, which are owed no branch), the host reads the sandbox's git
@@ -2626,10 +2640,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     fetch). The host fetches once then. A fetch that answered decides: a
     branch gone from the forge (merged and deleted, or deleted) is not
     owed, and that task's head is not fetched for again in this run of
-    the host (a new head is). A fetch that fails is not tried again by
-    any prompt for 30 seconds (the mirror is one, and a forge that hangs
-    holds it for the whole fetch): fetched at most every 30 seconds while
-    it fails. A fetch that fails, an import refused, or
+    the host (a new head is). A fetch that fails or waits (the mirror's
+    backoff, above), an import refused, or
     a git state unreadable holds the prompt: kept unacknowledged,
     prompted again every 5 seconds in front of what arrived meanwhile,
     and said once on the task (the told mark `start_held:owed`, "Prompt
