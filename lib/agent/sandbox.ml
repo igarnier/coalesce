@@ -111,7 +111,7 @@ type t = {
   control : control;
   me : Handle.t;
   busy : Id.t -> bool;  (** a session in a turn: not suspended meanwhile *)
-  attached : Id.t -> bool;  (** a session open on it, or an earlier run's turn awaited in it: not removed meanwhile *)
+  attached : Id.t -> bool;  (** a session open on it, or a turn left running in it: not removed meanwhile *)
   code : unit -> bool;
       (** the project has code the host pushes: a done task's sandbox stays
           until its work is exported *)

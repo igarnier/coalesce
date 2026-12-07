@@ -135,7 +135,7 @@ let handle t (n : Notification.t) =
       in
       (* Over, or another's, with no session: the state kept for its resume
          (its agent went in a turn, zjpf72g9) is for nothing. Not one whose
-         turn an earlier run started, not registered again yet; nor one being
+         turn was left running, not registered again yet; nor one being
          opened, whose state it is. *)
       (match n.kind with
       | Known (Task_done | Task_cancelled) when facts.here = Nobody -> Runner.drop_kept t.runner id

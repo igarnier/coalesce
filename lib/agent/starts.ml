@@ -164,6 +164,12 @@ let where_the_work ~cwd ~id (v : Task_view.t) =
        repository, or a link on the task)."
       cwd id id id
 
+(* A visit's agent may still be in its turn, its link lost or the host
+   restarted: no other is started meanwhile. It would be another session, which
+   that turn has no use for, and would end with it, one of the visit's starts
+   spent (tdqbpbdv). Its owner keeps the link; the follow loop looks again. *)
+let in_turn_left t task = Runner.stale_turn t.runner task <> None
+
 (** A review session (SPEC §10.4, Reviews): [task] is someone else's, in
     review, and this principal owes a verdict on it. Its sandbox holds the
     reviewed branch, checked out as review/<task>. *)
@@ -185,10 +191,11 @@ let start_review_session t task ~acks =
   end
   else
   let view = Host_ctx.errors t.base "task" (C.task t.base.client t.base.project task) in
-  (* The task, and the verdict it owes (none with a session already on it). *)
+  (* The task, and the verdict it owes (none with a session already on it, or
+     a turn left running there: {!in_turn_left}). *)
   let owed =
     match view with
-    | Some v when not (Sessions.mem t.sessions task) -> Option.map (fun r -> (v, Visits.Verdict r)) (Visits.verdict_owed ~me:t.base.me v)
+    | Some v when not (Sessions.mem t.sessions task || in_turn_left t task) -> Option.map (fun r -> (v, Visits.Verdict r)) (Visits.verdict_owed ~me:t.base.me v)
     | _ -> None
   in
   match owed with
@@ -255,7 +262,7 @@ let review_runs t v =
 let start_answer_session t task ~acks =
   one_opening t task ~resume:false ~acks ~none:() @@ fun () ->
   match Host_ctx.errors t.base "task" (C.task t.base.client t.base.project task) with
-  | Some v when (not (Sessions.mem t.sessions task)) && Owed.owes_answer ~review_runs:(review_runs t) ~me:t.base.me ((Host_ctx.task t.base)) v -> (
+  | Some v when (not (Sessions.mem t.sessions task || in_turn_left t task)) && Owed.owes_answer ~review_runs:(review_runs t) ~me:t.base.me ((Host_ctx.task t.base)) v -> (
       match Visits.reply_owed ~me:t.base.me v with
       | None -> Runner.ack t.runner acks
       | Some ({ question; asker; _ } as r) ->
@@ -438,7 +445,7 @@ let resume t (v : Task_view.t) ~prompt ~acks =
         let transcript = transcript sid in
         let registered first = Runner.register ~kind:Own ?tools t.runner link task sid ~transcript ~first in
         let told_nothing = function None -> Runner.ack t.runner acks | Some _ -> () in
-        (* In a turn an earlier run started: registered at once, with no yield
+        (* In a turn left running: registered at once, with no yield
            since the look, for its requests and updates wait for it. With
            nothing to tell it, it carries on by itself: that turn may be its
            first prompt's, unshown yet. What came with the resume is built

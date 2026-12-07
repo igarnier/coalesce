@@ -27,7 +27,7 @@ type link = {
       (** how sessions reach the coalesce tools: MCP over ACP, HTTP at this
           base URL, or not at all *)
   mutable alive : bool;
-  ended : ending Eio.Promise.t;  (** once not [alive], how it ended *)
+  ended : ending Eio.Promise.t;  (** once not [alive], how it ended; never for a local agent's, which ends with the host *)
   ended_as : ending Eio.Promise.u;
   root : Id.t option;  (** with sandboxes: the workstream root whose sandbox this is *)
   confined : bool;
@@ -49,8 +49,8 @@ let mode_of_kind : kind -> Coalesce_mcp.Tools.mode = function Own -> `Own | Revi
 
 (** Where a session's agent is: between turns; in a turn this host started,
     delivering those items ([taken]: whether the agent took it, settled
-    once); in a turn an earlier run of the host started (its response comes
-    as stale). *)
+    once); in a turn left running, started by an earlier run of the host or
+    on an earlier link (its response comes as stale). *)
 type turn = Idle | In_turn of { items : item list; taken : bool Eio.Promise.u } | Stale
 
 (** A reply to a permission question: its body, whether it closed the
@@ -184,8 +184,15 @@ let took s = settle s true
 let not_taken s = settle s false
 
 let begin_stale t s =
-  (match s.turn with Idle -> () | _ -> t.log (Printf.sprintf "%s: an earlier run's turn while not idle" (Id.to_string s.task)));
+  (match s.turn with Idle -> () | _ -> t.log (Printf.sprintf "%s: a turn left running while not idle" (Id.to_string s.task)));
   s.turn <- Stale
+
+let leave_turn t s =
+  (match s.turn with In_turn _ -> () | _ -> t.log (Printf.sprintf "%s: a turn left running while in none" (Id.to_string s.task)));
+  not_taken s;
+  let items = match s.turn with In_turn { items; _ } -> items | Idle | Stale -> [] in
+  s.turn <- Stale;
+  items
 
 let end_turn s =
   let items = match s.turn with In_turn { items; _ } -> items | Idle | Stale -> [] in

@@ -1,6 +1,6 @@
 (** The agent host's notification bookkeeping (SPEC §10.4): which
     notifications are being delivered, which are held to be handled again,
-    which a turn of an earlier run delivered, and the answers that are not
+    which a turn left running delivered, and the answers that are not
     delivered twice. Owns the rule that a notification is acknowledged,
     held, or retried; not what handling one does. *)
 
@@ -16,7 +16,7 @@ val create : ack:(string list -> unit) -> log:(string -> unit) -> t
 (** {1 Delivering} *)
 
 (** A notification from the inbox, to handle: false when it is being
-    delivered already, or a turn of an earlier run delivered it. *)
+    delivered already, or a turn left running delivered it. *)
 val start : t -> Notification.t -> bool
 
 (** Every one of them is being delivered (nothing new to handle). *)
@@ -46,18 +46,22 @@ val wake_retry : t -> unit
 (** Wait for {!wake_retry}, or [every] seconds. *)
 val await_retry : t -> clock:float Eio.Time.clock_ty Eio.Resource.t -> every:float -> unit
 
-(** {1 A turn an earlier run left running} *)
+(** {1 A turn left running}
+
+    By an earlier run of the host, or by this one on a link lost since
+    ({!Runner}). *)
 
 (** [id] was delivered to [task] by that turn: not handled again while it
     may still end. *)
 val note_delivered : t -> string -> Id.t -> unit
 
-(** What the turn an earlier run left running on [task] delivered, not
+(** What the turn left running on [task] delivered, not
     settled yet: the notifications' ids. *)
 val delivered_on : t -> Id.t -> string list
 
 (** That turn is over: what it delivered is acknowledged ([ended]: its
-    response came), or handled again (it was lost). *)
+    response came), or handled again (it was lost): one of an earlier run's,
+    by the inbox; one that this run was delivering, once it is {!hold}. *)
 val settle_delivered : t -> Id.t -> ended:bool -> unit
 
 (** {1 Answers, not delivered twice} *)

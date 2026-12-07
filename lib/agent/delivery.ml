@@ -1,6 +1,6 @@
 (* The agent host's notification bookkeeping (SPEC §10.4): which
    notifications are being delivered, which are held to be handled again,
-   which a turn of an earlier run delivered, and the answers that are not
+   which a turn left running delivered, and the answers that are not
    delivered twice. *)
 
 open Coalesce_core

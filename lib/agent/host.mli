@@ -83,8 +83,8 @@ val agent_lines : ?prefix:string -> (string -> unit) -> string -> unit
 (** Run the agent host until cancelled (or a lost lease, or its local agent
     exiting): its lease taken and renewed, its sandboxes reconciled (with
     sandboxes), its notifications handled (long-polled, held ones retried),
-    its profile followed. [stale_timeout]: how long a turn an earlier run
-    left running is awaited (default 30 minutes). [stale_every]: how often
+    its profile followed. [stale_timeout]: how long a turn left running, by
+    an earlier run or on a link lost since, is awaited (default 30 minutes). [stale_every]: how often
     its agent is looked at meanwhile, to give it up sooner once idle
     (default 15 s, p313z66r). [push_wait]: how long a
     review waits for its round's push before the host says so (default 30

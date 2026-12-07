@@ -1671,9 +1671,9 @@ instruction to work on it; questions and answers go through the board
     review by then: the agent's coalesce tools go through the host, so a
     call it made meanwhile is answered only then, and its turn can end. It
     asks for the link again while it has none and the sandbox runs, keeps
-    that sandbox meanwhile, and gives the turn up after 30 minutes. With no session on such a task, a
-    permission request the policy does not simply allow is rejected. Once
-    the turn has ended, the host forgets its prompt, so a later restart
+    that sandbox meanwhile, and gives the turn up after 30 minutes. With no
+    session on such a task, a permission request the policy does not simply
+    allow is rejected. Once the turn has ended, the host forgets its prompt, so a later restart
     does not await it again.
     The response may never come: the earlier host received it and stopped
     before recording it, or stopped before sending the prompt it had
@@ -2532,7 +2532,7 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   - Coalesce tools are offered only over ACP. A sandbox cannot reach the
     host's HTTP endpoint.
 - **When the agent goes** (exit frame, refusal, or the sandbox suspended
-  or removed): its session ends. Notifications for the task that come
+  or removed; a link only lost is below): its session ends. Notifications for the task that come
   meanwhile are held, without being acknowledged, and handled again every
   15 seconds.
   - Once the sandbox runs again, the session resumes, as after a restart
@@ -2569,18 +2569,26 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     the earlier host's prompt, an id of an earlier epoch, which the relay
     delivers to the new host. It also ends if the agent goes, or after 30
     minutes.
-  - **The agent goes** when it exits, when another is found in its place (a
-    new channel), or when its sandbox is not there any more: every such turn
-    on its channel is over. A link lost otherwise (the two minutes of
-    *Reattaching* over, an attach refused, the channel closed by the host,
-    its seed held) says nothing of the agent, which may still be in its turn
-    (fgrk1yre): the turn stays awaited, within the same 30 minutes, and the
-    link is asked for again. Its session ends with the link, but nothing is
-    recorded as over: its prompt stays in the state file, what it delivered
-    stays out of the inbox, and on the next link the session is registered in
-    that turn again.
   - Then the session goes on as after any turn.
   - Another channel means another agent: the recorded turn is over.
+- **A link lost in the middle of a turn:** the agent goes when it exits,
+  when another is found in its place (a new channel), or when its sandbox is
+  not there any more: every turn on its channel is over. A link lost
+  otherwise (the two minutes of *Reattaching* over, an attach refused, the
+  channel closed by the host, its seed held) says nothing of the agent, which
+  may still be in its turn. So the turn is awaited as after a restart, whether
+  an earlier run started it (fgrk1yre) or this one (tdqbpbdv).
+  - The link is asked for again. The 30 minutes are counted from the loss, or
+    from the host's start for an earlier run's turn.
+  - Its session ends with the link, its transcript saved, but nothing is
+    recorded as over: its prompt stays in the state file, what it delivered
+    stays out of the inbox, and on the next link the session is registered in
+    that turn again. A visit (a review, an answer) is not: none is started on
+    its task until that turn is over, then another if it is still owed.
+  - Its response acknowledges what the turn delivered. If it ends without
+    one, what this run told it is told again: its notifications, feedback, or
+    a prompt that delivered neither. So is a prompt sent while the connection
+    was down, which never reached the agent: it is found idle.
 - **Working directory:** `/workspace`, the sandbox's workspace volume,
   where the code is. `--repo` and `--worktrees` do not apply.
 - **Problems:** what goes wrong for a sandbox, as the control plane

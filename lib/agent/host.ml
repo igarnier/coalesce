@@ -70,12 +70,10 @@ type t = {
       (** where its agents live (Local, or the sandboxes' links): resolved
           once, in run, right after the host is built *)
   clock : float Eio.Time.clock_ty Eio.Resource.t;
-  runner : Runner.t;  (** sessions at work, the saved state, an earlier run's turns (Runner) *)
+  runner : Runner.t;  (** sessions at work, the saved state, the turns left running (Runner) *)
   starts : Starts.t;  (** starting and stopping sessions (Starts) *)
   notify : Notify.t;  (** what is done with each notification (Notify) *)
   poke : unit -> unit;  (** asks the sandbox reconciler for a pass *)
-  stale_timeout : float;  (** how long an earlier run's turn is awaited at most *)
-  stale_every : float;  (** how often its agent is looked at meanwhile: idle, or not *)
   sessions : Sessions.t;  (** the registry (Sessions) *)
   visit_end : Visit_end.t;  (** reviews and answers on others' tasks: their ends and bounds (Visit_end) *)
   waiting : Waiting.t;  (** what waits for a task's session: feedback, resumes (Waiting) *)
@@ -317,6 +315,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
         poke;
         waiting;
         turn_ended = poke_shadow;
+        awaits = (stale_timeout, stale_every);
       }
   in
   (* What tells of a task's earlier work: nothing until the workstreams'
@@ -353,8 +352,6 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
       starts;
       notify;
       poke;
-      stale_timeout;
-      stale_every;
       sessions;
       visit_end;
       waiting;
@@ -473,8 +470,8 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
         | Some l -> List.fold_left (fun m (v : Task_view.t) -> Id.Map.add v.task.id v m) Id.Map.empty l
         | None -> Id.Map.empty
       in
-      (* A turn an earlier run left running in the workstream of [r] (its
-         state file): the agent is in it, perhaps waiting for a permission,
+      (* A turn left running in the workstream of [r] (by an earlier run, from
+         its state file, or on a link lost since): the agent is in it, perhaps waiting for a permission,
          before this run has even attached. The reconciler keeps such a
          sandbox, and attaching goes ahead (the relay then sends the
          permission request again). The workstream root of a task (one
@@ -488,11 +485,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
          [may_be_in_turn]: for not suspending or removing a sandbox (the
          reconciler, [running]). A wrong "idle" kills an agent mid-turn, a
          wrong "busy" only keeps a sandbox: conservative, it counts an
-         earlier run's turn still awaited too.
+         turn left running too.
 
          [in_turn_here]: for exporting. A wrong "idle" is harmless (the
          control plane answers turn_in_progress), a wrong "busy" blocks the
-         work: only this run's sessions in a turn. An earlier run's turn
+         work: only the sessions in a turn. A turn left running
          that nothing resolves (its task no longer in progress, nothing
          attaching) must not hold a round back for ever. *)
       let in_turn_here root = Sessions.exists sessions (fun s -> s.link.root = Some root && Sessions.in_turn s) in
@@ -534,7 +531,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
             ~log:(fun m -> log ("sandboxes: " ^ m))
             ~busy:(fun r ->
               may_be_in_turn r)
-            (* A turn an earlier run left running, too (q54awap0): on a done
+            (* A turn left running, too (q54awap0): on a done
                task no session is open, and [keep] lets go of a sandbox read
                busy three passes in a row: its agent, removed mid-turn. *)
             ~attached:(fun r -> on_root r (fun _ -> true) || stale_turn_in r)
@@ -552,7 +549,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
          or an earlier host's: from the start time, in milliseconds. *)
       let epochs = Epoch.generator ~now:Unix.gettimeofday in
       (* The turns an earlier run left running, each with its owner. *)
-      Runner.await_earlier_turns t.runner ~timeout:stale_timeout ~every:stale_every;
+      Runner.await_earlier_turns t.runner;
       let on_stale ~task id msg = Runner.on_stale t.runner ~task id msg in
       (* The server's identity (bcne8w4x): whose sandboxes are ours. An
          older server gives none: nothing is ours, nothing is stopped or
@@ -610,7 +607,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
             let rec loop () =
               let code = get_source () in
               let fetch () = match Shadow.mirror_of code with Some c -> Code.fetch c | None -> Error "no mirror" in
-              (* Any earlier run's turn still awaited, whatever its root. *)
+              (* Any turn left running, whatever its root. *)
               let earlier_turn () = Runner.any_stale_turn t.runner in
               let export ~root items = Option.iter (fun f -> f ~root items) !shadow_export in
               let rows = Option.value !shadow_rows ~default:Shadow.no_rows in
@@ -984,7 +981,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
           if v.task.hosted.session <> None then
             Starts.guarded_resume t.starts v.task.id (fun () -> ignore (Starts.resume_session t.starts v ~prompt:None ~acks:[])))
         l);
-  (* What an earlier run's turn delivered, kept until its session's resume
+  (* What a turn left running delivered, kept until its session's resume
      (p313z66r): handled here at once, while that session is registered. The
      inbox looks again a second later: the session may have ended with its
      agent by then (its question asked, its sandbox suspended), and the

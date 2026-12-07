@@ -36,7 +36,7 @@ type link = private {
       (** how sessions reach the coalesce tools: MCP over ACP, HTTP at this
           base URL, or not at all *)
   mutable alive : bool;
-  ended : ending Eio.Promise.t;  (** once not [alive], how it ended *)
+  ended : ending Eio.Promise.t;  (** once not [alive], how it ended; never for a local agent's, which ends with the host *)
   ended_as : ending Eio.Promise.u;
   root : Id.t option;  (** with sandboxes: the workstream root whose sandbox this is *)
   confined : bool;
@@ -60,8 +60,8 @@ val mode_of_kind : kind -> Coalesce_mcp.Tools.mode
 
 (** Where a session's agent is: between turns; in a turn this host started,
     delivering those items ([taken]: whether the agent took it, settled
-    once); in a turn an earlier run of the host started (its response comes
-    as stale). *)
+    once); in a turn left running, started by an earlier run of the host or
+    on an earlier link (its response comes as stale). *)
 type turn = Idle | In_turn of { items : item list; taken : bool Eio.Promise.u } | Stale
 
 (** A reply to a permission question: its body, whether it closed the
@@ -156,14 +156,19 @@ val took : session -> unit
     before. *)
 val not_taken : session -> unit
 
-(** Idle → in a turn an earlier run started. *)
+(** Idle → in a turn left running. *)
 val begin_stale : t -> session -> unit
 
-(** Back to idle: the items the turn was delivering (none for an
-    earlier run's turn). *)
+(** In a turn this run started → in a turn left running, its link lost: the
+    items it was delivering, no longer the session's. Not taken, unless
+    {!took} came before. *)
+val leave_turn : t -> session -> item list
+
+(** Back to idle: the items the turn was delivering (none for a turn left
+    running). *)
 val end_turn : session -> item list
 
-(** In a turn, this run's or an earlier one's. *)
+(** In a turn, started on its link or left running. *)
 val in_turn : session -> bool
 
 (** {1 Its permission question} *)
