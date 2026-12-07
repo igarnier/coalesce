@@ -120,20 +120,23 @@ let file_error (snap_errors, snap_refused) (path, (e : Task_file.error)) =
   | Syntax msg -> (snap_errors @ [ (path, msg) ], snap_refused)
   | Refused vs -> (snap_errors, snap_refused @ [ (path, vs) ])
 
-(* The load check of an entry file (xqx4jqjp): whether the store can read
-   it, that is, show it in its log, by its key. Only that: its content
+(* An entry file, read with its key; the error is the load check's
+   (xqx4jqjp): whether the store can read it, that is, show it in its log,
+   by its key. Only that: its content
    parses, and its name is a key named after its time. FROZEN: this is also
    the definition of what a push may repair (delete, or replace with a
    readable entry), so a rule added here would make entries that were
    valid deletable. New rules for entries go in the push check, never
    here. *)
-let entry_problem ~path content =
+let read_entry ~path content : (Entry.logged, string) result =
   match Entry_file.parse content with
-  | Error msg -> Some msg
-  | Ok e -> (
+  | Error msg -> Error msg
+  | Ok entry -> (
       match Entry.Key.of_filename (Filename.basename path) with
-      | Some key when Entry.Key.at_matches key e.at -> None
-      | _ -> Some "its file name is not named after the entry's time (at)")
+      | Some key when Entry.Key.at_matches key entry.at -> Ok { key; entry }
+      | _ -> Error "its file name is not named after the entry's time (at)")
+
+let entry_problem ~path content = match read_entry ~path content with Ok _ -> None | Error msg -> Some msg
 
 (* Every entry file of [commit] the store cannot read, with why: a pass of
    its own (the whole log of every task), made when a store is opened, not
@@ -237,13 +240,10 @@ let advance git snap commit =
             match Project_file.parse (Hashtbl.find contents d.new_oid) with
             | Ok project -> ({ snap with project }, added)
             | Error msg -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
-        | Entry (target, file), Added -> (
-            let content = Hashtbl.find contents d.new_oid in
-            match (entry_problem ~path:d.path content, Entry_file.parse content, Entry.Key.of_filename file) with
-            | None, Ok entry, Some key -> (snap, { target; logged = { key; entry } } :: added)
-            (* Not a key's name: no entry of the log ([entries]). *)
-            | None, Ok _, None -> (snap, added)
-            | Some msg, _, _ | None, Error msg, _ -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
+        | Entry (target, _), Added -> (
+            match read_entry ~path:d.path (Hashtbl.find contents d.new_oid) with
+            | Ok logged -> (snap, { target; logged } :: added)
+            | Error msg -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
         | _ -> (snap, added))
       ({ snap with commit }, [])
       diff

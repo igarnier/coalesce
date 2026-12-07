@@ -11,9 +11,12 @@ type kind =
   | Task_edited of { task : Id.t; fields : string list }
   | Replied of { task : Id.t; by : Handle.t option; entry : Entry.Key.t option }
       (** [by] replied to the open question on [task]: the turn is back with its asker, the question
-          is still open *)
+          is still open. [entry]: the last one [by] added on [task] in that revision; [None] if it
+          added none *)
   | Closed of { task : Id.t; by : Handle.t option; choice : string option; entry : Entry.Key.t option }
-      (** [by] closed the question on [task], picking [choice] if it was one of its choices *)
+      (** [by] closed the question on [task], picking [choice] if it was one of its choices. [entry]:
+          of those [by] added on [task] in that revision, the last that closes the question, else
+          (closed by the task's end) the last; [None] if it added none *)
   | Owner_changed of { task : Id.t; previous : Handle.t option; owner : Handle.t }
   | Message_posted of { target : Entry.target; author : Handle.t; entry : Entry.Key.t }
   | Mentioned of { target : Entry.target; author : Handle.t; entry : Entry.Key.t }
@@ -231,13 +234,9 @@ let diff ?(sponsor = fun _ -> None) ?(entries = []) ~actor before after =
           | [] -> ()
           | fields -> emit (Review_task_changed { task = id; fields }) (Task.effective_reviewers t))
       | _ -> ());
-      (* The open question (SPEC §5.1): its asker hears when the turn comes
-         back (replied) and when someone else closes it (closed, with the
-         choice picked, read from the entry that closed it). What the asker
-         does itself, the actor rule drops. *)
-      (* The entry it is about (shmahnv3), of those the actor added here, of
-         any kind: the last one; for a closing, rather the last that closes. *)
-      let added =
+      (* The entries the actor added on this task, of any kind: the one a
+         [replied] or [closed] is about is one of them (shmahnv3). *)
+      let added () =
         List.filter_map
           (fun (target, (l : Entry.logged)) ->
             match target with
@@ -245,23 +244,22 @@ let diff ?(sponsor = fun _ -> None) ?(entries = []) ~actor before after =
             | _ -> None)
           entries
       in
-      let last l = match List.rev l with (x : Entry.logged) :: _ -> Some x.key | [] -> None in
+      let last l = match List.rev l with [] -> None | (x : Entry.logged) :: _ -> Some x in
+      let key = Option.map (fun (l : Entry.logged) -> l.key) in
+      (* The open question (SPEC §5.1): its asker hears when the turn comes
+         back (replied) and when someone else closes it (closed, with the
+         choice picked, read from the entry that closed it). What the asker
+         does itself, the actor rule drops. *)
       (match (old_task, t.waiting) with
       | Some { waiting = Some w; _ }, Some w' when w.turn = Task.On && w'.turn = Task.By && Handle.equal w'.by w.by ->
-          emit (Replied { task = id; by = actor; entry = last added }) (Handle.Set.singleton w.by)
+          emit (Replied { task = id; by = actor; entry = key (last (added ())) }) (Handle.Set.singleton w.by)
       | Some { waiting = Some w; _ }, None ->
-          let choice =
-            List.fold_left
-              (fun acc (target, ({ entry = e; _ } : Entry.logged)) ->
-                match target with
-                | Entry.Task tid when Id.equal tid id && e.kind = Entry.Message -> (
-                    match Question.choice w e.body with Some c -> Some c | None -> acc)
-                | _ -> acc)
-              None entries
-          in
-          let closing (l : Entry.logged) = l.entry.resolves || (l.entry.kind = Entry.Message && Option.is_some (Question.choice w l.entry.body)) in
-          let entry = match last (List.filter closing added) with Some k -> Some k | None -> last added in
-          emit (Closed { task = id; by = actor; choice; entry }) (Handle.Set.singleton w.by)
+          let added = added () in
+          let choice (l : Entry.logged) = if l.entry.kind = Entry.Message then Question.choice w l.entry.body else None in
+          (* The last that closes it; else (closed by the task's end) the last. *)
+          let closing = last (List.filter (fun (l : Entry.logged) -> l.entry.resolves || choice l <> None) added) in
+          let entry = if closing <> None then closing else last added in
+          emit (Closed { task = id; by = actor; choice = Option.bind closing choice; entry = key entry }) (Handle.Set.singleton w.by)
       | _ -> ());
       (* Review (SPEC §3.2): a submission asks its reviewers. *)
       (match old_task with

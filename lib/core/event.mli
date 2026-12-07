@@ -11,9 +11,12 @@ type kind =
   | Task_edited of { task : Id.t; fields : string list }
   | Replied of { task : Id.t; by : Handle.t option; entry : Entry.Key.t option }
       (** [by] replied to the open question on [task]: the turn is back with its asker, the question
-          is still open *)
+          is still open. [entry]: the last one [by] added on [task] in that revision; [None] if it
+          added none *)
   | Closed of { task : Id.t; by : Handle.t option; choice : string option; entry : Entry.Key.t option }
-      (** [by] closed the question on [task], picking [choice] if it was one of its choices *)
+      (** [by] closed the question on [task], picking [choice] if it was one of its choices. [entry]:
+          of those [by] added on [task] in that revision, the last that closes the question, else
+          (closed by the task's end) the last; [None] if it added none *)
   | Owner_changed of { task : Id.t; previous : Handle.t option; owner : Handle.t }
   | Message_posted of { target : Entry.target; author : Handle.t; entry : Entry.Key.t }
   | Mentioned of { target : Entry.target; author : Handle.t; entry : Entry.Key.t }

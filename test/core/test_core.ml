@@ -1694,6 +1694,14 @@ let test_questions () =
   is "closed by a decision" (key 1) (about task [ by ~resolves:true Decision "SQLite." ]);
   is "closed: the one that closes, not the last" (key 1) (about task [ by ~resolves:true Decision "SQLite."; by Message "Thanks." ]);
   is "closed: a choice, not the last" (key 1) (about task [ by Message "sqlite"; by Message "Thanks." ]);
+  let choice_of l =
+    let entries = List.mapi (fun i (task, entry) -> (Entry.Task (id task), { Entry.key = test_key (i + 1); entry })) l in
+    List.map snd (closed_by ~entries ilias)
+  in
+  let both = [ by Message "SQLite"; by ~resolves:true Decision "Both." ] in
+  is "closed: a choice, then a decision: the decision" (key 2) (about task both);
+  Alcotest.(check (list (option string))) "  and no choice" [ None ] (choice_of both);
+  Alcotest.(check (list (option string))) "someone else's choice is not the actor's" [ None ] (choice_of [ by ~author:bob Message "SQLite" ]);
   is "closed by the task's end, a message with it" (key 1) (about { task with state = State.(get (apply st (Op.Cancel { task = id "a"; reason = "no" })) (id "a")).state } [ by Message "Not needed." ]);
   is "closed, nothing said" [ "none" ] (about task []);
   is "not someone else's, nor another task's" [ "none" ] (about task [ by ~author:bob Message "Hi"; ("b", entry ~author:ilias Message "Hi") ])
