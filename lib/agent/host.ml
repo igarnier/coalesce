@@ -326,6 +326,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
     Starts.create
       {
         Starts.base;
+        sw;
+        clock = clock_r;
+        opening_wait = Starts.opening_wait;
+        fatal;
         runner;
         sessions;
         waiting;
@@ -410,13 +414,16 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
          status, not by the initialize it never answered. *)
       let info =
         try Acp.initialize acp
-        with e when Acp.is_gone e ->
+        with
+        | e when Acp.is_gone e ->
           let why =
             match Process_group.await proc with
             | `Exited n -> Printf.sprintf "exit code %d" n
             | `Signaled n -> Printf.sprintf "signal %d" n
           in
           raise (Agent_exited why)
+        (* Still running, so not its exit to wait for (416jscq6). *)
+        | Acp.Rpc_error { code = Silent; message } -> failwith ("the agent: " ^ message)
       in
       let mcp_mode =
         if info.mcp_acp then `Acp
@@ -985,7 +992,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
       List.iter
         (fun (v : Task_view.t) ->
           if v.task.hosted.session <> None then
-            Starts.guarded_resume t.starts ~fatal v.task.id (fun () -> ignore (Starts.resume_session t.starts v ~prompt:None ~acks:[])))
+            Starts.guarded_resume t.starts v.task.id (fun () -> ignore (Starts.resume_session t.starts v ~prompt:None ~acks:[])))
         l);
   (* What an earlier run's turn delivered, kept until its session's resume
      (p313z66r): handled here at once, while that session is registered. The
@@ -1016,7 +1023,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
         let pending = Waiting.take_resumes t.waiting in
         List.iter
           (fun task ->
-            Starts.guarded_resume t.starts ~fatal task (fun () -> Starts.resume_pending t.starts task);
+            Starts.guarded_resume t.starts task (fun () -> Starts.resume_pending t.starts task);
             release task)
           pending;
         List.iter (handle_guarded t) (Delivery.take_held t.delivery);

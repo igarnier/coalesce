@@ -20,11 +20,12 @@ type json = Yojson.Safe.t
 
 (** Whose a request's failure is: the agent's own error, with its JSON-RPC
     code ([Agent]); the agent gone ([Gone]: its channel ended, or can no
-    longer be written to); or an answer this client cannot use
-    ([Unusable]: no session id, no model to choose). [Gone] is made only by
+    longer be written to); an answer this client cannot use ([Unusable]: no
+    session id, no model to choose); or none in time ([Silent], 416jscq6: the
+    agent may still be there). [Gone] is made only by
     this client: an agent's own error is never it, whatever number it
     sends (rgt4g15b). *)
-type code = Agent of int | Gone | Unusable
+type code = Agent of int | Gone | Unusable | Silent
 
 (** A request's failure: the agent's error, or the agent gone ({!is_gone}). *)
 exception Rpc_error of { code : code; message : string }
@@ -121,12 +122,15 @@ type mcp_handler = server:string -> json -> [ `Reply of json | `No_reply | `No_s
     request that is not this client's (its id, the message). [on_gone]: a
     request failed as gone ({!is_gone}), or every one will (the reader
     ended, however): the transport's owner ends it then, so that gone always
-    means that the link ends (zjpf72g9); may be called again. Without
+    means that the link ends (zjpf72g9); may be called again.
+    [answer_within]: how long {!initialize} and {!set_model} wait for their
+    answer ({!Coalesce_request.Deadline.agent}). Without
     [on_mcp], every MCP server is unknown. *)
 val over :
   ?id_prefix:string ->
   ?on_stale:(json -> json -> unit) ->
   ?on_gone:(unit -> unit) ->
+  ?answer_within:float ->
   sw:Eio.Switch.t ->
   send:(json -> unit) ->
   receive:(unit -> json option) ->
@@ -155,7 +159,8 @@ val start :
 (** {1 The methods}
 
     Each waits for its answer, and raises {!Rpc_error} on an error or once
-    the agent is gone. *)
+    the agent is gone; {!initialize} and {!set_model}, also when none comes in
+    time. A session's opening and a turn have no deadline. *)
 
 (** What the agent supports, from [initialize]. *)
 type agent_info = {

@@ -13,6 +13,10 @@ val request : float
 val file : float
 val long_poll_margin : float
 
+(** An agent's answer to a request that neither opens a session nor is a turn
+    (416jscq6). *)
+val agent : float
+
 (** A request a stopping process makes on its way out (an agent host's
     lease release): short, so that a stop is prompt whatever the server;
     what it releases lapses by itself if the request fails. *)

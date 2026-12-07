@@ -1590,9 +1590,18 @@ instruction to work on it; questions and answers go through the board
 - **One opening at a time** (qehtqj3c): a task's session is started or
   resumed by one part of the host at a time (the inbox, the retries, the
   visits). Another that comes to the same task meanwhile does not wait for
-  it, an agent's answer having no deadline: what it brings is held, and
+  it, an opening having no deadline: what it brings is held, and
   handled again as soon as the session is there, or at the next retry (15 s)
   if it did not open.
+  - **An opening that takes long** (416jscq6). The part that opens a session
+    waits 30 s for it, then goes on with the other tasks. The opening goes on
+    too, with what it was given to tell. If it then fails, its notifications
+    are held, or its resume is asked for again. An agent that never answers
+    keeps only its own task waiting, until its connection ends.
+  - **News while a session is being opened** (416jscq6). What would be told to
+    that session, or stop it, is held until it is there, on its task or on one
+    below it: a message, the task reassigned or cancelled, a subtask ready.
+    What would start a session on that task is turned away, and held.
   - **A start on a task that has a session** (the board names it) resumes
     that session, unless the task is todo.
   - **A todo task** gets a new session. One recorded from before (the task
@@ -1967,6 +1976,8 @@ instruction to work on it; questions and answers go through the board
   | A task's dependencies | board | 256 (`--max-dependencies`, 4 to 4096: readiness is computed over them on every view) | `Sizes.Dependencies` |
   | Subtasks, and their depth | board | through the tools: 50 created an hour per session (above); otherwise none: a person's or a pushed tree is the project's own | |
   | A request from the host (to the server, the control plane, GitHub) | host | 60 s; a long poll its wait and 30 s; a bundle's upload or download 10 minutes; its lease's release when it stops 5 s (the lease lapses by itself otherwise), so a stop is prompt; then an error, never a block for ever (pgp27de4). Streams (the live events) excepted, long-lived by design | `Coalesce_request.Deadline` |
+  | Waiting for a session to open | host | 30 s, then its caller goes on, and the opening too (416jscq6); the opening itself has no deadline: it ends with the agent's answer or its connection | `Starts.opening_wait` |
+  | An agent's answer to `initialize`, and to the setting of a session's model | host (ACP) | 2 minutes, for the answer, not the sending (416jscq6). Past it: the connection to a sandbox's agent is closed and tried again, a local host stops; the session goes on with the model it has. A turn has none | `Coalesce_request.Deadline.agent` |
   | A sandbox's exported bundle | host (Code) | 256 MiB, refused past it before git sees it (dysr9des) | `Control_plane.max_export_bundle` |
   | A line of the host's log (and the sandboxes', the control plane client's, `agent reset`'s) | host | every line through one sink, `Log_text.sink`: escaped in abscind's form (C0, newline included, DEL, C1, U+2028/2029 and the bidi overrides and isolates as `\xNN` or `\u{XXXX}`, invalid bytes `\xNN`; a backslash kept, so not injective, by agreement with abscind) and bounded at 4000 bytes; a peer's text in it bounded where it enters, 200 bytes (an agent's), 1000 (the control plane's, the forge's, git's errors), cut between characters (a837m2e8) | `Log_text.sink_max` |
   | A task's artifacts (count, names) | board | through the tools: their bytes, 8 MiB an hour per session (above); a name: 255 bytes a segment, 1024 in all; their count: `max_artifacts`, a project setting (1000 by default, §7) | `Artifact_path`, `Project_file.max_artifacts` |

@@ -132,18 +132,23 @@ let with_question_lock t task f =
   in
   Eio.Mutex.use_ro m f
 
-let one_opening t task f =
+let being_opened t task = Hashtbl.mem t.opening task
+
+let ask_opening t task =
   match Hashtbl.find_opt t.opening task with
   | Some asked ->
-      (* Said once an opening: one that hangs is asked again at each retry. *)
-      if not !asked then t.log (Printf.sprintf "%s: its session is being opened: the rest later" (Id.to_string task));
+      let first = not !asked in
       asked := true;
-      None
-  | None ->
-      let asked = ref false in
-      Hashtbl.replace t.opening task asked;
-      let r = Fun.protect ~finally:(fun () -> Hashtbl.remove t.opening task) f in
-      Some (r, !asked)
+      (* Said once an opening: one that hangs is asked again at each retry. *)
+      if first then t.log (Printf.sprintf "%s: its session is being opened: the rest later" (Id.to_string task))
+  | None -> ()
+
+let one_opening t task f =
+  if being_opened t task then invalid_arg "Sessions.one_opening: being opened";
+  let asked = ref false in
+  Hashtbl.replace t.opening task asked;
+  let r = Fun.protect ~finally:(fun () -> Hashtbl.remove t.opening task) f in
+  (r, !asked)
 
 let sid_key conn sid = conn ^ "\n" ^ sid
 

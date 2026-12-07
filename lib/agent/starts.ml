@@ -19,6 +19,10 @@ let no_earlier = { check = (fun ~fresh:_ _ -> None) }
 
 type ctx = {
   base : Host_ctx.t;
+  sw : Eio.Switch.t;  (** the host's: an opening may outlive its caller *)
+  clock : float Eio.Time.clock_ty Eio.Resource.t;
+  opening_wait : float;  (** how long a caller waits for an opening ({!opening_wait}) *)
+  fatal : exn -> bool;  (** what stops the host *)
   runner : Runner.t;
   sessions : Sessions.t;  (** the registry, read (Runner registers) *)
   waiting : Waiting.t;
@@ -32,6 +36,8 @@ type ctx = {
 
 type t = ctx
 
+let opening_wait = 30.
+
 let create ctx = ctx
 
 (* The task's pin is the typed value's, written by the runner's gate
@@ -39,10 +45,11 @@ let create ctx = ctx
    until then, is no longer. *)
 
 (* Feedback for a task's agent (review feedback, a failed push, a merge
-   conflict, a moved head): to its live session at once; otherwise kept
-   (added to what waits) until its session is resumed for it, which is
-   asked for (its sandbox resumed, the retry loop woken). One way for all,
-   as coalesce-a2 asked (it was four copies, slightly different). *)
+   conflict, a moved head): to its own session if one is registered, its link
+   dead or not; otherwise kept (added to what waits) until its session is
+   resumed for it, which is asked for (its sandbox resumed, the retry loop
+   woken). One way for all, as coalesce-a2 asked (it was four copies, slightly
+   different). *)
 let give_feedback t (v : Task_view.t) text =
   match Runner.give_feedback t.runner v.task.id text with
   | `Queued -> ()
@@ -76,18 +83,65 @@ let first_prompt t (v : Task_view.t) earlier =
    session when the file was lost. *)
 type told = Prompted | Never_prompted | Not_known
 
-(* [f], which may open a session on [task], one at a time (qehtqj3c);
-   [away] when another fiber is at it: to come back later. The retry loop is
-   woken for whoever was turned away once a session is registered, never
-   when the opening failed (17sz80q9). *)
-let one_opening t task ~away f =
-  match Sessions.one_opening t.sessions task f with
-  | None -> away ()
-  | Some (r, asked) ->
-      if asked && Sessions.mem t.sessions task then Runner.wake_retry t.runner;
-      r
-
 let hold t acks = List.iter (fun id -> Runner.hold t.runner id) acks
+
+(* [f], which may open a session on [task], one at a time (qehtqj3c), in a
+   fiber of its own: its caller, a loop that sees to every task, waits for it
+   [opening_wait] at most (416jscq6). Past that, or when another is at it, the
+   caller has [none] and goes on. The opening goes on too, and still owns what
+   it was given: [acks], the feedback.
+   What was not done (turned away, or failed with its caller gone) is to come
+   back: [acks] held; with none, a [resume] asked for again. *)
+let one_opening t task ~resume ~acks ~none f =
+  let later () =
+    hold t acks;
+    if resume && acks = [] && not (Sessions.mem t.sessions task) then Waiting.want_resume t.waiting task
+  in
+  if Sessions.being_opened t.sessions task then begin
+    later ();
+    Sessions.ask_opening t.sessions task;
+    none
+  end
+  else begin
+    let ended, ends = Eio.Promise.create () in
+    (* Its result has one owner: the caller, or the opening once the caller
+       has left. Decided with no yield, on each side. *)
+    let left = ref false in
+    Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
+        let result =
+          match Sessions.one_opening t.sessions task f with
+          | r, asked ->
+              (* For whoever was turned away, once a session is registered,
+                 never when the opening failed (17sz80q9). *)
+              if asked && Sessions.mem t.sessions task then Runner.wake_retry t.runner;
+              Ok r
+          | exception e -> Error (e, Printexc.get_raw_backtrace ())
+        in
+        (if not !left then Eio.Promise.resolve ends result
+         else
+           match result with
+           | Ok _ -> ()
+           | Error (((Eio.Cancel.Cancelled _) as e), bt) -> Printexc.raise_with_backtrace e bt
+           | Error (e, bt) when t.fatal e -> Printexc.raise_with_backtrace e bt
+           | Error (e, _) ->
+               t.base.log (Printf.sprintf "%s: opening its session: %s" (Id.to_string task) (Printexc.to_string e));
+               later ());
+        `Stop_daemon);
+    (try
+       if not (Eio.Promise.is_resolved ended) then
+         ignore (Eio.Time.with_timeout t.clock t.opening_wait (fun () -> Ok (ignore (Eio.Promise.await ended))))
+     with e ->
+       left := true;
+       raise e);
+    (* Ended just as the time ran out: taken. *)
+    match Eio.Promise.peek ended with
+    | Some (Ok r) -> r
+    | Some (Error (e, bt)) -> Printexc.raise_with_backtrace e bt
+    | None ->
+        left := true;
+        t.base.log (Printf.sprintf "%s: its session is not open after %.0f s: it goes on, and so do the other tasks" (Id.to_string task) t.opening_wait);
+        none
+  end
 
 (* Where a review finds the work: the round its host pushed, checked out;
    or, a round no host pushes (e576j2md), a branch pushed by hand if there
@@ -114,7 +168,7 @@ let where_the_work ~cwd ~id (v : Task_view.t) =
     review, and this principal owes a verdict on it. Its sandbox holds the
     reviewed branch, checked out as review/<task>. *)
 let start_review_session t task ~acks =
-  one_opening t task ~away:(fun () -> hold t acks) @@ fun () ->
+  one_opening t task ~resume:false ~acks ~none:() @@ fun () ->
   if not (t.agents ()).reviews then begin
     (* Reviews need a sandbox holding the reviewed branch: not the
        reviewer's own worktree. Said on the task, once a round (as a
@@ -199,7 +253,7 @@ let review_runs t v =
   && match Visits.verdict_owed ~me:t.base.me v with Some r -> not (Visit_end.given_up t.visit_end (Verdict r)) | None -> true
 
 let start_answer_session t task ~acks =
-  one_opening t task ~away:(fun () -> hold t acks) @@ fun () ->
+  one_opening t task ~resume:false ~acks ~none:() @@ fun () ->
   match Host_ctx.errors t.base "task" (C.task t.base.client t.base.project task) with
   | Some v when (not (Sessions.mem t.sessions task)) && Owed.owes_answer ~review_runs:(review_runs t) ~me:t.base.me ((Host_ctx.task t.base)) v -> (
       match Visits.reply_owed ~me:t.base.me v with
@@ -394,7 +448,8 @@ let resume t (v : Task_view.t) ~prompt ~acks =
           let item =
             try if prompt = None then None else first ~fresh:false
             with e ->
-              (* The feedback put back: to this session, which is there. *)
+              (* The feedback put back: to this session, or kept if it has
+                 ended meanwhile (enqueue). *)
               let bt = Printexc.get_raw_backtrace () in
               Option.iter (fun text -> Runner.enqueue t.runner s (Sessions.item ~feedback:text text)) (Waiting.take t.waiting task);
               Printexc.raise_with_backtrace e bt
@@ -476,12 +531,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
     None
   end
   else
-    one_opening t task
-      ~away:(fun () ->
-        hold t acks;
-        if acks = [] then Waiting.want_resume t.waiting task;
-        None)
-      (fun () -> resume t v ~prompt ~acks)
+    one_opening t task ~resume:true ~acks ~none:None (fun () -> resume t v ~prompt ~acks)
 
 (** Start a session for [task]: claim it if it is still todo, then prompt
     with the protocol. [acks] are delivered by that first turn. Not todo, with
@@ -489,7 +539,7 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
     principal's: a change of owner clears it. *)
 let start_session t task ~acks =
   if Sessions.mem t.sessions task then registered t acks
-  else one_opening t task ~away:(fun () -> hold t acks) @@ fun () ->
+  else one_opening t task ~resume:false ~acks ~none:() @@ fun () ->
   let p = t.base.project in
   match Host_ctx.errors t.base "task" (C.task t.base.client p task) with
   | None -> Runner.ack t.runner acks
@@ -552,10 +602,10 @@ let resume_pending t task =
 
 (* One resume that fails loses none of the others, and is asked for again
    unless another fiber (the inbox's) registered the session meanwhile. *)
-let guarded_resume t ~fatal task f =
+let guarded_resume t task f =
   try if not (Sessions.mem t.sessions task) then f () with
   | Eio.Cancel.Cancelled _ as e -> raise e
-  | e when fatal e -> raise e
+  | e when t.fatal e -> raise e
   | e ->
       t.base.log (Printf.sprintf "%s: to resume: %s" (Id.to_string task) (Printexc.to_string e));
       if not (Sessions.mem t.sessions task) then Waiting.want_resume t.waiting task

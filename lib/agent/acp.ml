@@ -14,11 +14,11 @@ type json = Yojson.Safe.t
    was an int before, -32098, which an agent could send (its turn's
    notifications then held and its session abandoned; at the start, the
    host waiting for an exit that does not come). *)
-type code = Agent of int | Gone | Unusable
+type code = Agent of int | Gone | Unusable | Silent
 
 exception Rpc_error of { code : code; message : string }
 
-let is_gone = function Rpc_error { code = Gone; _ } -> true | Rpc_error { code = Agent _ | Unusable; _ } | _ -> false
+let is_gone = function Rpc_error { code = Gone; _ } -> true | Rpc_error { code = Agent _ | Unusable | Silent; _ } | _ -> false
 
 (** What the agent tells the client while it works. *)
 type update =
@@ -151,6 +151,7 @@ type t = {
       (** a response to a request that is not this client's (its id, the
           message): an earlier host's, on an attach channel *)
   on_gone : unit -> unit;  (** {!over}'s *)
+  answer_within : float;  (** {!over}'s *)
   on_mcp : server:string -> json -> [ `Reply of json | `No_reply | `No_server | `Failed of string ];
       (** an MCP message for the client's server [server] (MCP over ACP):
           the MCP reply, if any *)
@@ -188,7 +189,9 @@ let respond_error t id code message =
 
 (** Send a request and wait for its result. [on_id] learns its id before
     it is sent. *)
-let request ?(on_id = ignore) t meth params =
+(* [within]: at most that long for the answer, never for the sending (a line
+   cut in its middle would break the stream). *)
+let request ?(on_id = ignore) ?within t meth params =
   let n = t.next_id in
   t.next_id <- n + 1;
   let id = match t.id_prefix with Some p -> `String (Printf.sprintf "%s:%d" p n) | None -> `Int n in
@@ -207,7 +210,20 @@ let request ?(on_id = ignore) t meth params =
           Hashtbl.remove t.pending key;
           t.on_gone ();
           raise (Rpc_error { code = Gone; message = "sending to the agent: " ^ Printexc.to_string e }));
-      match Eio.Promise.await p with Ok j -> j | Error e -> raise e)
+      let answer =
+        match within with
+        | None -> Some (Eio.Promise.await p)
+        | Some seconds ->
+            ignore (Coalesce_request.Deadline.within seconds (fun () -> ignore (Eio.Promise.await p)));
+            (* An answer come just as the time ran out is taken. *)
+            Eio.Promise.peek p
+      in
+      match (answer, within) with
+      | Some (Ok j), _ -> j
+      | Some (Error e), _ -> raise e
+      | None, within ->
+          Hashtbl.remove t.pending key;
+          raise (Rpc_error { code = Silent; message = Printf.sprintf "no answer to %s within %.0f s" meth (Option.value within ~default:0.) }))
 
 let notify t meth params =
   send t (`Assoc [ ("jsonrpc", `String "2.0"); ("method", `String meth); ("params", params) ])
@@ -381,7 +397,7 @@ let dispatch t ~sw (j : json) =
     called from the reader fiber; [on_permission] may block (the agent
     waits for it). [on_gone]: a request failed as [Gone], or every one will
     (the reader ended, however): the transport's owner ends it then. *)
-let over ?id_prefix ?on_stale ?(on_gone = ignore) ~sw ~send ~receive ~on_update ~on_permission ?(on_mcp = fun ~server:_ _ -> `No_server) ~log () =
+let over ?id_prefix ?on_stale ?(on_gone = ignore) ?(answer_within = Coalesce_request.Deadline.agent) ~sw ~send ~receive ~on_update ~on_permission ?(on_mcp = fun ~server:_ _ -> `No_server) ~log () =
   let t =
     {
       transmit = send;
@@ -395,6 +411,7 @@ let over ?id_prefix ?on_stale ?(on_gone = ignore) ~sw ~send ~receive ~on_update 
       permissions_in_flight = Hashtbl.create 8;
       on_stale;
       on_gone;
+      answer_within;
       log;
       ended = None;
       models = Hashtbl.create 4;
@@ -503,7 +520,7 @@ type agent_info = {
 
 let initialize t =
   let res =
-    request t "initialize"
+    request ~within:t.answer_within t "initialize"
       (`Assoc
          [
            ("protocolVersion", `Int 1);
@@ -541,7 +558,7 @@ let set_model t ~session value =
   | None -> raise (Rpc_error { code = Unusable; message = "the agent offers no model to choose" })
   | Some (config_id, _) ->
       let res =
-        request t "session/set_config_option"
+        request ~within:t.answer_within t "session/set_config_option"
           (`Assoc [ ("sessionId", `String session); ("configId", `String config_id); ("value", `String value) ])
       in
       note_config_options t ~session (member "configOptions" res)

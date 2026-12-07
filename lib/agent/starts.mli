@@ -12,7 +12,13 @@
     At most one fiber opens a session on a task (qehtqj3c,
     {!Sessions.one_opening}), from its check that there is none to the first
     prompt queued. Another is turned away, never made to wait: what it
-    brought is held, or asked for again. *)
+    brought is held, or asked for again.
+
+    An opening may outlive its caller (416jscq6). Each function below that
+    opens a session waits for it {!val-opening_wait} at most, then returns; the
+    opening goes on, and still owns what it was given. If it then raises, its
+    notifications are held, or the resume asked for again; what is [fatal]
+    stops the host. *)
 
 open Coalesce_core
 open Coalesce_api
@@ -28,8 +34,15 @@ type earlier = { check : fresh:bool -> Task_view.t -> (Shown.t * (unit -> unit))
 (** Tells nothing (until the host knows its mirror and forge). *)
 val no_earlier : earlier
 
+(** How long a caller waits for an opening: 30 s. Passing it loses nothing. *)
+val opening_wait : float
+
 type ctx = {
   base : Host_ctx.t;
+  sw : Eio.Switch.t;  (** the host's: an opening may outlive its caller *)
+  clock : float Eio.Time.clock_ty Eio.Resource.t;
+  opening_wait : float;  (** {!val-opening_wait}; shorter in tests *)
+  fatal : exn -> bool;  (** what stops the host *)
   runner : Runner.t;
   sessions : Sessions.t;  (** the registry, read (Runner registers) *)
   waiting : Waiting.t;
@@ -46,8 +59,9 @@ type t
 val create : ctx -> t
 
 (** Feedback for the task's agent (review feedback, a failed push, a
-    merge conflict, a moved head): to its live session at once; otherwise
-    kept until its session is resumed, which is asked for. *)
+    merge conflict, a moved head): to its own session if one is registered;
+    otherwise kept until its session is resumed, which is asked for
+    ({!Runner.give_feedback}). *)
 val give_feedback : t -> Task_view.t -> Coalesce_core.Shown.t -> unit
 
 (** A session on its own task, [acks] delivered by its first turn. Todo: the
@@ -70,7 +84,7 @@ val start_answer_session : t -> Id.t -> acks:string list -> unit
 (** Its session of an earlier run, resumed (or loaded, or a new one primed
     to read the log), [prompt] delivered first with [acks]; [None] if it
     could not be now (held, or wanted again later), also when a session is
-    registered or being opened. *)
+    registered or being opened, or is not open yet after {!val-opening_wait}. *)
 val resume_session : t -> Task_view.t -> prompt:Coalesce_core.Shown.t option -> acks:string list -> Sessions.session option
 
 (** A resume asked for earlier ({!Waiting.want_resume}), its task read now:
@@ -82,7 +96,7 @@ val resume_pending : t -> Coalesce_core.Id.t -> unit
     [f] raises is logged and the resume asked for again
     ({!Waiting.want_resume}), but for a cancellation and what is [fatal]
     (it stops the host). *)
-val guarded_resume : t -> fatal:(exn -> bool) -> Coalesce_core.Id.t -> (unit -> unit) -> unit
+val guarded_resume : t -> Coalesce_core.Id.t -> (unit -> unit) -> unit
 
 (** The session stopped, told why. *)
 val stop_session : t -> Sessions.session -> reason:string -> acks:string list -> unit

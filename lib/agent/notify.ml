@@ -46,15 +46,24 @@ let permission_reply t task (n : Notification.t) =
 
 let resumable t task = Owed.recorded_session ~me:t.base.me (lookup t) task
 
-(* The session working on [task] or on one of its ancestors (agents create
-   subtasks below their task). *)
-let rec session_for t task =
+(* Who has a task's context: a session, or one being opened on that task
+   (416jscq6). The session first: both are there while its model is being
+   set. One look, with no yield in it: of two, an opening that ends between
+   them would be seen by neither. *)
+type who = Session of Sessions.session | Opening of Id.t | Nobody
+
+let here t task =
   match Sessions.find t.sessions task with
-  | Some s -> Some s
-  | None -> (
-      match Host_ctx.errors t.base "task" (C.task t.base.client t.base.project task) with
-      | Some { task = { parent = Some p; _ }; _ } -> session_for t p
-      | _ -> None)
+  | Some s -> Session s
+  | None -> if Sessions.being_opened t.sessions task then Opening task else Nobody
+
+(* The nearest above [task] (agents create subtasks below their task). *)
+let rec above t task =
+  match Host_ctx.errors t.base "task" (C.task t.base.client t.base.project task) with
+  | Some { task = { parent = Some p; _ }; _ } -> ( match here t p with Nobody -> above t p | w -> w)
+  | _ -> Nobody
+
+let fact = function Session _ -> Dispatch.Session | Opening _ -> Opening | Nobody -> Nobody
 
 (* Whether this principal owes an answer on [task] (Owed.owes_answer, the
    reconciler's rule too). *)
@@ -98,8 +107,9 @@ let handle t (n : Notification.t) =
   match task with
   | None -> Runner.ack t.runner acks
   | Some id -> (
-      let own = Sessions.find t.sessions id in
-      let above = lazy (session_for t id) in
+      let on_it = here t id in
+      let own = match on_it with Session s -> Some s | Opening _ | Nobody -> None in
+      let nearest = lazy (match on_it with Nobody -> above t id | w -> w) in
       let resumed = lazy (resumable t id) in
       let facts : Dispatch.facts =
         {
@@ -109,18 +119,19 @@ let handle t (n : Notification.t) =
           me = Handle.to_string t.base.me;
           is_answer = Delivery.is_answer t.delivery n id;
           awaiting_permission = (match own with Some s -> Sessions.awaiting_permission s | None -> false);
-          has_session = own <> None;
-          session_for = lazy (Option.is_some (Lazy.force above));
+          here = fact on_it;
+          nearest = lazy (fact (Lazy.force nearest));
           resumable = lazy (Option.is_some (Lazy.force resumed));
           owes_answer = lazy (owes_answer t id);
         }
       in
       (* Over, or another's, with no session: the state kept for its resume
          (its agent went in a turn, zjpf72g9) is for nothing. Not one whose
-         turn an earlier run started, not registered again yet. *)
+         turn an earlier run started, not registered again yet; nor one being
+         opened, whose state it is. *)
       (match n.kind with
-      | Known (Task_done | Task_cancelled) when own = None -> Runner.drop_kept t.runner id
-      | Known Owner_changed when own = None && facts.owner <> Some facts.me -> Runner.drop_kept t.runner id
+      | Known (Task_done | Task_cancelled) when facts.here = Nobody -> Runner.drop_kept t.runner id
+      | Known Owner_changed when facts.here = Nobody && facts.owner <> Some facts.me -> Runner.drop_kept t.runner id
       | _ -> ());
       match Dispatch.decide facts with
       | Ack -> Runner.ack t.runner acks
@@ -141,9 +152,14 @@ let handle t (n : Notification.t) =
       | Stop reason -> (
           match own with Some s -> Starts.stop_session t.starts s ~reason ~acks | None -> Runner.ack t.runner acks)
       | Tell -> (
-          match Lazy.force above with
-          | Some s -> Runner.enqueue t.runner s (Sessions.item ~acks (describe t n))
-          | None -> Runner.ack t.runner acks)
+          match Lazy.force nearest with
+          | Session s -> Runner.enqueue t.runner s (Sessions.item ~acks (describe t n))
+          | Opening _ | Nobody -> Runner.ack t.runner acks)
+      | Later ->
+          (* In the step that found it being opened: its end wakes the retry
+             loop for it. *)
+          List.iter (Runner.hold t.runner) acks;
+          (match Lazy.force nearest with Opening task -> Sessions.ask_opening t.sessions task | Session _ | Nobody -> ())
       | Resume -> (
           (* No live session (the host restarted): resume the one that owns
              this task, and deliver it there. *)
