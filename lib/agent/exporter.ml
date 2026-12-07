@@ -51,7 +51,7 @@ type ctx = {
    mirror's branch was moved to [head] (for a task in review, its round
    [round]), so pushed from there. [told]: the sponsor was told. *)
 module Pending = struct
-  type stage = Sandbox | Mirror of { head : string; round : int option }
+  type stage = Sandbox of [ `Mirror | `Pushed_unknown ] | Mirror of { head : string; round : int option }
   type t = { since : Timestamp.t; stage : stage; told : bool }
 end
 
@@ -407,6 +407,7 @@ let tell ctx c (v : Task_view.t) (p : Pending.t) ~error =
   let id = Id.to_string v.task.id in
   let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
   let minutes = int_of_float (notice /. 60.) in
+  let repository = "the repository, the network, or the credential in the host's git environment (ssh agent, credential helper)" in
   let posted =
     errors ctx "note"
       (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note
@@ -415,11 +416,14 @@ let tell ctx c (v : Task_view.t) (p : Pending.t) ~error =
             ref_ (Timestamp.to_string p.since) minutes
             (match p.stage with
             | Pending.Mirror _ -> "the host's mirror keeps the work, and the repository could not be reached or did not take it."
-            | Sandbox -> "the work exported from the sandbox could not be taken into the host's mirror (git there failed), so it is exported again.")
+            | Sandbox `Mirror -> "the work exported from the sandbox could not be taken into the host's mirror (git there failed), so it is exported again."
+            | Sandbox `Pushed_unknown ->
+                "the work is still in the sandbox only. It does not follow from the branch as the host last fetched it, and the repository cannot be fetched to see what is there now, so it is exported again.")
             (cap /. 60.) (indented (bounded error))
             (match p.stage with
-            | Pending.Mirror _ -> "the repository, the network, or the credential in the host's git environment (ssh agent, credential helper)"
-            | Sandbox -> "the host's mirror (its disk, its git), in the host's state directory")
+            | Pending.Mirror _ -> repository
+            | Sandbox `Mirror -> "the host's mirror (its disk, its git), in the host's state directory"
+            | Sandbox `Pushed_unknown -> repository)
             id))
   in
   if posted <> None then begin
@@ -466,7 +470,7 @@ let pending ctx c (v : Task_view.t) ~stage ~error ~cause =
         match v.task.hosted.work with
         | Waiting w when Hosted.head_to_string w.head = head -> (w.since, true)
         | _ -> (Timestamp.of_unix_seconds now, true))
-    | Pending.Sandbox -> (
+    | Pending.Sandbox _ -> (
         match Hashtbl.find_opt ctx.sandbox_pending v.task.id with
         | Some st -> st
         | None ->
@@ -482,7 +486,7 @@ let pending ctx c (v : Task_view.t) ~stage ~error ~cause =
      for it (the work is not waiting), said here as before, on the
      field's told mark. A push waiting in the mirror is W-2's, said by
      the task rows ([say]). *)
-  | Pending.Sandbox -> if (not told) && overdue ctx p then tell ctx c v p ~error
+  | Pending.Sandbox _ -> if (not told) && overdue ctx p then tell ctx c v p ~error
 
 let round_of (v : Task_view.t) = if Task.status v.task = Task.In_review then Some v.task.round else None
 
@@ -674,7 +678,7 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
       | Error (Rejected e) ->
           reached ctx;
           refused ctx v ~round (Rejected { error = e; tip = !tried })
-      | Error (Not_in_mirror error) -> pending ctx c v ~stage:Pending.Sandbox ~error ~cause:`Task
+      | Error (Not_in_mirror { error; cause }) -> pending ctx c v ~stage:(Pending.Sandbox cause) ~error ~cause:`Task
       | Error (In_mirror { head; error; tried }) ->
           pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried)
       (* F2 (coalesce-e8 on b9f6750): the branch rewritten under the head
@@ -793,7 +797,7 @@ let push_pending t (v : Task_view.t) head =
       | Error (Rejected e) ->
           reached ctx;
           refused ctx v ~round (Rejected { error = e; tip = Some head })
-      | Error (Not_in_mirror error) -> pending ctx c v ~stage:Pending.Sandbox ~error ~cause:`Task
+      | Error (Not_in_mirror { error; cause }) -> pending ctx c v ~stage:(Pending.Sandbox cause) ~error ~cause:`Task
       | Error (In_mirror { head; error; tried }) ->
           pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried)
       (* Only a receive answers it, never a push. *)

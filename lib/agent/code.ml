@@ -7,9 +7,10 @@
 
 type backoff = { now : unit -> float; first : float; longest : float; log : string -> unit }
 
-(* The last fetch failed: its error, how long it is remembered, and until
-   when. *)
-type failing = { error : string; wait : float; until : float }
+(* The last fetch failed, so the mirror's branches may be old: its error,
+   and the wait before the next, how long and until when. [None]: none, the
+   repository has answered a push since, or there is no backoff. *)
+type failing = { error : string; wait : (float * float) option }
 
 type t = {
   git : string list -> (string, string) result;  (** run git: its output *)
@@ -149,8 +150,17 @@ let mirror ?isolated ?(stall = Coalesce_request.Deadline.stall) ?backoff ~git ~d
   in
   Ok t
 
-(* The repository answered, a fetch or a push: the next fetch is tried. *)
-let answered t = t.failing <- None
+(* The repository answered a push: the next fetch is tried. The mirror is
+   no more up to date for it: the failure stays until a fetch succeeds. *)
+let answered t = t.failing <- Option.map (fun f -> { f with wait = None }) t.failing
+
+(* Whether a wait is not over. No longer than it was: a clock set back does
+   not lengthen it. *)
+let waits b = function
+  | Some (wait, until) ->
+      let left = until -. b.now () in
+      left > 0. && left <= wait
+  | None -> false
 
 (* One backoff for every fetch (2yngrpsp), looked at once the lock is held:
    those that waited behind a fetch that hung are answered at once, not
@@ -160,19 +170,22 @@ let answered t = t.failing <- None
 let fetch t =
   locked t @@ fun () ->
   match (t.backoff, t.failing) with
-  | Some b, Some f when b.now () < f.until -> Error f.error
+  | Some b, Some f when waits b f.wait -> Error f.error
   | _ -> (
       match forge t [ "fetch"; "--quiet"; "--prune"; "--end-of-options"; "origin"; "+refs/heads/*:refs/heads/*" ] with
       | Ok _ ->
-          answered t;
+          t.failing <- None;
           Ok ()
       | Error error ->
-          Option.iter
-            (fun b ->
-              let wait = match t.failing with None -> b.first | Some f -> Float.min b.longest (f.wait *. 2.) in
-              t.failing <- Some { error; wait; until = b.now () +. wait };
-              b.log (Printf.sprintf "the mirror's fetch failed, not tried again for %.0f s: %s" wait (Log_text.shown ~max:1000 error)))
-            t.backoff;
+          let wait =
+            Option.map
+              (fun b ->
+                let wait = match t.failing with Some { wait = Some (w, _); _ } -> Float.min b.longest (w *. 2.) | _ -> b.first in
+                b.log (Printf.sprintf "the mirror's fetch failed, not tried again for %.0f s: %s" wait (Log_text.shown ~max:1000 error));
+                (wait, b.now () +. wait))
+              t.backoff
+          in
+          t.failing <- Some { error; wait };
           Error error)
 
 (** The tip of [branch] (default: the base branch) in the mirror. *)
@@ -333,9 +346,11 @@ let import_branch t ~(import : branch:string -> ?start:string -> string -> (unit
 type failure =
   | Refused of string
   | Rejected of string
-  | Not_in_mirror of string
+  | Not_in_mirror of { error : string; cause : [ `Mirror | `Pushed_unknown ] }
   | In_mirror of { head : string; error : string; tried : bool }
   | Not_over_pending of { pending : string; error : string }
+
+let not_in_mirror error = Not_in_mirror { error; cause = `Mirror }
 
 (* Where the mirror keeps a branch moved for a push not done yet: out of
    refs/heads, which [fetch] resets to the forge's and prunes. *)
@@ -454,7 +469,7 @@ let push_unlocked t ~(ref_ : Task_branch.t) ~head =
               Error (Rejected ("the repository refused it: " ^ why))
           | None -> Error (In_mirror { head; error = "pushing it: " ^ e; tried = true })))
   | Ok _ | Error _ ->
-      Error (Not_in_mirror (Printf.sprintf "the mirror no longer keeps %s at %s: exported again" (ref_ :> string) head))
+      Error (not_in_mirror (Printf.sprintf "the mirror no longer keeps %s at %s: exported again" (ref_ :> string) head))
 
 let push t ~ref_ ~head = locked t @@ fun () -> push_unlocked t ~ref_ ~head
 let ahead t ~head = count t head
@@ -465,13 +480,13 @@ let receive ?(push = true) ?waiting t ~(ref_ : Task_branch.t) file =
   (* Our decisions are refusals, on git's plain answer only (a non-zero
      exit): git killed or cut by the ceiling decided nothing, and may
      pass. Any other step's failure may pass. *)
-  let passing r = Result.map_error (fun e -> Not_in_mirror e) r in
+  let passing r = Result.map_error not_in_mirror r in
   let* _ =
     match isolated t [ "bundle"; "verify"; "--quiet"; "--end-of-options"; file ] with
     | Ok _ as r -> r
     | Error e -> (
         let e' = "the bundle does not check out: " ^ e in
-        match ended e with Exited _ -> Error (Refused e') | Killed | Other -> Error (Not_in_mirror e'))
+        match ended e with Exited _ -> Error (Refused e') | Killed | Other -> Error (not_in_mirror e'))
   in
   let* heads = passing (isolated t [ "bundle"; "list-heads"; "--end-of-options"; file ]) in
   let heads =
@@ -506,14 +521,29 @@ let receive ?(push = true) ?waiting t ~(ref_ : Task_branch.t) file =
         match git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; old; incoming ] with
         | Ok _ -> Ok ()
         (* Its answer "no" is exit 1; anything else decided nothing. *)
-        | Error e when ended e <> Exited 1 -> Error (Not_in_mirror ("comparing it with what was pushed: " ^ e))
-        | Error _ ->
-        Error
-          (Refused
-             (Printf.sprintf
-                "not a fast-forward of %s as already pushed (%s): that work was rewritten. Nothing is pushed and the \
-                 pushed work is kept; new commits go on top of it"
-                (ref_ :> string) (String.sub old 0 (min 12 (String.length old)))))
+        | Error e when ended e <> Exited 1 -> Error (not_in_mirror ("comparing it with what was pushed: " ^ e))
+        | Error _ -> (
+            let short = String.sub old 0 (min 12 (String.length old)) in
+            match t.failing with
+            (* The branch may have been deleted or moved at the repository
+               since the mirror's last good fetch (2yngrpsp): not final. *)
+            | Some { error; _ } ->
+                Error
+                  (Not_in_mirror
+                     {
+                       error =
+                         Printf.sprintf
+                           "not a fast-forward of %s as last fetched (%s), and what is pushed now is not known, the mirror's fetch having failed: %s"
+                           (ref_ :> string) short error;
+                       cause = `Pushed_unknown;
+                     })
+            | None ->
+                Error
+                  (Refused
+                     (Printf.sprintf
+                        "not a fast-forward of %s as already pushed (%s): that work was rewritten. Nothing is pushed and the \
+                         pushed work is kept; new commits go on top of it"
+                        (ref_ :> string) short)))
     in
     let* head = passing (Result.map String.trim (git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; incoming ^ "^{commit}" ])) in
     (* Over the head waiting in the mirror too (F2 of coalesce-e8's review
@@ -526,13 +556,13 @@ let receive ?(push = true) ?waiting t ~(ref_ : Task_branch.t) file =
        (a give-up, a lift, a value moved on), and may be overwritten. *)
     let* () =
       match pending_head t ref_ with
-      | Error e -> Error (Not_in_mirror ("reading its pending ref: " ^ e))
+      | Error e -> Error (not_in_mirror ("reading its pending ref: " ^ e))
       | Ok None -> Ok ()
       | Ok (Some p) when p = head || waiting <> Some p -> Ok ()
       | Ok (Some p) -> (
           match git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; p; head ] with
           | Ok _ -> Ok ()
-          | Error e when ended e <> Exited 1 -> Error (Not_in_mirror ("comparing it with the waiting head: " ^ e))
+          | Error e when ended e <> Exited 1 -> Error (not_in_mirror ("comparing it with the waiting head: " ^ e))
           | Error _ ->
               Error
                 (Not_over_pending

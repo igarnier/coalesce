@@ -2623,7 +2623,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     minutes at most, counted from the end of the fetch that failed. Until
     then the fetch answers the same error at once, and each caller does
     what it does on a failure. A fetch that succeeds ends it, and so does a
-    push the repository took or refused. So after an outage the host may
+    push the repository took or refused (but only a fetch that succeeds
+    says that the mirror is up to date). So after an outage the host may
     take 5 minutes to see the forge again: the prompts and new sandboxes
     held, a collection begun, and the pushes waiting in the mirror (tried
     once a fetch has answered, by their own backoff too) wait that long.
@@ -2757,13 +2758,19 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   - a refusal: `export = failed`, and a note with the error (**Push
     failed**). A refusal is a decision, ours (the bundle does not
     verify, carries other refs, or is not a fast-forward of what was
-    pushed), on git's plain answer only (a non-zero exit: git killed, or
+    pushed, as a fetch that succeeded says), on git's plain answer only (a non-zero exit: git killed, or
     cut by its ceiling, decided nothing), or the repository's (its status
     line `!` for the branch in `git push --porcelain`: rejected, a hook's
     refusal, someone else's push), which trying again does not change;
   - a failure that may pass (t56b6ag3; every other one: the repository
     unreachable, an authentication, the forge's server, git's ceiling or
-    stall, a fetch from the bundle, the mirror's own git): the typed work
+    stall, a fetch from the bundle, the mirror's own git; or a bundle that
+    is not a fast-forward of the branch as the mirror has it, when the
+    mirror's last fetch failed, 2yngrpsp: the branch may have been deleted
+    or moved at the repository since; the work then stays in the sandbox,
+    which is kept until the task's own wait is over after the repository
+    is back, and the note past the delay names the repository, not the
+    mirror): the typed work
     waits once the mirror keeps the work (under
     `refs/coalesce-pending/coalesce/<task>`, which the mirror's pruning
     fetch leaves alone; deleted only when its push lands or is refused,

@@ -66,7 +66,8 @@ val branch : t -> string
 (** Fetch every branch of the repository into the mirror (same names).
     While a failed fetch is remembered ({!backoff}), its error again, word
     for word, without running git. A fetch that succeeds ends that, and so
-    does a push that the repository took or refused: it answered. *)
+    does a push that the repository took or refused: it answered. But only
+    a fetch that succeeds says that the mirror is up to date ({!receive}). *)
 val fetch : t -> (unit, string) result
 
 (** The tip of [branch] (default: the base branch) in the mirror; [Error]
@@ -162,8 +163,10 @@ val import_branch :
     - [Rejected]: the repository's (a status line "!" for the ref in
       [git push --porcelain]);
     - [Not_in_mirror]: a failure that may pass before the mirror kept the
-      work (the fetch from the bundle, the mirror's own git): exported
-      again from the sandbox;
+      work: exported again from the sandbox. [`Mirror]: the fetch from the
+      bundle, the mirror's own git. [`Pushed_unknown]: it is not a
+      fast-forward of the branch as the mirror has it, and the mirror's last
+      fetch failed, so what is pushed now is not known (2yngrpsp);
     - [In_mirror]: the mirror keeps the work at [head], not pushed: the
       push failed for a reason that may pass ([tried]: a connection, an
       authentication, the forge's server, the git ceiling), or was not
@@ -181,7 +184,7 @@ val import_branch :
 type failure =
   | Refused of string
   | Rejected of string
-  | Not_in_mirror of string
+  | Not_in_mirror of { error : string; cause : [ `Mirror | `Pushed_unknown ] }
   | In_mirror of { head : string; error : string; tried : bool }
   | Not_over_pending of { pending : string; error : string }
 
@@ -190,7 +193,8 @@ type failure =
     prerequisites, commits the host gave, must be there), its only head must
     be refs/heads/[ref_], then a fetch into the mirror, taken only as a
     fast-forward of the branch already pushed (the agent never rewrites
-    what it exported), kept under refs/coalesce-pending/[ref_] (out of
+    what it exported; after a failed fetch, tried again and not refused),
+    kept under refs/coalesce-pending/[ref_] (out of
     the refs a fetch resets), and {!push} unless [push] is false (the
     repository is waited for: then [In_mirror], not tried). The branch's
     new tip, and how many commits it has over the base branch. *)
