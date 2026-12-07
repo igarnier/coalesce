@@ -7,7 +7,12 @@
     its bounds allow it (Visit_end), and when the task has no session; a
     start that cannot proceed acknowledges what it was given (nothing to
     do, or it will be asked again by the follow loop) or holds it (to be
-    handled again once the agent is reachable), as each says. *)
+    handled again once the agent is reachable), as each says.
+
+    At most one fiber opens a session on a task (qehtqj3c,
+    {!Sessions.one_opening}), from its check that there is none to the first
+    prompt queued. Another is turned away, never made to wait: what it
+    brought is held, or asked for again. *)
 
 open Coalesce_core
 open Coalesce_api
@@ -45,8 +50,12 @@ val create : ctx -> t
     kept until its session is resumed, which is asked for. *)
 val give_feedback : t -> Task_view.t -> Coalesce_core.Shown.t -> unit
 
-(** A session on its own task: claimed if still todo, then prompted with
-    the protocol; [acks] delivered by that first turn. *)
+(** A session on its own task, [acks] delivered by its first turn. Todo: the
+    session recorded from before, if any, is cleared, the task claimed, and a
+    new session prompted with the protocol; not cleared, nothing is claimed
+    and [acks] are held. Not todo, with a session recorded: that one is
+    resumed, as by {!resume_session}. [acks] are held, too, when a session is
+    registered or being opened. *)
 val start_session : t -> Id.t -> acks:string list -> unit
 
 (** A review it owes, in the reviewed task's sandbox (hosts with
@@ -60,7 +69,8 @@ val start_answer_session : t -> Id.t -> acks:string list -> unit
 
 (** Its session of an earlier run, resumed (or loaded, or a new one primed
     to read the log), [prompt] delivered first with [acks]; [None] if it
-    could not be now (held, or wanted again later). *)
+    could not be now (held, or wanted again later), also when a session is
+    registered or being opened. *)
 val resume_session : t -> Task_view.t -> prompt:Coalesce_core.Shown.t option -> acks:string list -> Sessions.session option
 
 (** A resume asked for earlier ({!Waiting.want_resume}), its task read now:
