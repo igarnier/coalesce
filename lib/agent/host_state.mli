@@ -53,6 +53,16 @@ val read : t -> bool
 
 val find : t -> Id.t -> agent_state option
 
+(** Asked only when {!find} gives no record: why the task's [session],
+    which the board names, has none (5ebk0g4g). [true]: it had one, dropped
+    at its end with nothing undelivered (a sandbox suspended while its
+    question waits), and is taken to have had its first prompt. Two
+    exceptions, told to continue all the same: its fiber failed on a live
+    link before that prompt was taken; or its agent answered that prompt
+    with an error, then went. [false]: not known, as no file is kept, or the
+    file was not read at {!create} and the session is an earlier run's. *)
+val dropped : t -> Id.t -> session:string -> bool
+
 (** Change a task's state ([None]: none), saved at once. Without a file,
     nothing is kept. *)
 val set : t -> Id.t -> (agent_state option -> agent_state option) -> unit

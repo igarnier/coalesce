@@ -1847,23 +1847,26 @@ instruction to work on it; questions and answers go through the board
     second time.
   - **Else with a new session** told to take over from the task's log.
 
-  A resumed session is told
-  the host restarted and to carry on, unless its task waits for an answer
-  to the agent's question: then the answer resumes it. A session the
-  host's state file says was never prompted is given its first prompt
-  instead (the protocol and its task), with what came with the resume
-  after it (e9qa1d9t). The file records a session as soon as `session/new`
-  answers, before the board does, as not prompted, until the first
-  evidence that the agent took a prompt: an update of its own work (its
-  message, thought, a tool call, a plan) while the prompt is in flight, or
-  the prompt's response. A stop between a session's opening and its first
-  prompt so leaves no session told to carry on without its protocol; the
-  cost is a first prompt sent twice to an agent that took it and died
-  before showing it. Without a state file (a local host), a resumed
-  session is told to carry on: a defect left open, 5ebk0g4g. What
-  became of the task's earlier work leads that first prompt; in a session
-  already prompted, a stop between queuing a prompt and sending it leaves
-  that told mark set and the agent untold (accepted; *Earlier work*).
+  A resumed session is told the host restarted and to carry on, unless its
+  task waits for an answer to the agent's question: then the answer resumes
+  it. One the host has no record of (any session of a local host, which
+  keeps no state file; with sandboxes, an earlier run's when the file was
+  lost, not one whose record was dropped when it ended with nothing
+  undelivered) may have been prompted or not: it is given the protocol and
+  its task, and told to continue if it had begun, else to begin, with what
+  came with the resume after it (5ebk0g4g). A session the host's state file
+  says was never prompted is given its first prompt instead (the protocol
+  and its task), with what came with the resume after it (e9qa1d9t). The
+  file records a session as soon as `session/new` answers, before the board
+  does, as not prompted, until the first evidence that the agent took a
+  prompt: an update of its own work (its message, thought, a tool call, a
+  plan) while the prompt is in flight, or the prompt's response. A stop
+  between a session's opening and its first prompt so leaves no session told
+  to carry on without its protocol; the cost is a first prompt sent twice to
+  an agent that took it and died before showing it. What became of the
+  task's earlier work leads that first prompt; in a session already
+  prompted, a stop between queuing a prompt and sending it leaves that told
+  mark set and the agent untold (accepted; *Earlier work*).
 - **One host per principal:** the host takes its principal's lease (§9.2,
   *Leases and presence*) before anything else, with a lifetime of 60 s,
   renewed every 20 s, and released when it stops.

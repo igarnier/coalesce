@@ -38,7 +38,13 @@ type agent_state = {
           showing it. *)
 }
 
-type t = { file : string option; tbl : (Id.t, agent_state) Hashtbl.t; log : string -> unit; read : bool }
+type t = {
+  file : string option;
+  tbl : (Id.t, agent_state) Hashtbl.t;
+  log : string -> unit;
+  read : bool;
+  recorded : (Id.t * string, unit) Hashtbl.t;  (** the tasks' sessions recorded in this run, also once dropped *)
+}
 
 (* The saved permission. An earlier form (the request id alone, saved
    before the question was posted; or without whom it was asked) is none:
@@ -87,7 +93,7 @@ let load file =
 
 let create ~file ~log =
   let tbl, read = match file with Some f -> load f | None -> (Hashtbl.create 8, true) in
-  { file; tbl; log; read }
+  { file; tbl; log; read; recorded = Hashtbl.create 8 }
 
 let read t = t.read
 
@@ -128,11 +134,14 @@ let save t =
       with Sys_error e -> t.log ("saving the host's state: " ^ e))
 
 let find t task = Hashtbl.find_opt t.tbl task
+let dropped t task ~session = t.file <> None && (t.read || Hashtbl.mem t.recorded (task, session))
 
 let set t task f =
   if t.file <> None then begin
     (match f (Hashtbl.find_opt t.tbl task) with
-    | Some a -> Hashtbl.replace t.tbl task a
+    | Some a ->
+        Hashtbl.replace t.recorded (task, a.session) ();
+        Hashtbl.replace t.tbl task a
     | None -> Hashtbl.remove t.tbl task);
     save t
   end

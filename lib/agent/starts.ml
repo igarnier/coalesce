@@ -53,21 +53,34 @@ let give_feedback t (v : Task_view.t) text =
       t.poke ();
       Runner.wake_retry t.runner
 
-(** Start a session for [task]: claim it if it is still todo, then prompt
-    with the protocol. [acks] are delivered by that first turn. *)
+(* The protocol, then the task: what every session has to have been told,
+   before what it is to do now. *)
+let protocol_and_task t (v : Task_view.t) =
+  Shown.concat Shown.empty
+    [
+      Shown.literal ((t.agents ()).protocol v.task.id);
+      Shown.literal "\n\nYour task: ";
+      Shown.inline v.task.title;
+      Shown.literal (Printf.sprintf " (%s)." (Id.to_string v.task.id));
+    ]
+
 (* A session's first prompt (start_session's, and a resume's of a session
    never prompted, e9qa1d9t): what became of its earlier work if any, then
    the protocol and the task. *)
 let first_prompt t (v : Task_view.t) earlier =
   Shown.concat Shown.empty
     ((match earlier with Some (m, _) -> [ m; Shown.literal "\n\n" ] | None -> [])
-    @ [
-        Shown.literal ((t.agents ()).protocol v.task.id);
-        Shown.literal "\n\nYour task: ";
-        Shown.inline v.task.title;
-        Shown.literal (Printf.sprintf " (%s). Begin." (Id.to_string v.task.id));
-      ])
+    @ [ protocol_and_task t v; Shown.literal " Begin." ])
 
+(* Whether a session to resume had its first prompt, by the host's saved
+   state (e9qa1d9t). [Not_known]: no record of that session, nor was one
+   dropped at its end ({!Host_state.dropped}): always so for a local host,
+   which keeps no file (5ebk0g4g), and with sandboxes for an earlier run's
+   session when the file was lost. *)
+type told = Prompted | Never_prompted | Not_known
+
+(** Start a session for [task]: claim it if it is still todo, then prompt
+    with the protocol. [acks] are delivered by that first turn. *)
 let start_session t task ~acks =
   let p = t.base.project in
   match Host_ctx.errors t.base "task" (C.task t.base.client p task) with
@@ -314,13 +327,14 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
         | Ok s -> s
         | Error _ -> ""
       in
-      (* The session the board names, never prompted by the host's saved
-         state (e9qa1d9t): a stop came between its opening and its first
-         prompt. Its record unknown (none of it, the file unreadable, or
-         a local host, which keeps no file: 5ebk0g4g): as one prompted,
-         told to continue. *)
-      let unprompted =
-        match (previous, Runner.saved t.runner task) with Some sid, Some a when a.session = sid -> not a.prompted | _ -> false
+      (* The session the board names. Never prompted: a stop came between
+         its opening and its first prompt. *)
+      let told =
+        match (previous, Runner.saved t.runner task) with
+        | Some sid, Some a when a.session = sid -> if a.prompted then Prompted else Never_prompted
+        | Some sid, None when Runner.dropped t.runner task ~session:sid -> Prompted
+        (* No record kept, or another session's, which says nothing of this one. *)
+        | _ -> Not_known
       in
       (* The same agent, still holding the session (a restart of the host,
          not of its sandbox): nothing to load. *)
@@ -377,20 +391,24 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
           Runner.ack t.runner acks;
           None
       | Ok s ->
+          let reattached = "[coalesce] The agent host restarted; this session was reattached." in
           let restart =
             if fresh then
-              Shown.concat Shown.empty
-                [
-                  Shown.literal ((t.agents ()).protocol task);
-                  Shown.literal "\n\nYour task: ";
-                  Shown.inline v.task.title;
-                  Shown.literal
-                    (Printf.sprintf
-                       " (%s). You are taking over from an earlier session that was lost: read the task's log, \
-                        especially the latest handoff, then continue."
-                       (Id.to_string task));
-                ]
-            else Shown.literal "[coalesce] The agent host restarted; this session was reattached."
+              Shown.( ^ ) (protocol_and_task t v)
+                (Shown.literal
+                   " You are taking over from an earlier session that was lost: read the task's log, especially the \
+                    latest handoff, then continue.")
+            else
+              match told with
+              | Prompted | Never_prompted -> Shown.literal reattached
+              (* Right whether it was prompted or not. *)
+              | Not_known ->
+                  Shown.concat Shown.empty
+                    [
+                      Shown.literal (reattached ^ " You may have been given what follows already, or not yet.\n\n");
+                      protocol_and_task t v;
+                      Shown.literal " If you had begun, continue where you left off; otherwise begin.";
+                    ]
           in
           (* Its own question still waiting on someone else: the reply will
              resume it. *)
@@ -404,27 +422,30 @@ let resume_session t (v : Task_view.t) ~prompt ~acks =
              so one that goes before, or a host that stops before, has it
              told again at the next resume. A session never prompted has no
              history: told as a new one. *)
-          let earlier = (t.earlier ()).check ~fresh:(fresh || unprompted) v in
+          let earlier = (t.earlier ()).check ~fresh:(fresh || told = Never_prompted) v in
           let enqueue text =
             let text = match earlier with Some (m, _) -> Shown.concat (Shown.literal "\n\n") [ m; text ] | None -> text in
             Runner.enqueue s (Sessions.item ~acks ?feedback ?on_taken:(Option.map snd earlier) text)
           in
-          (match prompt with
+          (match (prompt, told) with
           (* In a turn an earlier run started: that turn may be its first
              prompt's, unshown yet; it carries on by itself. *)
-          | None when in_turn -> Runner.ack t.runner acks
+          | None, _ when in_turn -> Runner.ack t.runner acks
           (* Never prompted: its first prompt, then what came with the
              resume. Not through [enqueue], which leads with the earlier
              work: the first prompt carries it. *)
-          | _ when unprompted && not fresh ->
+          | _, Never_prompted when not fresh ->
               let text = first_prompt t v earlier in
               let text = match prompt with Some p -> Shown.concat (Shown.literal "\n\n") [ text; p ] | None -> text in
               Runner.enqueue s (Sessions.item ~acks ?feedback ?on_taken:(Option.map snd earlier) text)
-          | Some p when feedback <> None && not fresh -> enqueue p
-          | Some p -> enqueue (Shown.concat (Shown.literal "\n\n") [ restart; p ])
-          | None when fresh || not waiting ->
-              enqueue (Shown.( ^ ) restart (Shown.literal (if fresh then "" else " Continue where you left off.")))
-          | None -> Runner.ack t.runner acks);
+          (* Feedback, told as it is. Not known to be prompted: after the
+             protocol, below. *)
+          | Some p, Prompted when feedback <> None && not fresh -> enqueue p
+          | Some p, (Prompted | Never_prompted | Not_known) -> enqueue (Shown.concat (Shown.literal "\n\n") [ restart; p ])
+          | None, Prompted when (not fresh) && not waiting -> enqueue (Shown.( ^ ) restart (Shown.literal " Continue where you left off."))
+          | None, (Prompted | Never_prompted | Not_known) when fresh || not waiting -> enqueue restart
+          (* Its own question waits: it was prompted. *)
+          | None, (Prompted | Never_prompted | Not_known) -> Runner.ack t.runner acks);
           Some s)
 
 

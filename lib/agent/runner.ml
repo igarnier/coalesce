@@ -694,4 +694,5 @@ let stale_turn_in t ~root_of root =
 let any_stale_turn t = Hashtbl.fold (fun _ (_, p, _) acc -> acc || not (Eio.Promise.is_resolved p)) t.stale false
 
 let saved t task = Host_state.find t.ctx.state task
+let dropped t task ~session = Host_state.dropped t.ctx.state task ~session
 let saved_tasks t = Host_state.tasks t.ctx.state

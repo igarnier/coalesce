@@ -87,6 +87,10 @@ val apply_model : t -> Sessions.session -> unit
 (** {1 The saved state (read)} *)
 
 val saved : t -> Id.t -> Host_state.agent_state option
+
+(** {!Host_state.dropped}. *)
+val dropped : t -> Id.t -> session:string -> bool
+
 val saved_tasks : t -> Id.t list
 
 (** {!Host_state.drop_kept}. *)
