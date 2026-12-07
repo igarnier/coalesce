@@ -57,14 +57,14 @@ let protocol ~sandboxes ~project ~(me : Principal.t) task =
 (* A notification as a prompt: its message (which names titles) escaped,
    the entry it is about quoted framed (Shown), so that nothing in it
    passes for the host's own words. *)
-let describe ~latest_entry (n : Notification.t) =
+let describe ~entry (n : Notification.t) =
   let field k = List.assoc_opt k n.fields in
   let quote =
     let open Event.Name in
-    match (n.kind, field "task", field "author") with
+    match (n.kind, Option.bind (field "task") (fun s -> Result.to_option (Id.of_string s)), Notification.entry n) with
     (* Kinds about an entry: the entry quoted. *)
-    | Known (Message_posted | Mentioned | Replied | Closed | Asked), Some task, Some author -> (
-        match Option.bind (Result.to_option (Id.of_string task)) (fun task -> latest_entry task author) with
+    | Known (Message_posted | Mentioned | Replied | Closed | Asked), Some task, Some key -> (
+        match entry task key with
         | Some (e : Entry.t) ->
             Shown.concat Shown.empty
               [
@@ -73,9 +73,9 @@ let describe ~latest_entry (n : Notification.t) =
               ]
         | None -> Shown.empty)
     | Known (Task_edited | Review_task_changed), Some task, _ ->
-        Shown.concat Shown.empty [ Shown.literal "\n\nRe-read it with the context tool (task "; Shown.inline task; Shown.literal ")." ]
+        Shown.concat Shown.empty [ Shown.literal "\n\nRe-read it with the context tool (task "; Shown.inline (Id.to_string task); Shown.literal ")." ]
     (* Every kind named (rgt4g15b): the message alone for these, and for
-       the above without their task or author. *)
+       the above without their task or entry. *)
     | ( Known
           ( Message_posted | Mentioned | Replied | Closed | Asked | Task_edited | Prereq_done | Prereq_cancelled
           | Prereq_reopened | Task_ready | Task_done | Task_cancelled | Owner_changed | Review_task_changed | Review_requested ),

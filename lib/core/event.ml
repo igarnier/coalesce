@@ -9,15 +9,15 @@ type kind =
   | Task_done of { task : Id.t; owner : Handle.t }
   | Task_cancelled of { task : Id.t; via : Id.t option }
   | Task_edited of { task : Id.t; fields : string list }
-  | Replied of { task : Id.t; by : Handle.t option }
+  | Replied of { task : Id.t; by : Handle.t option; entry : Entry.Key.t option }
       (** [by] replied to the open question on [task]: the turn is back with its asker, the question
           is still open *)
-  | Closed of { task : Id.t; by : Handle.t option; choice : string option }
+  | Closed of { task : Id.t; by : Handle.t option; choice : string option; entry : Entry.Key.t option }
       (** [by] closed the question on [task], picking [choice] if it was one of its choices *)
   | Owner_changed of { task : Id.t; previous : Handle.t option; owner : Handle.t }
-  | Message_posted of { target : Entry.target; author : Handle.t }
-  | Mentioned of { target : Entry.target; author : Handle.t }
-  | Asked of { task : Id.t; author : Handle.t }
+  | Message_posted of { target : Entry.target; author : Handle.t; entry : Entry.Key.t }
+  | Mentioned of { target : Entry.target; author : Handle.t; entry : Entry.Key.t }
+  | Asked of { task : Id.t; author : Handle.t; entry : Entry.Key.t }
       (** a question on [task] waits on the recipient, who neither follows
           the task nor was mentioned (e.g. routed to the project's admins) *)
   | Review_task_changed of { task : Id.t; fields : string list }
@@ -107,18 +107,18 @@ let pp_kind ppf k =
   | Task_cancelled { task; via = None } -> f "%a was cancelled" Id.pp task
   | Task_cancelled { task; via = Some a } -> f "%a was cancelled (via %a)" Id.pp task Id.pp a
   | Task_edited { task; fields } -> f "%a: %s changed" Id.pp task (String.concat ", " fields)
-  | Replied { task; by = Some h } -> f "%a: %a replied to your question (still open)" Id.pp task Handle.pp h
-  | Replied { task; by = None } -> f "%a: your question has a reply (still open)" Id.pp task
-  | Closed { task; by; choice } ->
+  | Replied { task; by = Some h; _ } -> f "%a: %a replied to your question (still open)" Id.pp task Handle.pp h
+  | Replied { task; by = None; _ } -> f "%a: your question has a reply (still open)" Id.pp task
+  | Closed { task; by; choice; _ } ->
       f "%a: %s your question%s" Id.pp task
         (match by with Some h -> Handle.to_string h ^ " closed" | None -> "closed")
         (match choice with Some c -> Printf.sprintf ", choosing \"%s\"" c | None -> "")
   | Owner_changed { task; previous = None; owner } -> f "%a is owned by %a" Id.pp task Handle.pp owner
   | Owner_changed { task; previous = Some p; owner } ->
       f "%a: owner changed from %a to %a" Id.pp task Handle.pp p Handle.pp owner
-  | Message_posted { target; author } -> f "%a: message from %a" pp_target target Handle.pp author
-  | Mentioned { target; author } -> f "%a: %a mentioned you" pp_target target Handle.pp author
-  | Asked { task; author } -> f "%a: %a asked you a question" Id.pp task Handle.pp author
+  | Message_posted { target; author; _ } -> f "%a: message from %a" pp_target target Handle.pp author
+  | Mentioned { target; author; _ } -> f "%a: %a mentioned you" pp_target target Handle.pp author
+  | Asked { task; author; _ } -> f "%a: %a asked you a question" Id.pp task Handle.pp author
   | Review_requested { task; round } -> f "%a: your review is requested (round %d)" Id.pp task round
   | Review_task_changed { task; fields } ->
       f "%a: what you review it against changed (%s)" Id.pp task (String.concat ", " fields)
@@ -235,20 +235,33 @@ let diff ?(sponsor = fun _ -> None) ?(entries = []) ~actor before after =
          back (replied) and when someone else closes it (closed, with the
          choice picked, read from the entry that closed it). What the asker
          does itself, the actor rule drops. *)
+      (* The entry it is about (shmahnv3), of those the actor added here, of
+         any kind: the last one; for a closing, rather the last that closes. *)
+      let added =
+        List.filter_map
+          (fun (target, (l : Entry.logged)) ->
+            match target with
+            | Entry.Task tid when Id.equal tid id && Option.equal Handle.equal (Some l.entry.author) actor -> Some l
+            | _ -> None)
+          entries
+      in
+      let last l = match List.rev l with (x : Entry.logged) :: _ -> Some x.key | [] -> None in
       (match (old_task, t.waiting) with
       | Some { waiting = Some w; _ }, Some w' when w.turn = Task.On && w'.turn = Task.By && Handle.equal w'.by w.by ->
-          emit (Replied { task = id; by = actor }) (Handle.Set.singleton w.by)
+          emit (Replied { task = id; by = actor; entry = last added }) (Handle.Set.singleton w.by)
       | Some { waiting = Some w; _ }, None ->
           let choice =
             List.fold_left
-              (fun acc (target, (e : Entry.t)) ->
+              (fun acc (target, ({ entry = e; _ } : Entry.logged)) ->
                 match target with
                 | Entry.Task tid when Id.equal tid id && e.kind = Entry.Message -> (
                     match Question.choice w e.body with Some c -> Some c | None -> acc)
                 | _ -> acc)
               None entries
           in
-          emit (Closed { task = id; by = actor; choice }) (Handle.Set.singleton w.by)
+          let closing (l : Entry.logged) = l.entry.resolves || (l.entry.kind = Entry.Message && Option.is_some (Question.choice w l.entry.body)) in
+          let entry = match last (List.filter closing added) with Some k -> Some k | None -> last added in
+          emit (Closed { task = id; by = actor; choice; entry }) (Handle.Set.singleton w.by)
       | _ -> ());
       (* Review (SPEC §3.2): a submission asks its reviewers. *)
       (match old_task with
@@ -282,7 +295,7 @@ let diff ?(sponsor = fun _ -> None) ?(entries = []) ~actor before after =
 (** Events caused by posting an entry. Only messages notify. A message by an
     agent also notifies its sponsor ([sponsor], as for [diff]), on a task or
     on the project log, unless the sponsor is mentioned (SPEC §6.2). *)
-let of_entry ?(sponsor = fun _ -> None) st target (e : Entry.t) =
+let of_entry ?(sponsor = fun _ -> None) st target ({ key = entry; entry = e } : Entry.logged) =
   match e.kind with
   | Note | Decision | Handoff -> []
   | Message | Question ->
@@ -302,12 +315,12 @@ let of_entry ?(sponsor = fun _ -> None) st target (e : Entry.t) =
         Handle.Set.union base (Handle.Set.of_list (Option.to_list (sponsor e.author)))
       in
       let posted =
-        [ { kind = Message_posted { target; author = e.author }; recipients = Handle.Set.diff followers mentioned } ]
+        [ { kind = Message_posted { target; author = e.author; entry }; recipients = Handle.Set.diff followers mentioned } ]
       in
       let mentions =
         List.map
           (fun h ->
-            { kind = Mentioned { target; author = e.author }; recipients = Handle.Set.singleton h })
+            { kind = Mentioned { target; author = e.author; entry }; recipients = Handle.Set.singleton h })
           (Handle.Set.elements mentioned)
       in
       (* Those a question now waits on, told even if they neither follow
@@ -318,7 +331,7 @@ let of_entry ?(sponsor = fun _ -> None) st target (e : Entry.t) =
             match State.find st id with
             | Some { Task.waiting = Some w; _ } when w.turn = Task.On && Handle.equal w.by e.author ->
                 let rest = Handle.Set.diff (Handle.Set.diff w.on mentioned) followers in
-                if Handle.Set.is_empty rest then [] else [ { kind = Asked { task = id; author = e.author }; recipients = rest } ]
+                if Handle.Set.is_empty rest then [] else [ { kind = Asked { task = id; author = e.author; entry }; recipients = rest } ]
             | _ -> [])
         | _ -> []
       in

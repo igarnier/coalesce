@@ -193,7 +193,7 @@ let load_snapshot git commit =
         }
 
 (* Entries added by a diff, with their parsed contents. *)
-type added_entry = { target : Entry.target; entry : Entry.t }
+type added_entry = { target : Entry.target; logged : Entry.logged }
 
 (** Move a snapshot forward to [commit] using the tree diff. Returns the
     entries added on the way (for event computation) and the changed paths. *)
@@ -237,11 +237,13 @@ let advance git snap commit =
             match Project_file.parse (Hashtbl.find contents d.new_oid) with
             | Ok project -> ({ snap with project }, added)
             | Error msg -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
-        | Entry (target, _), Added -> (
+        | Entry (target, file), Added -> (
             let content = Hashtbl.find contents d.new_oid in
-            match (entry_problem ~path:d.path content, Entry_file.parse content) with
-            | None, Ok entry -> (snap, { target; entry } :: added)
-            | Some msg, _ | None, Error msg -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
+            match (entry_problem ~path:d.path content, Entry_file.parse content, Entry.Key.of_filename file) with
+            | None, Ok entry, Some key -> (snap, { target; logged = { key; entry } } :: added)
+            (* Not a key's name: no entry of the log ([entries]). *)
+            | None, Ok _, None -> (snap, added)
+            | Some msg, _, _ | None, Error msg, _ -> ({ snap with parse_errors = snap.parse_errors @ [ (d.path, msg) ] }, added))
         | _ -> (snap, added))
       ({ snap with commit }, [])
       diff
@@ -679,9 +681,9 @@ let init ?hook_exe ~sizes ~principals mgr ~git_dir ~branch (project : Project_fi
     [paths] are the files the commit changed (added, modified or deleted). *)
 let events_of_step t ~actor before after added =
   Event.diff ~sponsor:t.principals.sponsor
-    ~entries:(List.map (fun { target; entry } -> (target, entry)) added)
+    ~entries:(List.map (fun { target; logged } -> (target, logged)) added)
     ~actor before.state after.state
-  @ List.concat_map (fun { target; entry } -> Event.of_entry ~sponsor:t.principals.sponsor after.state target entry) added
+  @ List.concat_map (fun { target; logged } -> Event.of_entry ~sponsor:t.principals.sponsor after.state target logged) added
 
 let actor_of_commit git commit =
   Result.to_option (Handle.of_string (Git.author_name git commit))
@@ -962,7 +964,7 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
                           @ [ (Layout.task_file subject, Some (Task_file.print task)) ] )
                     | _ -> (state, writes)
                   in
-                  ([ { target; entry } ], state, (path, Some (Entry_file.print entry)) :: writes)
+                  ([ { target; logged = { key; entry } } ], state, (path, Some (Entry_file.print entry)) :: writes)
               | _ -> ([], state, writes)
             in
             Ok
@@ -1056,7 +1058,7 @@ let post ?(choices = []) ?(resolves = false) ?(via_host = false) t ~actor ~now t
             (Some
                ( (path, Some (Entry_file.print entry)) :: changes,
                  state,
-                 [ { target; entry } ],
+                 [ { target; logged = { key; entry } } ],
                  message ~summary ~op:"post" ~actor () ))
   in
   (* A post always adds its entry (never a no-op), so a key was chosen. *)
@@ -1098,7 +1100,8 @@ let leave t ~(ctx : Op.ctx) ?reassign_to ?(keep_tasks = false) h =
                       Entry.stored ~author:ctx.actor ~at:ctx.now ~kind:Entry.Note ~choices:[] ~resolves:false
                         (Printf.sprintf "**%s left the project** (or may no longer work on it): %s." hs (String.concat "; " said))
                     in
-                    ((snd (fresh_key t.git t.rs snap target entry), Some (Entry_file.print entry)), { target; entry }))
+                    let key, path = fresh_key t.git t.rs snap target entry in
+                    ((path, Some (Entry_file.print entry)), { target; logged = { key; entry } }))
                   changed
               in
               let writes = List.map (fun ((x : Task.t), _) -> (Layout.task_file x.id, Some (Task_file.print x))) changed in

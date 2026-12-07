@@ -568,8 +568,11 @@ module Notification = struct
 
   let target_string = function Entry.Project -> "project" | Entry.Task id -> Id.to_string id
 
+  let entry n = Option.bind (List.assoc_opt "entry" n.fields) (fun s -> Result.to_option (Entry.Key.of_string s))
+
   let of_event ~project ~revision ~at ~index (e : Event.t) =
     let s = Id.to_string and hs = Handle.to_string in
+    let entry k = ("entry", Entry.Key.to_string k) in
     let fields =
       match e.kind with
       | Prereq_done { prereq; dependent }
@@ -580,17 +583,19 @@ module Notification = struct
       | Task_done { task; owner } -> [ ("task", s task); ("owner", hs owner) ]
       | Task_cancelled { task; via } -> ("task", s task) :: Option.to_list (Option.map (fun v -> ("via", s v)) via)
       | Task_edited { task; fields } -> [ ("task", s task); ("fields", String.concat "," fields) ]
-      | Replied { task; by } -> ("task", s task) :: Option.to_list (Option.map (fun h -> ("author", hs h)) by)
-      | Closed { task; by; choice } ->
+      | Replied { task; by; entry = k } ->
+          (("task", s task) :: Option.to_list (Option.map (fun h -> ("author", hs h)) by)) @ Option.to_list (Option.map entry k)
+      | Closed { task; by; choice; entry = k } ->
           (("task", s task) :: Option.to_list (Option.map (fun h -> ("author", hs h)) by))
           @ Option.to_list (Option.map (fun c -> ("choice", c)) choice)
+          @ Option.to_list (Option.map entry k)
       | Owner_changed { task; previous; owner } ->
           [ ("task", s task); ("owner", hs owner) ]
           @ Option.to_list (Option.map (fun p -> ("previous", hs p)) previous)
-      | Message_posted { target; author } | Mentioned { target; author } ->
+      | Message_posted { target; author; entry = k } | Mentioned { target; author; entry = k } ->
           (match target with Entry.Task id -> [ ("task", s id) ] | Entry.Project -> [])
-          @ [ ("target", target_string target); ("author", hs author) ]
-      | Asked { task; author } -> [ ("task", s task); ("author", hs author) ]
+          @ [ ("target", target_string target); ("author", hs author); entry k ]
+      | Asked { task; author; entry = k } -> [ ("task", s task); ("author", hs author); entry k ]
       | Review_requested { task; round } -> [ ("task", s task); ("round", string_of_int round) ]
       | Review_task_changed { task; fields } -> [ ("task", s task); ("fields", String.concat "," fields) ]
     in

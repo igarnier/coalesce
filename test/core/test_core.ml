@@ -1671,11 +1671,32 @@ let test_questions () =
   in
   Alcotest.(check (list (pair (option string) (option string))))
     "closed by a choice" [ (Some "ilias", Some "SQLite") ]
-    (closed_by ~entries:[ (Entry.Task (id "a"), entry ~author:ilias Message " sqlite ") ] ilias);
+    (closed_by ~entries:[ (Entry.Task (id "a"), { key = test_key 1; entry = entry ~author:ilias Message " sqlite " }) ] ilias);
   Alcotest.(check (list (pair (option string) (option string))))
     "closed in their own words" [ (Some "ilias", None) ]
-    (closed_by ~entries:[ (Entry.Task (id "a"), entry ~author:ilias ~resolves:true Message "Both.") ] ilias);
-  Alcotest.(check (list string)) "withdrawn" [] (names (events ~actor:agent task))
+    (closed_by ~entries:[ (Entry.Task (id "a"), { key = test_key 1; entry = entry ~author:ilias ~resolves:true Message "Both." }) ] ilias);
+  Alcotest.(check (list string)) "withdrawn" [] (names (events ~actor:agent task));
+  (* The entry each is about (shmahnv3), by its key. *)
+  let about after l =
+    let entries = List.mapi (fun i (task, entry) -> (Entry.Task (id task), { Entry.key = test_key (i + 1); entry })) l in
+    List.filter_map
+      (fun (e : Event.t) ->
+        match e.kind with
+        | Event.Closed { entry; _ } | Replied { entry; _ } -> Some (Option.fold ~none:"none" ~some:Entry.Key.to_string entry)
+        | _ -> None)
+      (events ~entries ~actor:ilias after)
+  in
+  let key n = [ Entry.Key.to_string (test_key n) ] in
+  let by ?(author = ilias) ?resolves kind body = ("a", entry ~author ?resolves kind body) in
+  let is what expected got = Alcotest.(check (list string)) what expected got in
+  is "replied: the reply" (key 1) (about replied [ by Message "Why?" ]);
+  is "replied: the last, of any kind" (key 2) (about replied [ by Message "Why?"; by Note "It left." ]);
+  is "closed by a decision" (key 1) (about task [ by ~resolves:true Decision "SQLite." ]);
+  is "closed: the one that closes, not the last" (key 1) (about task [ by ~resolves:true Decision "SQLite."; by Message "Thanks." ]);
+  is "closed: a choice, not the last" (key 1) (about task [ by Message "sqlite"; by Message "Thanks." ]);
+  is "closed by the task's end, a message with it" (key 1) (about { task with state = State.(get (apply st (Op.Cancel { task = id "a"; reason = "no" })) (id "a")).state } [ by Message "Not needed." ]);
+  is "closed, nothing said" [ "none" ] (about task []);
+  is "not someone else's, nor another task's" [ "none" ] (about task [ by ~author:bob Message "Hi"; ("b", entry ~author:ilias Message "Hi") ])
 
 let test_mentions () =
   let m s = List.map Handle.to_string (Handle.Set.elements (Entry.mentions s)) in
@@ -1696,12 +1717,17 @@ let test_mentions () =
   let st = build [ create "a" ] in
   let evs =
     Event.of_entry st (Entry.Task (id "a"))
-      (Entry.stored ~author:bob ~at:now ~kind:Message ~choices:[] ~resolves:false "@agent-1 please look")
+      { key = test_key 3; entry = Entry.stored ~author:bob ~at:now ~kind:Message ~choices:[] ~resolves:false "@agent-1 please look" }
   in
+  Alcotest.(check (list string)) "each names its entry" [ Entry.Key.to_string (test_key 3); Entry.Key.to_string (test_key 3) ]
+    (List.filter_map
+       (fun (e : Event.t) ->
+         match e.kind with Message_posted { entry; _ } | Mentioned { entry; _ } | Asked { entry; _ } -> Some (Entry.Key.to_string entry) | _ -> None)
+       evs);
   Alcotest.(check (list string)) "entry events" [ "mentioned"; "message_posted" ] (event_names evs);
   (* An agent's message also goes to its sponsor, unless mentioned. *)
   let sponsor h = if Handle.equal h agent then Some ilias else None in
-  let msg body = Entry.stored ~author:agent ~at:now ~kind:Message ~choices:[] ~resolves:false body in
+  let msg body = { Entry.key = test_key 1; entry = Entry.stored ~author:agent ~at:now ~kind:Message ~choices:[] ~resolves:false body } in
   let to_ilias target body =
     Event.of_entry ~sponsor st target (msg body)
     |> List.filter (fun (e : Event.t) -> Handle.Set.mem ilias e.recipients)

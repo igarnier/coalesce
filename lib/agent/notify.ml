@@ -25,20 +25,22 @@ let create ctx = ctx
 (* A task through the client, for the pure rules (Owed). *)
 let lookup t id = Host_ctx.task t.base id
 
-(* The latest entry by [author] on [task], to quote in the prompt. *)
-let latest_entry t task author =
-  match Host_ctx.errors t.base "entries" (C.entries t.base.client t.base.project (Entry.Task task)) with
-  | Some l -> List.find_opt (fun (e : Entry.t) -> Handle.to_string e.author = author) (List.rev l)
-  | None -> None
+let log_of t task = Host_ctx.errors t.base "entries" (C.log t.base.client t.base.project (Entry.Task task))
 
-let describe t n = Host_text.describe ~latest_entry:(latest_entry t) n
+(* The entry the notification names, quoted: never its author's latest, which
+   may be another (shmahnv3). *)
+let describe t n =
+  let entry task key =
+    Option.bind (log_of t task) (List.find_map (fun (l : Entry.logged) -> if Entry.Key.equal l.key key then Some l.entry else None))
+  in
+  Host_text.describe ~entry n
 
-(* [author]'s latest entry on [task], as a reply to a permission question:
-   with the question it answers, the latest asked before it (by its entry
-   in the log). *)
-let permission_reply t task author ~closed =
-  Option.bind (Host_ctx.errors t.base "entries" (C.log t.base.client t.base.project (Entry.Task task))) (fun l ->
-      Permissions.reply_in l ~author ~closed)
+(* The entry it names, as a reply to a permission question: with the question
+   it answers, the latest asked before it. *)
+let permission_reply t task (n : Notification.t) =
+  match (Notification.entry n, log_of t task) with
+  | Some entry, Some l -> Permissions.reply_in l ~entry ~closed:(n.kind = Known Closed)
+  | _ -> None
 
 
 
@@ -62,7 +64,7 @@ let owes_answer t task =
 let resolve_pending t task answer =
   match Sessions.find t.sessions task with
   | Some s ->
-      (* No reply read (no author, the log unread): the wait ends, not for
+      (* No reply read (no entry named, or not in the log, or the log unread): the wait ends, not for
          good (as before 5cwtj0p0: the question stays open). *)
       let answer = match answer with Some r -> Sessions.Replied r | None -> Ended { final = false } in
       if not (Sessions.resolve_permission s answer) then
@@ -99,12 +101,10 @@ let handle t (n : Notification.t) =
       let own = Sessions.find t.sessions id in
       let above = lazy (session_for t id) in
       let resumed = lazy (resumable t id) in
-      let author = field "author" in
       let facts : Dispatch.facts =
         {
           kind = n.kind;
           task;
-          author;
           owner = field "owner";
           me = Handle.to_string t.base.me;
           is_answer = Delivery.is_answer t.delivery n id;
@@ -127,7 +127,7 @@ let handle t (n : Notification.t) =
       | Answer_permission ->
           (* The answer to a permission question: back to the agent, not
              as a prompt. *)
-          let reply = Option.bind author (fun a -> permission_reply t id a ~closed:(n.kind = Known Closed)) in
+          let reply = permission_reply t id n in
           resolve_pending t id reply;
           Runner.ack t.runner acks
       | Start_review -> Starts.start_review_session t.starts id ~acks

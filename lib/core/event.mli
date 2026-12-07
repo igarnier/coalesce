@@ -9,15 +9,15 @@ type kind =
   | Task_done of { task : Id.t; owner : Handle.t }
   | Task_cancelled of { task : Id.t; via : Id.t option }
   | Task_edited of { task : Id.t; fields : string list }
-  | Replied of { task : Id.t; by : Handle.t option }
+  | Replied of { task : Id.t; by : Handle.t option; entry : Entry.Key.t option }
       (** [by] replied to the open question on [task]: the turn is back with its asker, the question
           is still open *)
-  | Closed of { task : Id.t; by : Handle.t option; choice : string option }
+  | Closed of { task : Id.t; by : Handle.t option; choice : string option; entry : Entry.Key.t option }
       (** [by] closed the question on [task], picking [choice] if it was one of its choices *)
   | Owner_changed of { task : Id.t; previous : Handle.t option; owner : Handle.t }
-  | Message_posted of { target : Entry.target; author : Handle.t }
-  | Mentioned of { target : Entry.target; author : Handle.t }
-  | Asked of { task : Id.t; author : Handle.t }
+  | Message_posted of { target : Entry.target; author : Handle.t; entry : Entry.Key.t }
+  | Mentioned of { target : Entry.target; author : Handle.t; entry : Entry.Key.t }
+  | Asked of { task : Id.t; author : Handle.t; entry : Entry.Key.t }
       (** a question on [task] waits on the recipient, who neither follows
           the task nor was mentioned (e.g. routed to the project's admins) *)
   | Review_task_changed of { task : Id.t; fields : string list }
@@ -76,7 +76,7 @@ val pp : Format.formatter -> t -> unit
     principals; the server provides it. *)
 val diff :
   ?sponsor:(Handle.t -> Handle.t option) ->
-  ?entries:(Entry.target * Entry.t) list ->
+  ?entries:(Entry.target * Entry.logged) list ->
   actor:Handle.t option ->
   State.t ->
   State.t ->
@@ -94,4 +94,4 @@ val diff :
     A message by an agent also notifies its sponsor ([sponsor], as for
     [diff]), on a task or on the project log, unless the sponsor is
     mentioned (SPEC §6.2). *)
-val of_entry : ?sponsor:(Handle.t -> Handle.t option) -> State.t -> Entry.target -> Entry.t -> t list
+val of_entry : ?sponsor:(Handle.t -> Handle.t option) -> State.t -> Entry.target -> Entry.logged -> t list

@@ -76,19 +76,14 @@ let close_if_ended base ~sessions task promise =
 
 (* ---------- Which question a reply answers (ymjr1x7s) ---------- *)
 
-let reply_in log ~author ~closed =
-  let _, reply =
-    List.fold_left
-      (fun (question, reply) (l : Entry.logged) ->
-        let reply =
-          if Handle.to_string l.entry.author = author then
-            Some { Sessions.author = l.entry.author; body = l.entry.body; closed; question }
-          else reply
-        in
-        ((if l.entry.kind = Question then Some l else question), reply))
-      (None, None) log
+let reply_in log ~entry ~closed =
+  let rec go question = function
+    | [] -> None
+    | (l : Entry.logged) :: _ when Entry.Key.equal l.key entry ->
+        Some { Sessions.author = l.entry.author; body = l.entry.body; closed; question }
+    | l :: rest -> go (if l.entry.kind = Question then Some l else question) rest
   in
-  reply
+  go None log
 
 let answer_after log ~question ~asked =
   let rec from = function

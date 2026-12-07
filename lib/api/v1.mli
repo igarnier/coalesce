@@ -159,6 +159,10 @@ module Notification : sig
     fields : (string * string) list;  (** kind-specific: task, prereq, ... *)
   }
 
+  (** The entry it is about, by its key in its log (the field [entry]): for
+      the kinds that are about one (SPEC §6.2). *)
+  val entry : t -> Coalesce_core.Entry.Key.t option
+
   val target_string : Coalesce_core.Entry.target -> string
   val of_event :
     project:string ->

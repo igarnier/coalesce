@@ -6,7 +6,6 @@ open Coalesce_core
 type facts = {
   kind : Coalesce_api.V1.Notification.kind;
   task : Id.t option;
-  author : string option;  (** the notification's [author] field *)
   owner : string option;  (** its [owner] field (owner_changed) *)
   me : string;  (** the host's principal *)
   is_answer : bool;  (** the entry that answered a reply or closing already delivered *)
@@ -25,7 +24,7 @@ type facts = {
 
 type action =
   | Ack  (** nothing to do *)
-  | Answer_permission  (** the author's latest entry to the waiting permission *)
+  | Answer_permission  (** the entry it names, to the waiting permission *)
   | Start_review
   | Start_if_ready  (** assigned to this principal: started once ready (or in progress) *)
   | Start

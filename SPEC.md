@@ -630,6 +630,14 @@ The "dependent recipients" of an edge from D to P are `owner(D)` and `watchers(D
 | `replied` | A reply to the task's open question passes the turn back to its asker; the question is still open and nothing is decided (§5.1) | The asker. Field `author`: who replied |
 | `closed` | Someone other than its asker closes the task's open question (§5.1) | The asker. Fields `author`: who closed it; `choice`: the choice picked, when the closing reply was one (otherwise the closing entry, by `author`, says what was decided) |
 
+**The entry it is about** (shmahnv3): `message_posted`, `mentioned`, `asked`,
+`replied` and `closed` name it in the field `entry`, its key in its log
+(§7). For `replied` and `closed`, it is one of those that the revision's
+actor added on that task, of any kind: the last one, or for `closed` the last
+that closes the question (marked so, or a message that is one of its
+choices), if there is one. No such entry (a task closed with nothing said):
+no field.
+
 The principal who caused an event doesn't receive it, except for `task_ready`.
 
 ### 6.3 Delivery
@@ -1572,7 +1580,7 @@ instruction to work on it; questions and answers go through the board
   | `owner_changed` (to the caller), the task blocked | nothing yet; `task_ready` starts it |
   | `task_ready` for a task without a session | the same |
   | `owner_changed` away from the caller, `task_cancelled` | `session/cancel`, then a last prompt asking for a handoff; the session ends |
-  | anything else about the task or a task below it | a prompt describing it; messages, mentions and answers quote the entry |
+  | anything else about the task or a task below it | a prompt describing it; messages, mentions and answers quote the entry the notification names (§6.2), never another by its author; none named, or not found: nothing quoted |
   | a kind the host does not know (a newer server's) | its message (the server's own sentence) told to the session that has the context, or the earlier session owning the task resumed with it; otherwise acknowledged. Never a session started for it (no answer visit). The host says it in its log, once per kind. A newer server's kind is thus not lost to an older host's working session (e.g. a new kind about a question) |
 
   The host decides on the kind as a type, every kind named (rgt4g15b): a

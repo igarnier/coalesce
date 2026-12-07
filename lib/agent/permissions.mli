@@ -86,9 +86,10 @@ val close_if_ended : Host_ctx.t -> sessions:Sessions.t -> Id.t -> Sessions.answe
 
 (** {1 Which question a reply answers (ymjr1x7s)} *)
 
-(** [author]'s latest entry in a task's [log], as a reply: with the question
-    it answers, the latest asked before it. *)
-val reply_in : Entry.logged list -> author:string -> closed:bool -> Sessions.reply option
+(** [entry] of a task's [log], the one a notification names, as a reply: with
+    the question it answers, the latest asked before it. [None]: not in the
+    log. *)
+val reply_in : Entry.logged list -> entry:Entry.Key.t -> closed:bool -> Sessions.reply option
 
 (** The first reply to [question] in [log] by one of those it was [asked]
     of, before any other question: how an earlier run's question was
