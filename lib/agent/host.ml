@@ -292,7 +292,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
   let clock_r = (clock :> float Eio.Time.clock_ty Eio.Resource.t) in
   (* The sandbox reconciler's wake-up (read only with sandboxes). *)
   let wake = Eio.Stream.create 1 in
-  let cut_off = match cut_off with Some c -> c | None -> Sandbox.Cut_off.create () in
+  let cut_off = match cut_off with Some c -> c | None -> Cut_off.request () in
   let waiting = Waiting.create () in
   let model = ref config.model in
   let poke () = if Eio.Stream.length wake = 0 then Eio.Stream.add wake () in
@@ -1061,7 +1061,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
            stops. What may still run is said here: the board refuses us. *)
         log (Format.asprintf "inbox: %a: no longer authorised; suspending the sandboxes, then stopping" C.pp_error e);
         if config.sandboxes <> None then begin
-          match Sandbox.Cut_off.now cut_off with
+          match Cut_off.now cut_off with
           | { listed = false; _ } -> log "cut off: the control plane did not say which sandboxes there are: they may still run, and their agents with them"
           | { may_run = []; not_ours = []; _ } -> log "cut off: every sandbox is suspended"
           | { may_run; not_ours; _ } ->

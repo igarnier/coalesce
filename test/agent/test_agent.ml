@@ -5076,20 +5076,20 @@ let with_cut_off ?suspend ?control:other ?start_takes ?(every = 0.2) ?(within = 
   S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
   let key t = "demo/" ^ Id.to_string t and id t = "abscind-demo-" ^ Id.to_string t in
   fake.busy <- List.map (fun t -> (id t, `Bool true)) tasks;
-  let request = S.Cut_off.create ~every ~within () in
+  let request = Coalesce_agent.Cut_off.request ~every ~within () in
   let control = match other with Some c -> c ~sw ~base:(CP.base control) | None -> control in
   Eio.Fiber.fork_daemon ~sw (fun () ->
       S.run ~cut_off:request ?start_takes ~log:quiet ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
       `Stop_daemon);
   let cut_off () =
     let since = Unix.gettimeofday () in
-    let left = S.Cut_off.now request in
+    let left = Coalesce_agent.Cut_off.now request in
     (left, Unix.gettimeofday () -. since)
   in
   let question t = ignore (ok (C.post bob_c "demo" (Entry.Task t) Entry.Question "Which colour?")) in
   f ~admin ~question ~fake ~tasks ~key ~id ~cut_off
 
-let left = Alcotest.testable (fun f (l : S.Cut_off.left) -> Format.fprintf f "listed %b, may run: %s, not ours: %s" l.listed (String.concat " " l.may_run) (String.concat " " l.not_ours)) ( = )
+let left = Alcotest.testable (fun f (l : Coalesce_agent.Cut_off.left) -> Format.fprintf f "listed %b, may run: %s, not ours: %s" l.listed (String.concat " " l.may_run) (String.concat " " l.not_ours)) ( = )
 
 (* One whose suspend hangs holds no other, nor the tries of one whose suspend
    fails. The time over, it is the one that may run. *)

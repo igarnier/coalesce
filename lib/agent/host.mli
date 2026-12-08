@@ -109,7 +109,7 @@ val agent_lines : ?prefix:string -> (string -> unit) -> string -> unit
     it is said on the board (default 10 minutes). [start_waits]: the waits
     after a sandbox's failed starts ({!Sandbox.run}). [cut_off]: how often
     and for how long it tries to suspend its sandboxes before it stops, its
-    access gone ({!Sandbox.Cut_off.create}). *)
+    access gone ({!val:Cut_off.request}). *)
 val run :
   ?log:(string -> unit) ->
   ?lease_ttl:int ->
@@ -127,7 +127,7 @@ val run :
   ?held_wait:float * float ->
   ?held_said:float ->
   ?start_waits:float list ->
-  ?cut_off:Sandbox.Cut_off.request ->
+  ?cut_off:Cut_off.request ->
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Resource.t ->
   fs:[> Eio.Fs.dir_ty ] Eio.Path.t ->

@@ -101,27 +101,6 @@ type gate = {
   sweep : unit -> Id.t option;  (** SH-2: the slot whose sandbox is made on its kept volume, to be read *)
 }
 
-(** The host's access is gone (SPEC §1.3, pxeh5qns): every sandbox it runs in
-    the project is suspended, its turn in progress ended. *)
-module Cut_off : sig
-  type request
-
-  (** What is left, by id: the sandboxes that may still run (a suspend that
-      failed or wasn't answered; by its key, one whose create wasn't answered
-      and that never was listed), and those that can't be stopped from here (a
-      control plane without suspend, and not ours by their label). Not
-      [listed]: the control plane never said which there are. *)
-  type left = { listed : bool; may_run : string list; not_ours : string list }
-
-  (** Tried again [every] 5 seconds until nothing may run, [within] 5 minutes. *)
-  val create : ?every:float -> ?within:float -> unit -> request
-
-  (** Ask for it, and wait for what it leaves. The {!val:run} it was given to
-      ends its pass, whatever that waits for, and reconciles no more. It is
-      that [run] which answers: without one, nothing does. *)
-  val now : request -> left
-end
-
 (** Reconcile until [sw] ends (or once, with [once]; [dry_run]: only say
     what a pass would do). [wake] (capacity 1) lets the caller ask for a
     pass; [busy] and [attached] say which tasks have a session in a turn,
