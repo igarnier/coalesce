@@ -2333,24 +2333,6 @@ reconciler does the same when it writes the typed value (`shadow`).
   recovered, and the next time it is left down is said again. Problems
   follow the same rule, "left down" read as "came back after its
   recreate". Meanwhile a session wanted there waits for a running sandbox.
-  **A start that fails** (6qbky6sc), a resume's or a create's, is not tried
-  again at once: 30 s later, then a minute, then every 5 minutes, whatever
-  wakes the reconciler meanwhile. Only a start that the control plane tried
-  counts (a `5xx`: the container did not start, or its agent was not
-  ready). With no answer, or a resume refused (a `4xx`), the next try comes
-  30 s later and nothing is counted; a create refused as asked (a `400`: an
-  unknown image or agent) starts nothing, and has no wait. After three
-  failed resumes in a row, a sandbox whose record is `exited` is recreated
-  on its volumes, from its image as it is now, with a note saying control's
-  last error: one more of the three recreates within the hour, then left
-  down, as above. A create that fails then goes on with the same count. A
-  sandbox in another state (paused: its processes are there), an adoptable
-  one, or any while nothing can be created, is resumed again every 5
-  minutes, said once, its task's field `failed` until it runs, or is no
-  longer wanted. The
-  count is in the host's memory, by sandbox: it starts again once the
-  sandbox runs, is no longer wanted, or is gone (a reset: the new one is
-  made at once).
   `coalesce agent sandboxes`, which keeps no
   record, recreates it each time, without bound. So is a running one
   carrying a problem the host recreates it for (*Problems* below). A
@@ -2358,6 +2340,25 @@ reconciler does the same when it writes the typed value (`shadow`).
   the agent's work and its session state survive. The agent's process is
   a new one: its sessions are resumed only as far as the agent can
   reload them, and a turn in progress is over.
+  **A start that fails** (6qbky6sc), a resume's or a create's, is not
+  tried again at once: 30 s later, then a minute, then every 5 minutes,
+  whatever wakes the reconciler meanwhile. Only a start that the control
+  plane tried counts (a `5xx`: the container did not start, or its agent
+  was not ready). With no answer, or a resume refused (a `4xx`), the next
+  try comes 30 s later and nothing is counted; a create refused as asked
+  (a `400`: an unknown image or agent) starts nothing, and has no wait.
+  After three failed resumes in a row, a sandbox whose record is `exited`
+  is recreated on its volumes, from its image as it is now, with a note
+  saying control's last error: one more of the three recreates within the
+  hour, then left down, as above. A create that fails then goes on with
+  the same count. A sandbox in another state (paused: its processes are
+  there), an adoptable one, or any while nothing can be created, is
+  resumed again every 5 minutes, said once, its task's field `failed`
+  until it runs, or is no longer wanted. The count is in the host's
+  memory, by sandbox: it starts again once the sandbox runs, is no longer
+  wanted, or is gone (a reset: the new one is made at once). `coalesce
+  agent sandboxes` recreates none for its failed resumes: it resumes each
+  again after its wait.
   A sandbox that should be absent, or whose task is unknown, is deleted,
   also keeping its volumes: they hold the agent's work until it is pushed
   (not yet). A sandbox being deleted is left alone, and a `409` (a sandbox

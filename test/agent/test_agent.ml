@@ -3388,7 +3388,12 @@ let test_start_hold () =
   Alcotest.(check (list bool)) "that sandbox's resume alone" [ true; false; false; false ]
     [ H.waits h `A resume; H.waits h `A (Resume { made = Some "2" }); H.waits h `A Create; H.waits h `B resume ];
   Alcotest.(check (pair int int)) "  and its count" (5, 0) (H.failures h `A resume, H.failures h `A (Resume { made = Some "2" }));
-  Alcotest.(check (option (float 0.))) "the end of its wait" (Some 300.) (H.next h);
+  let next since = H.next h ~since in
+  let before = !now in
+  Alcotest.(check (option (float 0.))) "the end of its wait" (Some 300.) (next before);
+  now := !now +. 301.;
+  Alcotest.(check (list (option (float 0.)))) "ended since the caller looked: due now; ended before: no more" [ Some 0.; None ] [ next before; next !now ];
+  now := before;
   now := !now -. 1000.;
   Alcotest.(check bool) "a clock set back does not lengthen it" false (H.waits h `A resume);
   now := !now +. 1000.;
@@ -5017,6 +5022,56 @@ let test_resume_paused () =
   ignore (fail_resumes fake 0);
   wanted ();
   eventually "resumed, shown running" (fun () -> field admin a = Some "running")
+
+(* Neither resumed nor stopped again (abscind's, when its stop fails too): its
+   container runs, its record still suspended. Not taken for resumed: shown
+   failed, said once, over more passes. *)
+let test_resume_half () =
+  with_failing_resumes ~waits:[ 0.1; 0.1; 0.5 ] @@ fun ~admin ~bob_c:_ ~fake ~a ~key ~id ~wake ~suspended:_ ~wanted ->
+  fake.on_resume <-
+    (fun _ ->
+      fake.sandboxes <- List.map (fun (k, (sp, f)) -> if k = key then (k, (sp, ("state", `String "running") :: List.remove_assoc "state" f)) else (k, (sp, f))) fake.sandboxes;
+      `Fails);
+  wanted ();
+  eventually "shown failed" (fun () -> field admin a = Some "failed");
+  let from = count_calls fake ("RESUME failed " ^ id) in
+  eventually "tried on" (fun () ->
+      (* Passes between the tries, which don't act on it. *)
+      if Eio.Stream.length wake = 0 then Eio.Stream.add wake ();
+      if field admin a <> Some "failed" then Alcotest.fail "shown as if it were resumed";
+      count_calls fake ("RESUME failed " ^ id) >= from + 3);
+  Alcotest.(check int) "said once" 1 (List.length (entries_with admin a ~sub:"**Sandbox not resumed**"))
+
+(* One's wait ends while the pass is busy with another's slow start: tried
+   right after it, with no event and no timer. The slow one fails, so that
+   nothing is written that would wake the pass; its own wait is longer. *)
+let test_resume_wait_ends_in_pass () =
+  with_failing_resumes ~waits:[ 2.; 60. ] @@ fun ~admin ~bob_c ~fake ~a:_ ~key ~id:_ ~wake:_ ~suspended:_ ~wanted ->
+  let b = create admin ~owner:bob "b" in
+  let kb = "demo/" ^ Id.to_string b in
+  eventually "b running" (fun () -> List.mem_assoc kb fake.sandboxes);
+  ignore (ok (C.post bob_c "demo" (Entry.Task b) Entry.Question "Which colour?"));
+  eventually "b suspended" (fun () -> is_suspended fake kb);
+  let first = ref None and ended = ref None and tried = ref None in
+  fake.on_resume <-
+    (fun id ->
+      match !first with
+      | None ->
+          first := Some id;
+          `Fails
+      | Some f when f <> id && !ended = None ->
+          Eio.Time.sleep (clock ()) 3.;
+          ended := Some (Unix.gettimeofday ());
+          `Fails
+      | Some f ->
+          if f = id && !tried = None then tried := Some (Unix.gettimeofday ());
+          `Works);
+  wanted ();
+  ignore (ok (C.post ~resolve:true admin "demo" (Entry.Task b) Entry.Message "Blue."));
+  eventually "both resumed" (fun () -> not (is_suspended fake key || is_suspended fake kb));
+  match (!ended, !tried) with
+  | Some e, Some t -> if t < e || t -. e > 1. then Alcotest.failf "tried %.2f s after the slow one ended" (t -. e)
+  | _ -> Alcotest.fail "not both tried"
 
 (* A resume waits its turn, and a person resets the sandbox: the new one is
    made at once. *)
@@ -17125,7 +17180,7 @@ let () =
         ] );
       ( "sandboxes",
         [
-          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "the recreates' budget, one rule" `Quick test_recreate_budget; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "a sandbox that keeps ending, bounded" `Quick test_crash_budget; Alcotest.test_case "a resume that fails once (6qbky6sc)" `Quick test_resume_fails_once; Alcotest.test_case "a resume that always fails (6qbky6sc)" `Quick test_resume_fails_always; Alcotest.test_case "a resume, then a create, that fail (6qbky6sc)" `Quick test_resume_then_create_fails; Alcotest.test_case "failed resumes, not wanted between (6qbky6sc)" `Quick (test_resume_not_in_a_row `Not_wanted); Alcotest.test_case "failed resumes, one worked unsaid (6qbky6sc)" `Quick (test_resume_not_in_a_row `Answer_lost); Alcotest.test_case "a paused sandbox not resumed (6qbky6sc)" `Quick test_resume_paused; Alcotest.test_case "a reset while a resume waits (6qbky6sc)" `Quick test_resume_held_reset; Alcotest.test_case "a host whose resume fails (6qbky6sc)" `Quick test_host_resume_fails; Alcotest.test_case "the waits after failed starts (6qbky6sc)" `Quick test_start_hold; Alcotest.test_case "an egress not accepted, recreated" `Quick test_egress_recreate; Alcotest.test_case "no recreate while nothing can be created" `Quick test_egress_while_refused; Alcotest.test_case "done work: no hold of the reconciler's own (B2b-1)" `Quick test_held_runs; Alcotest.test_case "in review: set aside once pushed, or pending from the mirror" `Quick test_held_review;
+          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "the recreates' budget, one rule" `Quick test_recreate_budget; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "a sandbox that keeps ending, bounded" `Quick test_crash_budget; Alcotest.test_case "a resume that fails once (6qbky6sc)" `Quick test_resume_fails_once; Alcotest.test_case "a resume that always fails (6qbky6sc)" `Quick test_resume_fails_always; Alcotest.test_case "a resume, then a create, that fail (6qbky6sc)" `Quick test_resume_then_create_fails; Alcotest.test_case "failed resumes, not wanted between (6qbky6sc)" `Quick (test_resume_not_in_a_row `Not_wanted); Alcotest.test_case "failed resumes, one worked unsaid (6qbky6sc)" `Quick (test_resume_not_in_a_row `Answer_lost); Alcotest.test_case "a paused sandbox not resumed (6qbky6sc)" `Quick test_resume_paused; Alcotest.test_case "a reset while a resume waits (6qbky6sc)" `Quick test_resume_held_reset; Alcotest.test_case "a sandbox half resumed (6qbky6sc)" `Quick test_resume_half; Alcotest.test_case "a wait that ends in a pass (6qbky6sc)" `Quick test_resume_wait_ends_in_pass; Alcotest.test_case "a host whose resume fails (6qbky6sc)" `Quick test_host_resume_fails; Alcotest.test_case "the waits after failed starts (6qbky6sc)" `Quick test_start_hold; Alcotest.test_case "an egress not accepted, recreated" `Quick test_egress_recreate; Alcotest.test_case "no recreate while nothing can be created" `Quick test_egress_while_refused; Alcotest.test_case "done work: no hold of the reconciler's own (B2b-1)" `Quick test_held_runs; Alcotest.test_case "in review: set aside once pushed, or pending from the mirror" `Quick test_held_review;
           Alcotest.test_case "a pass's pure steps" `Quick test_pass_steps;
           Alcotest.test_case "the host's fields, by type" `Quick test_host_fields;
           Alcotest.test_case "what wakes a pass: not its own writes of its value" `Quick test_wakes;

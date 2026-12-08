@@ -1593,9 +1593,15 @@ let after t idx ~reassigned ~refused ~tasks ~acted records =
           | Some c when not (Id.Set.mem root acted) -> (
               match (Host_fields.Sandbox_state.get c, record_field rec_) with
               | (None | Some (Running | Suspended)), (Some _ as want) when not (Host_fields.Sandbox_state.is c want) -> set_field t c want
-              (* A start that failed, over: it runs, or is suspended and no
-                 longer wanted running (6qbky6sc). *)
-              | Some Failed, (Some state as now) when List.assoc_opt (Sandbox_rules.work root) tasks = Some (if state = Running then Running else Suspended) ->
+              (* A start that failed, over (6qbky6sc): it runs, or is set aside
+                 and no longer wanted running. Not one whose container runs
+                 with [suspended] still there: control could neither resume it
+                 nor stop it again. *)
+              | Some Failed, (Some state as now)
+                when match List.assoc_opt (Sandbox_rules.work root) tasks with
+                     | Some Running -> state = Running && rec_.suspended = None
+                     | Some Suspended -> state = Suspended || rec_.suspended <> None
+                     | Some Absent | None -> false ->
                   set_field t c now
               | _ -> ())
           | _ -> ())
@@ -1764,6 +1770,9 @@ let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?
         in
         tick ());
     let rec loop () =
+      (* Before every pass, one that reads nothing too: a wait that ends while
+         it runs brings the next one, once. *)
+      let since = t.now () in
       (* The configuration as it is now ([current]: the agent's profile,
          which may change), for the sandboxes created from here on. *)
       (* A pass that fails (a transport failure, a bug) is logged, and the
@@ -1778,7 +1787,7 @@ let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?
          when a failed start may be tried again (6qbky6sc). *)
       if t.again then t.again <- false
       else begin
-        match Start_hold.next t.starts with
+        match Start_hold.next t.starts ~since with
         | None -> Eio.Stream.take wake
         | Some wait -> Eio.Fiber.first (fun () -> Eio.Stream.take wake) (fun () -> Eio.Time.sleep clock wait)
       end;

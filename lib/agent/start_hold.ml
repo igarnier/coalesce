@@ -38,7 +38,10 @@ let recreating t slot ~made =
 
 let keep t f = Hashtbl.filter_map_inplace (fun slot e -> if f slot e.start then Some e else None) t.slots
 
-let next t =
+let next t ~since =
+  let now = t.now () in
   Hashtbl.fold
-    (fun _ e acc -> match (left t e, acc) with Some l, Some a -> Some (Float.min l a) | Some l, None -> Some l | None, _ -> acc)
+    (fun _ e acc ->
+      let l = e.until -. now in
+      if e.until <= since || l > e.pause then acc else Some (Float.max 0. (match acc with Some a -> Float.min l a | None -> l)))
     t.slots None

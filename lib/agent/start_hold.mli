@@ -46,5 +46,7 @@ val recreating : 'slot t -> 'slot -> made:string option -> unit
 (** Forget those that [f] is false of. *)
 val keep : 'slot t -> ('slot -> start -> bool) -> unit
 
-(** In how many seconds the next wait ends, if one is under way. *)
-val next : 'slot t -> float option
+(** In how many seconds the next wait ends, for a caller that looked at them at
+    [since] ({!waits}): 0 for one that ended after it, which was too early then
+    and is due now. None for one that had ended before. *)
+val next : 'slot t -> since:float -> float option
