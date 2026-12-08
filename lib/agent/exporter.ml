@@ -61,7 +61,7 @@ end
    two matches with no wildcard, side by side: a new outcome is added to
    both or to neither. *)
 type failure =
-  | Rejected of { error : string; tip : string option }
+  | Rejected of { error : string; head : string }
       (** the repository's refusal; the head the push tried (80f2dfbq, B2b-1:
           before, the mirror's tip of the branch, the forge's last head or
           none, which K-5 would have exported again at every comparison) *)
@@ -102,9 +102,9 @@ let work_of_outcome o : (Hosted.work, string) result =
       let* h = head hd in
       let* r = round r in
       Ok (Hosted.Waiting { head = h; round = r; since })
-  | Final (Failed (Rejected { error; tip })) ->
-      let* h = opt head tip in
-      Ok (Hosted.Refused { head = h; refusal = Repositorys (line_of error) })
+  | Final (Failed (Rejected { error; head = h })) ->
+      let* h = head h in
+      Ok (Hosted.Refused { head = Some h; refusal = Repositorys (line_of error) })
   (* At the tip refused, when read (the review of e3b1af8, R1): K-1 is
      then Same until the tip moves, as today's failed means. *)
   | Final (Failed (Refused_ours { error; tip } | Export_failed { error; tip })) ->
@@ -387,7 +387,14 @@ let refused ctx (v : Task_view.t) ~round (f : failure) =
   ignore
     (errors ctx "note"
        (C.As_host.post ctx.ws.poster ctx.ws.project (Entry.Task v.task.id) Note
-          (Printf.sprintf "**Push failed** for branch %s: %s" ref_ (bounded e))))
+          (Printf.sprintf "**Push failed** for branch %s: %s%s" ref_ (bounded e)
+             (match f with
+             (* The commit, not its ref, which later work moves; and whose
+                mirror, as the task may be another's by then (fkdqv3ck). *)
+             | Rejected { head; _ } ->
+                 Printf.sprintf "\n\nThe mirror of `%s`'s agent host keeps commit `%s` until it is pushed, or the task is cancelled."
+                   (Handle.to_string ctx.ws.me) head
+             | Refused_ours _ | Export_failed _ -> ""))))
 
 (* A failure that may pass (t56b6ag3): nothing recorded final, the
    pending state says since when and what a retry does, the mirror's
@@ -619,10 +626,6 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
       let round = round_of v in
       (* Into the mirror whatever the forge's backoff; pushed only once it
          allows (coalesce-52: an outage keeps no sandbox running). *)
-      (* The head a push tried, for a refusal to name (K-1 then settles it
-         until the branch moves; with none, K-5 would export it again at
-         every comparison). *)
-      let tried = ref sandbox_tip in
       (* Fenced: into the mirror unpushed, checked, then pushed. The
          pending ref read first, put back as it was on a refusal (F1). *)
       let through_fence () =
@@ -663,10 +666,7 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
                   refuse (fun () -> ctx.ws.log (Printf.sprintf "%s: FINDING: the bundle's head %s is neither %s nor one commit on it" id h' hs))
                 else if not turn_still then
                   refuse (fun () -> fence_log (Printf.sprintf "the root's mark moved past turn %d (a turn since the comparison)" n))
-                else if due ctx then begin
-                  tried := Some h';
-                  `Received (Code.push c ~ref_:branch ~head:h')
-                end
+                else if due ctx then `Received (Code.push c ~ref_:branch ~head:h')
                 else `Received received)
             | r -> `Received r))
       in
@@ -675,9 +675,10 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
       | `Received r ->
       match r with
       | Error (Refused e) -> refused ctx v ~round (Refused_ours { error = e; tip = sandbox_tip })
-      | Error (Rejected e) ->
+      (* At the head tried: K-1 then settles it until the branch moves. *)
+      | Error (Rejected { head; error }) ->
           reached ctx;
-          refused ctx v ~round (Rejected { error = e; tip = !tried })
+          refused ctx v ~round (Rejected { error; head })
       | Error (Not_in_mirror { error; cause }) -> pending ctx c v ~stage:(Pending.Sandbox cause) ~error ~cause:`Task
       | Error (In_mirror { head; error; tried }) ->
           pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried)
@@ -803,9 +804,9 @@ let push_pending t (decided : Task_view.t) head =
           match Code.push c ~ref_:(Code.Task_branch.of_task v.task.id) ~head with
           | Ok (sha, n) -> record ctx c v ~root ~sha ~n ~round ~left_out:""
           | Error (Refused e) -> refused ctx v ~round (Refused_ours { error = e; tip = Some head })
-          | Error (Rejected e) ->
+          | Error (Rejected { head; error }) ->
               reached ctx;
-              refused ctx v ~round (Rejected { error = e; tip = Some head })
+              refused ctx v ~round (Rejected { error; head })
           | Error (Not_in_mirror { error; cause }) -> pending ctx c v ~stage:(Pending.Sandbox cause) ~error ~cause:`Task
           | Error (In_mirror { head; error; tried }) ->
               pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried)
@@ -820,51 +821,60 @@ let forge t = if due t.ctx then `Answering else `Waited_for
 (* W-2's delay, as configured (push_retry's third: 20 minutes). *)
 let notice_after t = let _, _, n = t.ctx.retry in n
 
-(* xg1zbkm4: the mirror's pending refs no waiting push needs, deleted,
-   by the invariant in exporter.mli: only once its head is in another ref
-   of the mirror, or its task is cancelled or gone (a push that lands or is
-   refused deletes its own, Code.push). Never a ref that may be the last
-   copy of a live task's commits, whoever owns it now and whatever its
-   work says (coalesce-e8 on f5545b9b; S1's rule). *)
+(* xg1zbkm4: the refs the mirror holds work under, deleted by the invariant
+   in exporter.mli: only once its head is in another ref of the mirror, or its
+   task is cancelled or gone (a push that lands deletes its own, Code.push).
+   Never a ref that may be the last copy of a live task's commits, whoever
+   owns it now and whatever its work says (coalesce-e8 on f5545b9b; S1's
+   rule), a refused push's included (fkdqv3ck). *)
 let sweep_pending t =
   let ctx = t.ctx in
   match ctx.ws.code () with
   | None -> ()
   | Some c -> (
-      match Code.pending_refs c with
+      match Code.held_refs c with
       | Error e -> ctx.ws.log ("pending refs not listed: " ^ Log_text.shown ~max:1000 e)
       | Ok refs ->
           let views = ctx.ws.views () in
           let idx = Workstreams.index ~me:ctx.ws.me views in
-          List.iter
-            (fun (id, head) ->
-              (* A shortcut only, from the views: our own task waiting
-                 there, which W-1 pushes. The fresh read under the root's
-                 lock decides the rest. *)
-              let waiting_ours =
-                match Id.Map.find_opt id views with
-                | Some v -> Handle.equal v.task.owner ctx.ws.me && Task.status v.task <> Task.Cancelled && (match v.task.hosted.work with Waiting _ -> true | _ -> false)
-                | None -> false
+          (* A shortcut only, from the views: our own task waiting at its
+             pending ref, which W-1 pushes. A kept one waits for no push. *)
+          let waiting_ours id =
+            match Id.Map.find_opt id views with
+            | Some v -> Handle.equal v.task.owner ctx.ws.me && Task.status v.task <> Task.Cancelled && (match v.task.hosted.work with Waiting _ -> true | _ -> false)
+            | None -> false
+          in
+          let refs = List.filter (fun (id, held, _) -> not (held = Code.Pending && waiting_ours id)) refs in
+          let by_task = List.fold_left (fun m (id, held, head) -> Id.Map.update id (fun l -> Some ((held, head) :: Option.value l ~default:[])) m) Id.Map.empty refs in
+          Id.Map.iter
+            (fun id held ->
+              Eio.Mutex.use_ro (lock t (Sandbox_rules.root_of idx id)) @@ fun () ->
+              (* Read fresh under the root's lock, once for all its refs, and
+                 only if one needs it. *)
+              let ended =
+                lazy
+                  (match C.task ctx.ws.client ctx.ws.project id with
+                  | Ok v when Task.status v.task = Task.Cancelled -> Some "its task is cancelled"
+                  | Ok _ -> None
+                  | Error (C.Api { status = 404; _ }) -> Some "its task is gone"
+                  | Error _ -> None)
               in
-              if not waiting_ours then
-                Eio.Mutex.use_ro (lock t (Sandbox_rules.root_of idx id)) @@ fun () ->
-                let why =
-                  match Code.pending_contained c id ~head with
-                  | Ok true -> Some "its head is in another ref of the mirror"
-                  | Ok false | Error _ -> (
-                      match C.task ctx.ws.client ctx.ws.project id with
-                      | Ok v when Task.status v.task = Task.Cancelled -> Some "its task is cancelled"
-                      | Ok _ -> None
-                      | Error (C.Api { status = 404; _ }) -> Some "its task is gone"
-                      | Error _ -> None)
-                in
-                match why with
-                | None -> ()
-                | Some why -> (
-                    match Code.drop_pending c id ~head with
-                    | Ok () -> ctx.ws.log (Printf.sprintf "%s: its pending ref at %s dropped: %s" (Id.to_string id) head why)
-                    | Error e -> ctx.ws.log (Printf.sprintf "%s: its pending ref at %s not dropped: %s" (Id.to_string id) head (Log_text.shown ~max:1000 e))))
-            refs)
+              List.iter
+                (fun (held, head) ->
+                  let name = match held with Code.Pending -> "pending" | Kept -> "kept" in
+                  let why =
+                    match Code.held_elsewhere c id held ~head with
+                    | Ok true -> Some "its head is in another ref of the mirror"
+                    | Ok false | Error _ -> Lazy.force ended
+                  in
+                  match why with
+                  | None -> ()
+                  | Some why -> (
+                      match Code.drop_held c id held ~head with
+                      | Ok () -> ctx.ws.log (Printf.sprintf "%s: its %s ref at %s dropped: %s" (Id.to_string id) name head why)
+                      | Error e -> ctx.ws.log (Printf.sprintf "%s: its %s ref at %s not dropped: %s" (Id.to_string id) name head (Log_text.shown ~max:1000 e))))
+                held)
+            by_task)
 
 (* The export's own sayings (80f2dfbq, B2b-2a; cd446e07 §4), posted by the
    task rows before their told mark: [true] once posted.

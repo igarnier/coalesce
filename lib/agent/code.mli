@@ -99,23 +99,31 @@ val within : t -> head:string -> tip:string -> (bool, string) result
 
 (** Whether the mirror keeps [head] for [branch]'s push: its pending ref is
     at [head], or ahead of it (wjpjt1p1: an export stopped between its move
-    of the ref and its record). [Error] when git cannot tell. *)
+    of the ref and its record), or a [Kept] ref ({!held}) is. [Error] when git
+    cannot tell. *)
 val keeps : t -> Task_branch.t -> head:string -> (bool, string) result
 
-(** The mirror's pending refs (xg1zbkm4), each as its task and head; a
-    ref under [refs/coalesce-pending/] that names no task's branch is not
-    listed. *)
-val pending_refs : t -> ((Coalesce_core.Id.t * string) list, string) result
+(** How the mirror holds a task's work that the repository may not have, each
+    perhaps the last copy of it:
+    - [Pending], [refs/coalesce-pending/<branch>]: the head last taken from a
+      sandbox, its push not done, or refused;
+    - [Kept], [refs/coalesce-kept/<branch>/<head>]: one that the pending ref
+      left for a head without it, when no other ref had it (fkdqv3ck). *)
+type held = Pending | Kept
 
-(** Whether [head] is contained in another ref of the mirror: the task's
-    branch as fetched from the forge, or the base branch. A branch the
-    mirror lacks contains nothing; [Error] when git decides nothing (any
-    failure but [merge-base --is-ancestor]'s "no"). *)
-val pending_contained : t -> Coalesce_core.Id.t -> head:string -> (bool, string) result
+(** All of them (xg1zbkm4), each as its task and head; a ref there of another
+    form is not listed. *)
+val held_refs : t -> ((Coalesce_core.Id.t * held * string) list, string) result
 
-(** The task's pending ref deleted, only if it is still at [head]: one
-    rewritten since it was read is kept ([Error]). *)
-val drop_pending : t -> Coalesce_core.Id.t -> head:string -> (unit, string) result
+(** Whether another ref of the mirror has [head]: the task's branch as fetched
+    from the forge, the base branch, or, for a [Kept] one, the pending ref. A
+    branch the mirror lacks contains nothing; [Error] when git decides nothing
+    (any failure but [merge-base --is-ancestor]'s "no"). *)
+val held_elsewhere : t -> Coalesce_core.Id.t -> held -> head:string -> (bool, string) result
+
+(** That ref deleted, only if it is still at [head]: one rewritten since it was
+    read is kept ([Error]). *)
+val drop_held : t -> Coalesce_core.Id.t -> held -> head:string -> (unit, string) result
 
 (** Whether [s] is a commit's hex name: lowercase hex, 7 to 64
     characters (what the export writes in a task's link). *)
@@ -178,8 +186,9 @@ val import_branch :
       does not verify, carries other refs, or is not a fast-forward of what
       was pushed;
     - [Rejected]: the repository's (a status line "!" for the ref in
-      [git push --porcelain]). The mirror is fetched then, and the error says
-      whether others pushed to the branch (hwxkwtg1);
+      [git push --porcelain]), of [head], which the mirror goes on holding
+      ({!held}). The mirror is fetched then, and the error says whether others
+      pushed to the branch (hwxkwtg1);
     - [Not_in_mirror]: a failure that may pass before the mirror kept the
       work: exported again from the sandbox. [`Mirror]: the fetch from the
       bundle, the mirror's own git. [`Pushed_unknown]: it is not a
@@ -193,7 +202,8 @@ val import_branch :
     - [Not_over_pending]: the mirror keeps another head for the branch, not
       pushed yet ([pending], its pending ref), that the task's typed value
       says waits ([waiting]; a pending ref at any other head is stale and
-      overwritten: F3 of coalesce-e8's review of B2b-2's plan), which the
+      moved, what it leaves kept, {!held}: F3 of coalesce-e8's review of
+      B2b-2's plan), which the
       bundle's head does not contain (a rewrite of work exported but not pushed: 80f2dfbq,
       coalesce-e8's F2 on b9f6750). Nothing is moved: the waiting head
       stays, for {!push}.
@@ -201,7 +211,7 @@ val import_branch :
     the branch stays as it is. *)
 type failure =
   | Refused of string
-  | Rejected of string
+  | Rejected of { head : string; error : string }
   | Not_in_mirror of { error : string; cause : [ `Mirror | `Pushed_unknown ] }
   | In_mirror of { head : string; error : string; tried : bool }
   | Not_over_pending of { pending : string; error : string }
@@ -229,13 +239,15 @@ val parents : t -> string -> (string list, string) result
 (** Put [ref_]'s pending ref back to [was] (none: removed), only if it is
     still at [head] where a {!receive} moved it: a push the host decided
     against (80f2dfbq, B2b-1's fence), the mirror left as it was, the work
-    a waiting push names kept. *)
+    a waiting push names kept. [head], just taken from the sandbox and
+    recorded nowhere, is let go. *)
 val restore_pending : t -> Task_branch.t -> was:string option -> head:string -> unit
 
 (** Push [head] to [ref_] at the repository, not forced, if the mirror
     {!keeps} it (otherwise [Not_in_mirror]: the mirror was made again, or
-    lost it); kept until it is pushed or refused. A pending ref ahead of
-    [head] stays, whatever becomes of the push.
+    lost it); its pending ref goes once it is pushed, never for a refusal
+    (fkdqv3ck). A pending ref ahead of [head] stays, whatever becomes of the
+    push.
 
     Refused by the repository, it is fetched: if the task's branch or the base
     has [head] (an earlier push that landed, another's on top since), it is

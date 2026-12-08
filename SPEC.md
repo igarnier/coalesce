@@ -2012,6 +2012,7 @@ instruction to work on it; questions and answers go through the board
   | Input | Where | Bound | Constant |
   |---|---|---|---|
   | Permission requests in flight | host (ACP), per session the agent names, and per connection | 4 a session, 32 a connection; past either, answered `cancelled` at once (not allowed) | `Acp.max_permissions_in_flight`, `Acp.max_permissions_per_connection` |
+  | Work refused or rewritten before it was pushed | host (its mirror), per task | no number: one ref for each such head that nothing else has, as each may be the last copy; ended by its push, or the task's cancel (fkdqv3ck) | `Code.held` |
   | Open tool calls remembered, for the requests that only name one | host (ACP), per connection | 64, the one longest without news forgotten first; a title, and a command or input as shown, 16 KiB each: past it, only that it was too long; an id or a session's name over 256 bytes: not remembered | `Tool_calls.max_calls`, `Tool_calls.max_text`, `Tool_calls.max_id` |
   | Tool calls in flight | host (each session's tools server, over ACP or HTTP) | 8; past it, an MCP error at once | `Session_open.max_tool_calls` |
   | Messages from the relay, queued | host | 64 MiB (one message always admitted); past it the host reads nothing more from the relay, which keeps what is not acknowledged (the relay sends no pings, so none is missed) | `Attach.default_max_queued` |
@@ -3023,11 +3024,16 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     mirror): the typed work
     waits once the mirror keeps the work (under
     `refs/coalesce-pending/coalesce/<task>`, which the mirror's pruning
-    fetch leaves alone; deleted only when its push lands or is refused,
+    fetch leaves alone; deleted only when its push lands,
     its head is in another ref of the mirror (the task's branch, the
     base), or its task is cancelled or gone, by the host's sweep once a
     follow period: never while it may be the last copy of a live task's
-    commits, whoever owns the task, xg1zbkm4), since when it first waited; before it (the
+    commits, whoever owns the task, xg1zbkm4; a refusal deletes nothing, and
+    its note names the commit and whose host's mirror has it, fkdqv3ck. A
+    later export moves that ref: if its new head lacks the one left, and
+    neither the task's branch nor the base has it, that one is first kept as
+    `refs/coalesce-kept/coalesce/<task>/<commit>`, deleted by the same rule,
+    or once the pending ref has it), since when it first waited; before it (the
     mirror's own failure), the host keeps since when in memory, and says
     it once a run past the notice's delay (80f2dfbq B6a: the field
     `host.export_pending`, read for no decision since B2b-2a, no longer

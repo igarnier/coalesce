@@ -392,7 +392,7 @@ let import_branch t ~(import : branch:string -> ?start:string -> string -> (unit
     over the base branch. *)
 type failure =
   | Refused of string
-  | Rejected of string
+  | Rejected of { head : string; error : string }
   | Not_in_mirror of { error : string; cause : [ `Mirror | `Pushed_unknown ] }
   | In_mirror of { head : string; error : string; tried : bool }
   | Not_over_pending of { pending : string; error : string }
@@ -402,6 +402,11 @@ let not_in_mirror error = Not_in_mirror { error; cause = `Mirror }
 (* Where the mirror keeps a branch moved for a push not done yet: out of
    refs/heads, which [fetch] resets to the forge's and prunes. *)
 let pending_ref (ref_ : Task_branch.t) = "refs/coalesce-pending/" ^ (ref_ :> string)
+
+(* Where it keeps a head that the pending ref had to leave, and that no other
+   ref has (fkdqv3ck): under the head's own name, so that none replaces
+   another. *)
+let kept_prefix (ref_ : Task_branch.t) = "refs/coalesce-kept/" ^ (ref_ :> string) ^ "/"
 
 (* The head the mirror keeps for [ref_]'s push not done yet: [Ok None]
    only when its refs are listed and that one is not among them (L1 reads
@@ -434,18 +439,27 @@ let restore_pending t (ref_ : Task_branch.t) ~was ~head =
   | Some prev -> ignore (git t [ "update-ref"; "--end-of-options"; pending_ref ref_; prev; head ])
   | None -> ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending_ref ref_; head ])
 
-(* The pending refs, each with its task and head: one listing. A ref whose
-   name is not a task's branch is left out (and so left alone). *)
-let pending_refs t =
+type held = Pending | Kept
+
+let held_ref (ref_ : Task_branch.t) held ~head = match held with Pending -> pending_ref ref_ | Kept -> kept_prefix ref_ ^ head
+
+(* The refs the mirror holds work under, each with its task and head: one
+   listing. A ref of another form is left out (and so left alone). *)
+let held_refs t =
   locked t @@ fun () ->
-  let prefix = "refs/coalesce-pending/" in
-  let* out = git t [ "for-each-ref"; "--format=%(refname) %(objectname)"; "--end-of-options"; prefix ] in
+  let pending = "refs/coalesce-pending/" and kept = "refs/coalesce-kept/" in
+  let* out = git t [ "for-each-ref"; "--format=%(refname) %(objectname)"; "--end-of-options"; pending; kept ] in
+  let after prefix r = if String.starts_with ~prefix r then Some (String.sub r (String.length prefix) (String.length r - String.length prefix)) else None in
   Ok
     (List.filter_map
        (fun line ->
          match String.split_on_char ' ' (String.trim line) with
-         | [ r; h ] when String.starts_with ~prefix r && commit_name h ->
-             Option.map (fun id -> (id, h)) (Task_branch.task (String.sub r (String.length prefix) (String.length r - String.length prefix)))
+         | [ r; h ] when commit_name h -> (
+             match (after pending r, after kept r) with
+             | Some b, _ -> Option.map (fun id -> (id, Pending, h)) (Task_branch.task b)
+             | None, Some b when String.ends_with ~suffix:("/" ^ h) b ->
+                 Option.map (fun id -> (id, Kept, h)) (Task_branch.task (String.sub b 0 (String.length b - String.length h - 1)))
+             | None, _ -> None)
          | _ -> None)
        (String.split_on_char '\n' out))
 
@@ -475,9 +489,23 @@ let within t ~head ~tip =
       let* here = there head in
       if here then is_ancestor t ~ancestor:head ~descendant:tip else Ok false
 
-let keeps t (ref_ : Task_branch.t) ~head =
+let in_pending t (ref_ : Task_branch.t) ~head =
   let* p = pending_head t ref_ in
   match p with None -> Ok false | Some tip -> within t ~head ~tip
+
+(* Under a kept name too: the pending ref moved on, and the host stopped
+   before its record, which still waits at [head] (fkdqv3ck). *)
+let keeps t (ref_ : Task_branch.t) ~head =
+  let* pending = in_pending t ref_ ~head in
+  if pending then Ok true
+  else
+    let* out = git t [ "for-each-ref"; "--format=%(objectname)"; "--end-of-options"; kept_prefix ref_ ] in
+    List.fold_left
+      (fun acc tip ->
+        let* found = acc in
+        if found || tip = "" then Ok found else within t ~head ~tip)
+      (Ok false)
+      (List.map String.trim (String.split_on_char '\n' out))
 
 (* Whether [head] is in another ref of the mirror: the task's branch (as
    fetched from the forge) or the base. [merge-base --is-ancestor]: exit 0
@@ -493,13 +521,34 @@ let contained_unlocked t (ref_ : Task_branch.t) ~head =
   let* in_branch = in_ref ("refs/heads/" ^ (ref_ :> string)) in
   if in_branch then Ok true else in_ref ("refs/heads/" ^ t.branch)
 
-let pending_contained t id ~head = locked t @@ fun () -> contained_unlocked t (Task_branch.of_task id) ~head
-
-(* Its pending ref deleted, only if still at [head] (git's
-   compare-and-swap): one rewritten since it was read is kept. *)
-let drop_pending t id ~head =
+let held_elsewhere t id held ~head =
   locked t @@ fun () ->
-  Result.map ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending_ref (Task_branch.of_task id); head ])
+  let ref_ = Task_branch.of_task id in
+  let* there = contained_unlocked t ref_ ~head in
+  (* A kept head in the pending ref (put back there, or under new work). *)
+  match held with Kept when not there -> in_pending t ref_ ~head | Kept | Pending -> Ok there
+
+(* Only if still at [head] (git's compare-and-swap): one rewritten since it
+   was read is kept. *)
+let drop_held t id held ~head =
+  locked t @@ fun () ->
+  Result.map ignore (git t [ "update-ref"; "-d"; "--end-of-options"; held_ref (Task_branch.of_task id) held ~head; head ])
+
+(* The one way to new work under the pending ref (fkdqv3ck): the head it
+   leaves, which may be the last copy of it, is in the new one, in the task's
+   branch or in the base, or is kept under a name of its own first. If any of
+   that fails, nothing is moved. *)
+let move_pending t (ref_ : Task_branch.t) ~head =
+  let* was = pending_head t ref_ in
+  let* () =
+    match was with
+    | None -> Ok ()
+    | Some p ->
+        let* inside = within t ~head:p ~tip:head in
+        let* there = if inside then Ok true else contained_unlocked t ref_ ~head:p in
+        if there then Ok () else Result.map ignore (git t [ "update-ref"; "--end-of-options"; held_ref ref_ Kept ~head:p; p ])
+  in
+  Result.map ignore (git t [ "update-ref"; "--end-of-options"; pending_ref ref_; head ])
 
 (* The forge's refusal of [ref_], from git push --porcelain's status
    lines (kept in the error by [process_runner]): a line "!", tab, the
@@ -562,14 +611,15 @@ let push_unlocked t ~(ref_ : Task_branch.t) ~head =
               | Ok true ->
                   drop ();
                   Ok (head, count t head)
+              (* Not there: the pending ref stays, perhaps the last copy
+                 (fkdqv3ck); the host's sweep ends it. *)
               | Ok false ->
-                  drop ();
                   let others =
                     match tip ~branch:ref_ t with
                     | Ok tip when not (contains t ~ancestor:tip ~descendant:head) -> ". Others pushed to the branch. " ^ kept_pushed ref_ ~tip
                     | Ok _ | Error _ -> ""
                   in
-                  Error (Rejected ("the repository refused it: " ^ why ^ others))
+                  Error (Rejected { head; error = "the repository refused it: " ^ why ^ others })
               (* Where it is, not known: no refusal, which would be final. *)
               | Error e ->
                   Error
@@ -660,7 +710,8 @@ let receive ?(push = true) ?waiting t ~(ref_ : Task_branch.t) file =
        nothing moved: the waiting head is pushed as it is. *)
     (* Only the head the typed value says waits ([waiting]; F3 of the
        review of B2b-2's plan): a pending ref without it is stale (a
-       give-up, a lift, a value moved on), and may be overwritten. One
+       refusal, a give-up, a lift, a value moved on), and may be moved
+       ([move_pending] keeps what it leaves). One
        ahead of it keeps it too (wjpjt1p1: an export stopped before its
        record): the new head must contain the waiting one, not what
        nothing recorded. *)
@@ -690,7 +741,7 @@ let receive ?(push = true) ?waiting t ~(ref_ : Task_branch.t) file =
     in
     (* Kept for the push out of refs/heads (a fetch resets those), and
        only from the tip just compared. *)
-    let* _ = passing (git t [ "update-ref"; "--end-of-options"; pending_ref ref_; head ]) in
+    let* () = passing (move_pending t ref_ ~head) in
     Ok head
   in
   if push then push_unlocked t ~ref_ ~head

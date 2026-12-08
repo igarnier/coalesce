@@ -9866,7 +9866,24 @@ let test_sweep_pending () =
   let h_gone = unique gone in
   (* A ref that names no task: left alone. *)
   let _ = unique ~name:"refs/coalesce-pending/other/x" gone in
+  (* Heads the pending ref left (fkdqv3ck), by the same rule: the only one to
+     have its commit, our push waiting or not; in the pending ref; its task
+     cancelled; not under its own name, left alone. *)
+  let kept_ref id head = Printf.sprintf "refs/coalesce-kept/coalesce/%s/%s" (Id.to_string id) head in
+  let keep_at id name head = sh (Printf.sprintf "git -C %s update-ref %s %s" (q mirror) (kept_ref id name) head) in
+  let keep id head = keep_at id head head in
+  let is_kept id head = out (Printf.sprintf "git -C %s rev-parse -q --verify %s" (q mirror) (kept_ref id head)) = head in
+  let last = [ unique ~name:"refs/scratch/1" gone; unique ~name:"refs/scratch/2" gone ] in
+  List.iter (keep waiting) last;
+  keep waiting h_waiting;
+  keep given h_given;
+  keep cancelled h_cancelled;
+  keep_at other "x" h_other;
   E.sweep_pending ex;
+  Alcotest.(check (list bool)) "kept, nowhere else: there still, beside our waiting push" [ true; true ] (List.map (is_kept waiting) last);
+  Alcotest.(check (pair bool bool)) "kept, in the pending ref; its task cancelled: deleted" (false, false) (is_kept given h_given, is_kept cancelled h_cancelled);
+  Alcotest.(check bool) "the same beside our waiting push: deleted" false (is_kept waiting h_waiting);
+  Alcotest.(check string) "kept under another name: left alone" h_other (out (Printf.sprintf "git -C %s rev-parse -q --verify %s" (q mirror) (kept_ref other "x")));
   Alcotest.(check string) "another's, unique: kept" h_other (kept_at other);
   Alcotest.(check string) "not waiting, unique: kept" h_given (kept_at given);
   Alcotest.(check string) "waiting, ours: kept" h_waiting (kept_at waiting);
@@ -9880,7 +9897,6 @@ let test_sweep_pending () =
   Alcotest.(check bool) "said: in the base" true (said based "its head is in another ref");
   Alcotest.(check bool) "said: gone" true (said gone "its task is gone");
   Alcotest.(check bool) "nothing said of the kept" false (List.exists (fun id -> List.exists (fun l -> contains l (Id.to_string id ^ ": its pending ref")) !logged) [ other; given; waiting ]);
-  ignore h_cancelled;
   ignore h_gone;
   (* The waiting push goes on: W-1 still pushes it. *)
   (match Code.push code ~ref_:(Code.Task_branch.of_task waiting) ~head:h_waiting with
@@ -9888,10 +9904,29 @@ let test_sweep_pending () =
   | Error _ -> Alcotest.fail "the waiting push no longer pushes");
   (* Deleted only if still at the head listed: one rewritten since is kept. *)
   let h2 = unique given in
-  Alcotest.(check bool) "a rewritten ref: not dropped" true (Result.is_error (Code.drop_pending code given ~head:h_given));
+  Alcotest.(check bool) "a rewritten ref: not dropped" true (Result.is_error (Code.drop_held code given Pending ~head:h_given));
   Alcotest.(check string) "a rewritten ref: kept" h2 (kept_at given);
   (* Not contained, on a head over main with no branch of the task. *)
-  Alcotest.(check (result bool string)) "contained: not, no branch" (Ok false) (Code.pending_contained code given ~head:h2);
+  Alcotest.(check (result bool string)) "contained: not, no branch" (Ok false) (Code.held_elsewhere code given Pending ~head:h2);
+  (* Waiting in the mirror alone (its sandbox reset), and the repository
+     refuses it, another having pushed there (fkdqv3ck): said, with the commit
+     and whose mirror has it; there still, after a sweep too. *)
+  let alone = done_ "the last copy" in
+  let h = unique alone in
+  let typed h = Result.get_ok (Hosted.head_of_string h) in
+  ignore
+    (ok
+       (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" alone
+          [ Set_work { expected = Unknown; next = Waiting { head = typed h; round = None; since = Timestamp.of_string_exn "2026-12-01T00:00:00Z" } } ]));
+  let theirs = unique ~name:"refs/scratch/3" gone in
+  sh (Printf.sprintf "git -C %s push -q %s %s:refs/heads/coalesce/%s" (q work) (q origin) theirs (Id.to_string alone));
+  E.push_pending ex (Id.Map.find alone (views ())) (typed h);
+  Alcotest.(check bool) "refused, at its head" true
+    (match (ok (C.task admin "demo" alone)).task.hosted.work with Refused { head = Some h'; refusal = Repositorys _ } -> h' = typed h | _ -> false);
+  Alcotest.(check int) "said where it is" 1
+    (List.length (List.filter (fun (e : Entry.t) -> contains e.body "**Push failed**" && contains e.body (Printf.sprintf "The mirror of `bob`'s agent host keeps commit `%s`" h)) (ok (C.entries admin "demo" (Entry.Task alone)))));
+  E.sweep_pending ex;
+  Alcotest.(check string) "the last copy: kept" h (kept_at alone);
   Alcotest.(check (option string)) "Task_branch.task: a task's" (Some (Id.to_string given))
     (Option.map Id.to_string (Code.Task_branch.task (Code.Task_branch.of_task given)))
 
@@ -15916,7 +15951,7 @@ let test_code_receive_pushed_unknown () =
     | Error (Not_in_mirror { cause = `Pushed_unknown; error }) ->
         Alcotest.(check bool) ("why: " ^ error) true (contains error "what is pushed now is not known");
         "not known"
-    | Error (Not_in_mirror { cause = `Mirror; error }) | Error (Rejected error) | Error (In_mirror { error; _ }) | Error (Not_over_pending { error; _ }) -> error
+    | Error (Not_in_mirror { cause = `Mirror; error }) | Error (Rejected { error; _ }) | Error (In_mirror { error; _ }) | Error (Not_over_pending { error; _ }) -> error
   in
   let is what expected id = Alcotest.(check string) what expected (receive id) in
   fetched "first";
@@ -16013,6 +16048,72 @@ let test_code_push_landed () =
   Alcotest.(check string) "beside another's: refused" "refused" (push "beside");
   Alcotest.(check bool) "theirs in the mirror" true (mirror_theirs ())
 
+(* The mirror never lets go of the last copy of a task's work (fkdqv3ck): not
+   for a refusal, nor for a head without it. *)
+let test_code_last_copy () =
+  Eio.Switch.run @@ fun _ ->
+  let module Code = Coalesce_agent.Code in
+  let tmp = Filename.temp_dir "coalesce-code" "" in
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" and mirror = Filename.concat tmp "mirror.git" in
+  let commit msg = sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m %s" (q work) (q msg)) in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git init -q -b main %s" (q origin) (q work));
+  commit "init";
+  sh (Printf.sprintf "git -C %s push -q %s main" (q work) (q origin));
+  let no_kept = ref false in
+  let git argv =
+    if !no_kept && List.mem "update-ref" argv && List.exists (fun a -> String.starts_with ~prefix:"refs/coalesce-kept/" a) argv then Error "git update-ref: no space"
+    else Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~isolated:false argv
+  in
+  let c = match Code.mirror ~git ~dir:mirror ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  let id = Id.of_string_exn "aaaa0001" in
+  let ref_ = Code.Task_branch.of_task id in
+  let n = ref 0 in
+  (* A commit on [from], exported; its name, and what became of it. *)
+  let export ?(push = false) ?waiting from =
+    incr n;
+    sh (Printf.sprintf "git -C %s checkout -q -B coalesce/aaaa0001 %s" (q work) from);
+    commit (string_of_int !n);
+    let f = Filename.concat tmp (Printf.sprintf "%d.bundle" !n) in
+    sh (Printf.sprintf "git -C %s bundle create -q %s main..coalesce/aaaa0001" (q work) (q f));
+    let ic = Unix.open_process_in (Printf.sprintf "git -C %s rev-parse HEAD" (q work)) in
+    let head = String.trim (In_channel.input_all ic) in
+    ignore (Unix.close_process_in ic);
+    (head, Code.receive ~push ?waiting c ~ref_ f)
+  in
+  let taken what = function h, Error (Code.In_mirror { head; _ }) when h = head -> h | _ -> Alcotest.failf "%s: not taken" what in
+  let held () = match Code.held_refs c with Ok l -> List.sort compare (List.map (fun (_, k, h) -> ((match k with Code.Pending -> "pending" | Kept -> "kept"), h)) l) | Error e -> Alcotest.fail e in
+  let is what expected = Alcotest.(check (list (pair string string))) what (List.sort compare expected) (held ()) in
+  let hook = Filename.concat origin "hooks/pre-receive" in
+  Out_channel.with_open_bin hook (fun oc -> output_string oc "#!/bin/sh\nexit 1\n");
+  Unix.chmod hook 0o755;
+  let a, r = export ~push:true "main" in
+  Alcotest.(check bool) "refused, naming its head" true (match r with Error (Rejected { head; _ }) -> head = a | _ -> false);
+  is "refused: kept" [ ("pending", a) ];
+  (* A head without it, its name not written: nothing moved. *)
+  no_kept := true;
+  Alcotest.(check bool) "not kept: tried again" true (match export "main" with _, Error (Not_in_mirror _) -> true | _ -> false);
+  is "not kept: nothing moved" [ ("pending", a) ];
+  no_kept := false;
+  let b = taken "a head without it" (export "main") in
+  is "kept under its own name" [ ("pending", b); ("kept", a) ];
+  (* A head over it: nothing more to keep. *)
+  let b2 = taken "over it" (export b) in
+  is "over it: moved" [ ("pending", b2); ("kept", a) ];
+  (* Waiting at [b], the ref ahead at [b2]: a head over [b], without [b2]. *)
+  let b3 = taken "over the waiting head, not the ref" (export ~waiting:b b) in
+  is "the ref ahead: kept" [ ("pending", b3); ("kept", a); ("kept", b2) ];
+  (* A value still waiting at a kept head (stopped before its record): the
+     mirror keeps it, and pushes it. *)
+  Alcotest.(check (result bool string)) "kept: not lost" (Ok true) (Code.keeps c ref_ ~head:a);
+  Sys.remove hook;
+  Alcotest.(check bool) "pushed from its kept name" true (match Code.push c ~ref_ ~head:a with Ok (h, _) -> h = a | Error _ -> false);
+  is "the others stay" [ ("pending", b3); ("kept", a); ("kept", b2) ];
+  Alcotest.(check (list (result bool string))) "in another ref: the pushed one alone" [ Ok true; Ok false; Ok false ]
+    [ Code.held_elsewhere c id Kept ~head:a; Code.held_elsewhere c id Kept ~head:b2; Code.held_elsewhere c id Pending ~head:b3 ]
+
 let test_code_receive_refusals () =
   Eio.Switch.run @@ fun _ ->
   let env = env () in
@@ -16030,7 +16131,7 @@ let test_code_receive_refusals () =
   let git = Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false in
   let failure = function
     | Code.Refused e -> "refused: " ^ e
-    | Rejected e -> "rejected: " ^ e
+    | Rejected { error = e; _ } -> "rejected: " ^ e
     | Not_in_mirror { error; _ } -> "not in the mirror: " ^ error
     | In_mirror { head; error; tried } -> Printf.sprintf "in the mirror at %s (%s): %s" head (if tried then "tried" else "not tried") error
     | Not_over_pending { pending; error } -> Printf.sprintf "not over %s, waiting: %s" pending error
@@ -16098,17 +16199,17 @@ let test_code_receive_refusals () =
   Unix.chmod hook 0o755;
   commit "declined";
   (match Code.receive c ~ref_ (bundle "declined" "main..coalesce/aaaa0001") with
-  | Error (Code.Rejected e) ->
+  | Error (Code.Rejected { error = e; _ }) ->
       Alcotest.(check (pair bool bool)) ("the hook's refusal, not another's push: " ^ e) (true, false) (contains e "pre-receive hook declined", contains e "upstream/")
   | Ok _ -> Alcotest.fail "pushed past the hook"
   | Error f -> Alcotest.fail (failure f));
-  Alcotest.(check bool) "nothing kept for it" false (pending_kept ());
+  Alcotest.(check bool) "kept all the same (fkdqv3ck)" true (pending_kept ());
   Sys.remove hook;
   (* Someone else pushed the branch at the forge: not a fast-forward there. *)
   let other = Filename.concat tmp "other" in
   sh (Printf.sprintf "git clone -q %s %s && cd %s && git checkout -q coalesce/aaaa0001 && git -c user.name=o -c user.email=o@o commit -q --allow-empty -m theirs && git push -q origin coalesce/aaaa0001" (q origin) (q other) (q other));
   (match Code.receive c ~ref_ (bundle "declined2" "main..coalesce/aaaa0001") with
-  | Error (Code.Rejected e) ->
+  | Error (Code.Rejected { error = e; _ }) ->
       (* Theirs is in the mirror by then, to be given to the agent (hwxkwtg1). *)
       let theirs = pushed () in
       Alcotest.(check (result string string)) "theirs fetched" (Ok theirs) (Code.tip ~branch:ref_ c);
@@ -17427,7 +17528,7 @@ let () =
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
-          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "a problem said once it lasted (mrkr3h4j)" `Quick test_problem_waits; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "a task's path, checked (b7vre2z2)" `Quick test_local_workdir; Alcotest.test_case "a path refused, in a host (b7vre2z2)" `Quick test_host_workdir_refused; Alcotest.test_case "resumed by a local host (5ebk0g4g)" `Quick test_host_resume_not_known; Alcotest.test_case "a message after a permission (shmahnv3)" `Quick test_host_message_after_permission; Alcotest.test_case "a permission after completing (dncsnw0y)" `Quick test_host_permission_after_complete; Alcotest.test_case "the first prompt leads (bn0saf2x)" `Quick test_first_prompt_leads; Alcotest.test_case "the first prompt fails (bn0saf2x)" `Quick test_first_prompt_fails; Alcotest.test_case "a lead made as its prompt goes (rtfvdnq5)" `Quick test_led_after_gate; Alcotest.test_case "one lead for a prompt (rtfvdnq5)" `Quick test_led_once; Alcotest.test_case "the link ends in the opening (bn0saf2x)" `Quick test_link_ends_in_opening; Alcotest.test_case "feedback that fails in an earlier turn (bn0saf2x)" `Quick test_feedback_fails_in_turn; Alcotest.test_case "an earlier turn ends in the opening (bn0saf2x)" `Quick test_earlier_turn_ends_in_opening; Alcotest.test_case "feedback on a dead link (b33sn9wx)" `Quick test_feedback_on_dead_link; Alcotest.test_case "told to an ended session (b33sn9wx)" `Quick test_told_to_ended; Alcotest.test_case "ended while told in a turn (b33sn9wx)" `Quick test_ends_while_told_in_turn; Alcotest.test_case "an opening that takes long (416jscq6)" `Quick test_slow_opening; Alcotest.test_case "reassigned while being opened (416jscq6)" `Quick test_reassigned_in_opening; Alcotest.test_case "a subtask ready while being opened (416jscq6)" `Quick test_subtask_ready_in_opening; Alcotest.test_case "an opening that fails late (416jscq6)" `Quick test_opening_fails_late; Alcotest.test_case "a model never set (416jscq6)" `Quick test_model_never_set; Alcotest.test_case "ACP: no answer in time (416jscq6)" `Quick test_acp_silent; Alcotest.test_case "away and back (42dfjdsj)" `Quick test_away_and_back; Alcotest.test_case "assigned during a visit (42dfjdsj)" `Quick test_assigned_in_visit; Alcotest.test_case "ready below a visit (42dfjdsj)" `Quick test_ready_below_visit; Alcotest.test_case "a visit's task not read (42dfjdsj)" `Quick test_visit_not_read; Alcotest.test_case "reopened at its end (42dfjdsj)" `Quick test_reopened_at_end; Alcotest.test_case "a message at its end (42dfjdsj)" `Quick test_message_at_end; Alcotest.test_case "a late stop (42dfjdsj)" `Quick test_late_stop; Alcotest.test_case "ready with the stop (42dfjdsj)" `Quick test_ready_with_stop; Alcotest.test_case "one opening at a time (qehtqj3c)" `Quick test_host_one_opening; Alcotest.test_case "turned away, then woken (qehtqj3c)" `Quick test_host_opening_wakes; Alcotest.test_case "a reopened task's start held (qehtqj3c)" `Quick test_host_start_reopened; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "a rewrite, what is pushed not known" `Quick test_code_receive_pushed_unknown; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "pushed before, another's on top (ch9bsx2z)" `Quick test_code_push_landed; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the mirror's fetches back off" `Quick test_fetch_backoff; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
+          Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "a problem said once it lasted (mrkr3h4j)" `Quick test_problem_waits; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "a task's path, checked (b7vre2z2)" `Quick test_local_workdir; Alcotest.test_case "a path refused, in a host (b7vre2z2)" `Quick test_host_workdir_refused; Alcotest.test_case "resumed by a local host (5ebk0g4g)" `Quick test_host_resume_not_known; Alcotest.test_case "a message after a permission (shmahnv3)" `Quick test_host_message_after_permission; Alcotest.test_case "a permission after completing (dncsnw0y)" `Quick test_host_permission_after_complete; Alcotest.test_case "the first prompt leads (bn0saf2x)" `Quick test_first_prompt_leads; Alcotest.test_case "the first prompt fails (bn0saf2x)" `Quick test_first_prompt_fails; Alcotest.test_case "a lead made as its prompt goes (rtfvdnq5)" `Quick test_led_after_gate; Alcotest.test_case "one lead for a prompt (rtfvdnq5)" `Quick test_led_once; Alcotest.test_case "the link ends in the opening (bn0saf2x)" `Quick test_link_ends_in_opening; Alcotest.test_case "feedback that fails in an earlier turn (bn0saf2x)" `Quick test_feedback_fails_in_turn; Alcotest.test_case "an earlier turn ends in the opening (bn0saf2x)" `Quick test_earlier_turn_ends_in_opening; Alcotest.test_case "feedback on a dead link (b33sn9wx)" `Quick test_feedback_on_dead_link; Alcotest.test_case "told to an ended session (b33sn9wx)" `Quick test_told_to_ended; Alcotest.test_case "ended while told in a turn (b33sn9wx)" `Quick test_ends_while_told_in_turn; Alcotest.test_case "an opening that takes long (416jscq6)" `Quick test_slow_opening; Alcotest.test_case "reassigned while being opened (416jscq6)" `Quick test_reassigned_in_opening; Alcotest.test_case "a subtask ready while being opened (416jscq6)" `Quick test_subtask_ready_in_opening; Alcotest.test_case "an opening that fails late (416jscq6)" `Quick test_opening_fails_late; Alcotest.test_case "a model never set (416jscq6)" `Quick test_model_never_set; Alcotest.test_case "ACP: no answer in time (416jscq6)" `Quick test_acp_silent; Alcotest.test_case "away and back (42dfjdsj)" `Quick test_away_and_back; Alcotest.test_case "assigned during a visit (42dfjdsj)" `Quick test_assigned_in_visit; Alcotest.test_case "ready below a visit (42dfjdsj)" `Quick test_ready_below_visit; Alcotest.test_case "a visit's task not read (42dfjdsj)" `Quick test_visit_not_read; Alcotest.test_case "reopened at its end (42dfjdsj)" `Quick test_reopened_at_end; Alcotest.test_case "a message at its end (42dfjdsj)" `Quick test_message_at_end; Alcotest.test_case "a late stop (42dfjdsj)" `Quick test_late_stop; Alcotest.test_case "ready with the stop (42dfjdsj)" `Quick test_ready_with_stop; Alcotest.test_case "one opening at a time (qehtqj3c)" `Quick test_host_one_opening; Alcotest.test_case "turned away, then woken (qehtqj3c)" `Quick test_host_opening_wakes; Alcotest.test_case "a reopened task's start held (qehtqj3c)" `Quick test_host_start_reopened; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "a rewrite, what is pushed not known" `Quick test_code_receive_pushed_unknown; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "pushed before, another's on top (ch9bsx2z)" `Quick test_code_push_landed; Alcotest.test_case "the last copy of refused work (fkdqv3ck)" `Quick test_code_last_copy; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the mirror's fetches back off" `Quick test_fetch_backoff; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
       ( "host in sandboxes",
         [
           Alcotest.test_case "suspend, resume, permission, done" `Quick test_host_sandboxes;
