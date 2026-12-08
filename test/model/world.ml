@@ -716,6 +716,19 @@ module World (U : Under_test) = struct
     let told = (State.get w.state r).hosted.told in
     Hosted.Told.mem (Stray id) told || Hosted.Told.mem Strays_more told
 
+  (* A host's suspend or delete of [r]'s sandbox, its volume kept: only of
+     one that is there when the call comes (wfphqex5). A reset may have
+     destroyed it since the host decided; the control plane then has none to
+     suspend, and the host plans again in its next pass. "There" is by root,
+     not by which sandbox it was: control names a sandbox by its key, so the
+     call reaches one made again under that key too. *)
+  let put_away w p r state =
+    ignore
+      (call w p Delete (fun () ->
+           match Id.Map.find_opt r w.sandbox with
+           | Some (Live | Suspended | Ended) -> w.sandbox <- Id.Map.add r state w.sandbox
+           | Some Absent | None -> ()))
+
   let pass w p ~act =
     let me = w.principals.(p) in
     let unread0 = w.forces_unread in
@@ -791,8 +804,11 @@ module World (U : Under_test) = struct
             step ();
             ignore
               (call w p Create (fun () ->
-                   w.sandbox <- Id.Map.add r Live w.sandbox;
-                   w.resumed <- Id.Map.update r (fun n -> Some (1 + Option.value n ~default:0)) w.resumed))
+                   (* Still there to start, as [put_away]'s. *)
+                   if suspended () then begin
+                     w.sandbox <- Id.Map.add r Live w.sandbox;
+                     w.resumed <- Id.Map.update r (fun n -> Some (1 + Option.value n ~default:0)) w.resumed
+                   end))
           end;
           (* SH-2: the sweep leaves alone a slot its last verdict says so of. *)
           (* Read only when a make is wanted (B2b-2c: sweep_again reads the
@@ -1055,13 +1071,13 @@ module World (U : Under_test) = struct
             then begin
               step ();
               if wants N.Compare then w.released_dirty <- w.released_dirty + 1;
-              ignore (call w p Delete (fun () -> w.sandbox <- Id.Map.add r (if waits then Suspended else Absent) w.sandbox))
+              put_away w p r (if waits then Suspended else Absent)
             end
             (* Also after a start of it that failed above, where the host would
                hold it: its volume is kept either way. *)
             else if suspended () && own && not waits then begin
               step ();
-              ignore (call w p Delete (fun () -> w.sandbox <- Id.Map.add r Absent w.sandbox))
+              put_away w p r Absent
             end)
         seen;
       (* SH-1 by its own records, not its scope (plan 48e1b4f6): a running
@@ -1072,7 +1088,7 @@ module World (U : Under_test) = struct
       List.iter
         (fun r ->
           step ();
-          ignore (call w p Delete (fun () -> w.sandbox <- Id.Map.add r Absent w.sandbox)))
+          put_away w p r Absent)
         (Id.Map.fold
            (fun r sb acc ->
              if (sb = Live || sb = Suspended) && Id.Map.find_opt r w.made_by = Some p && (not (List.mem r roots)) && not (Id.Set.mem r w.turn) then r :: acc else acc)

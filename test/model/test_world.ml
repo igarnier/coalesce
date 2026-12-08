@@ -284,6 +284,18 @@ let test_forge_readers () =
   no_break "two owners, merged" w [ Complete 0; Turn_start 3; Commit (0, 1); Turn_end 0; Pass 0; Merge_and_delete 1 ];
   settles "P1, two owners, merged" w ~rounds:8
 
+(* A reset that destroys the sandbox between the host's decision to suspend
+   it and its call (wfphqex5; the deep run's seed 863366160, shrunk): there is
+   nothing to suspend, so no sandbox is left without its volume. *)
+let test_suspend_reset () =
+  let w = W.make [ (0, []) ] in
+  no_break "the run" w [ Turn_start 0; During_pass (0, 3, [ Reset 0 ]); Turn_end 0; Reset_stopped 0; Ask 0; Pass 0 ];
+  Alcotest.(check int) "the reset came in the pass" 1 w.W.resets;
+  Alcotest.(check bool) "no sandbox without its volume" true
+    (Id.Map.for_all (fun r (sb : W.sandbox) -> sb = Absent || Id.Map.mem r w.W.volumes) w.W.sandbox);
+  no_break "completed" w [ Complete 0 ];
+  settles "P1" w ~rounds:4
+
 (* A person's reset at every step of the collecting pass (5p984qpk). Among
    them, between the re-read and the destroy, which then finds nothing.
    Where the reset took the volume, the mark is open at its turn + 1: the
@@ -934,6 +946,7 @@ let () =
           Alcotest.test_case "merged, more work, the branch deleted (P-2)" `Quick test_merged_then_more ] );
       ( "the collection (1a)",
         [ Alcotest.test_case "a turn at every step of the collecting pass" `Quick test_collect_race;
+          Alcotest.test_case "a suspend, the sandbox reset meanwhile (wfphqex5)" `Quick test_suspend_reset;
           Alcotest.test_case "a reset at every step of the collecting pass (5p984qpk)" `Quick test_collect_reset;
           Alcotest.test_case "the forge read only with a reader (3czxy4ty)" `Quick test_forge_readers;
           Alcotest.test_case "two hosts on one slot: the hand-off, its maker collects" `Quick test_two_hosts_collect;
