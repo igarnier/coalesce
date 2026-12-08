@@ -9180,7 +9180,7 @@ let test_shadow_collect () =
       candidate = (fun ~root -> Sh.candidate shadow root);
       sweep = (fun () -> None) } in
   let collecting = S.collecting () in
-  let shadow_pass () = Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
+  let shadow_pass ?refuse () = Sh.pass ?refuse shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
   (* As the host: the shadow's pass (its verdicts: the collector's
      candidates), then the reconciler's. *)
   let pass () =
@@ -9293,6 +9293,58 @@ let test_shadow_collect () =
   ignore (ok (C.reopen admin "demo" h ~reason:"again"));
   pass ();
   Alcotest.(check bool) "resetting: left to reset" true (match mark h with Some s -> Hosted.resetting s | None -> false);
+  (* A reset whose destroy was done and its outcome not known, then the host
+     started before the reset is run again (n2epk78x): ended here as the
+     command does. A collection found gone is not: no word of a reset. *)
+  let vanish x =
+    fake.sandboxes <- List.remove_assoc (key x) fake.sandboxes;
+    fake.kept <- List.remove_assoc (key x) fake.kept
+  in
+  let with_session x = ignore (ok (C.As_host.update_hosted host "demo" x [ Hosted.Set_session (Some (Result.get_ok (Hosted.line_of_string "s-1"))) ])) in
+  let state x =
+    ( (ok (C.task bob_c "demo" x)).task.hosted.session <> None,
+      (match mark x with Some s -> Hosted.resetting s | None -> false),
+      List.length (entries_with admin x ~sub:"**Reset** by whoever runs bob's agent host") )
+  in
+  let state_is what x expected = Alcotest.(check (triple bool bool int)) (what ^ ": session, resetting, notes") expected (state x) in
+  let rs = exported "reset, its outcome not known" in
+  with_session rs;
+  let reset ?(force = false) () = Coalesce_agent.Sandbox_admin.reset ~client:bob_c ~control ~project:"demo" ~force ~log:ignore rs in
+  fake.answer_delete <- [ (504, `Gone) ];
+  (match reset ~force:true () with
+  | Error e -> Alcotest.(check bool) ("not known: " ^ e) true (contains e "a host that finds everything gone ends it too")
+  | Ok _ -> Alcotest.fail "reset, answered 504");
+  state_is "not known" rs (true, true, 0);
+  (* Its mark refused: the session first, the rest at the next pass. *)
+  shadow_pass ~refuse:(fun x us -> Id.equal x rs && List.exists (function Hosted.Collected _ -> true | _ -> false) us) ();
+  state_is "its mark refused" rs (false, true, 0);
+  shadow_pass ();
+  state_is "the host's pass" rs (false, false, 1);
+  Alcotest.(check bool) "  clean at 2" true (clean_at 2 rs);
+  shadow_pass ();
+  state_is "another pass" rs (false, false, 1);
+  (match reset () with
+  | Error e -> Alcotest.(check bool) ("run again after it: " ^ e) true (contains e "no sandbox or volume")
+  | Ok _ -> Alcotest.fail "nothing there, yet reset");
+  (* A session that can't be cleared (its task deleted since it was read): the
+     mark isn't written, nothing is said, for the next time. *)
+  let gone = create admin ~owner:bob "deleted since" in
+  with_session gone;
+  let members = [ ok (C.task bob_c "demo" gone) ] in
+  ignore (ok (C.delete_task admin "demo" gone));
+  let written = ref false in
+  let left =
+    Coalesce_agent.Reset_end.record ~client:bob_c ~project:"demo" ~me:bob ~root:rs ~members ~collected:(Some (fun () -> written := true; Ok ())) ~lost:""
+  in
+  Alcotest.(check (pair bool bool)) "a session not cleared: said, the mark not written" (true, false) (left <> [], !written);
+  state_is "  no note" rs (false, false, 1);
+  let cl = exported "collected, found gone" in
+  with_session cl;
+  ignore (ok (C.As_host.update_hosted host "demo" cl [ Collecting { turn = 1 } ]));
+  vanish cl;
+  shadow_pass ();
+  Alcotest.(check bool) "a collection found gone: recorded" true (clean_at 2 cl);
+  state_is "  no reset's end" cl (true, false, 0);
   (* B1b: the collector destroys only volumes of its own label and server
      (model 3.1's condition): another principal's and another server's,
      their slots read collectable, never. *)

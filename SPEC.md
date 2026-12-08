@@ -2203,7 +2203,9 @@ reconciler does the same when it writes the typed value (`shadow`).
     what is left, or, all found gone, records it, the sessions and the note
     as for any other. It is never given up: a read that fails, or a
     destroy answered 500 or a `4xx` (which says nothing of the first one),
-    leaves the mark. Another
+    leaves the mark. A host that finds everything gone before that (its pass,
+    SH-0b) ends the reset in the same way: the sessions forgotten first, then
+    the mark, then the note. Another
     server's sandbox, or an unlabelled one under a key not ours, is never
     reset; one made before the label under its own task's key is (the only
     way such a sandbox is destroyed), and the next is made with the label.

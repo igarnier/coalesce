@@ -571,9 +571,18 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
              destroy done and its record not (a stop between them): the
              one write of the collection the pass makes (the rest is the
              collector's). *)
-          (match (match N.collecting_at so with Some n -> Some n | None -> N.resetting_at so) with
-          | Some n when List.mem (N.Record (Hosted.Collected { turn = n })) (N.slot_needs so) ->
+          let gone n = List.mem (N.Record (Hosted.Collected { turn = n })) (N.slot_needs so) in
+          (match (N.collecting_at so, N.resetting_at so) with
+          | Some n, _ when gone n ->
               if write r [ Hosted.Collected { turn = n } ] then t.log (Printf.sprintf "shadow: %s: collected (its volume found gone)" (Id.to_string r))
+          (* A person's reset: ended as its command does (n2epk78x). *)
+          | None, Some n when gone n ->
+              let collected () = if write r [ Hosted.Collected { turn = n } ] then Ok () else Error "refused" in
+              let left =
+                Reset_end.record ~client ~project ~me ~root:r ~members:(List.map snd (Id.Map.bindings so.members)) ~collected:(Some collected)
+                  ~lost:Reset_end.begun_earlier
+              in
+              t.log (Printf.sprintf "shadow: %s: a reset's volumes found gone: %s" (Id.to_string r) (if left = [] then "recorded" else String.concat "; " left))
           | _ -> ());
           let mark_turn = match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with Some s -> s.turn | None -> 0 in
           (* The task rows of this host's own members here (80f2dfbq,

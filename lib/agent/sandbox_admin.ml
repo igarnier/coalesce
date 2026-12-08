@@ -229,7 +229,8 @@ let reset ?(before_mark = ignore) ?(renew_every = 100.) ~client ~control ~projec
          meanwhile. One left unfinished (a stop, or a destroy whose outcome is
          not known) is finished by the next reset, not judged again
          (n2epk78x): its loss was accepted when its mark was written, and no
-         turn has started since. It ends only with the volumes gone: an
+         turn has started since. It ends only with the volumes gone, by
+         the next reset or by a host that finds them so (Reset_end): an
          answer to a later destroy says nothing of the first. *)
       let mark = Option.bind (Id.Map.find_opt root views) (fun (v : Task_view.t) -> v.task.hosted.slot) in
       let earlier = match mark with Some s when Hosted.resetting s -> Some s.turn | _ -> None in
@@ -238,7 +239,7 @@ let reset ?(before_mark = ignore) ?(renew_every = 100.) ~client ~control ~projec
         | Ok _ -> Ok ()
         | Error e -> Error (Format.asprintf "%a" C.pp_error e)
       in
-      let again = "Until the reset is done, no turn starts in this workstream, and only this command ends that: run this again" in
+      let again = "Until the reset is done, no turn starts in this workstream: run this again (a host that finds everything gone ends it too)" in
       let refused why = Error (if earlier = None then why else why ^ ". An earlier reset is unfinished. " ^ again) in
       let ( let+ ) r f = match r with Ok x -> f x | Error why -> refused why in
       let+ records = list control ~labels:(labels ~project ~me ()) in
@@ -251,41 +252,16 @@ let reset ?(before_mark = ignore) ?(renew_every = 100.) ~client ~control ~projec
       let members =
         match List.assoc_opt root (Sandbox_rules.workstreams idx) with Some l -> l | None -> Option.to_list (Id.Map.find_opt root views)
       in
-      (* The volumes gone: recorded on the board. *)
+      (* The volumes gone: recorded on the board. What can't be is said, never a
+         failure of the command: the reset happened. *)
       let finish ~turn risk =
-        let unrecorded = ref [] in
-        (match turn with
-        | Some n -> (
-            match hosted [ Collected { turn = n } ] with
-            | Ok () -> ()
-            | Error e -> unrecorded := ("the mark's Collected (" ^ e ^ "); the host's next pass writes it") :: !unrecorded)
-        | None -> ());
-        (* The reset happened: what records it is said if it fails, never
-           a failure of the command (the person can write it by hand). *)
-        let note_failed what e = unrecorded := Format.asprintf "%s: %a" what C.pp_error e :: !unrecorded in
-        (* The sessions it recorded are in the deleted volumes. *)
-        List.iter
-          (fun (v : Task_view.t) ->
-            if v.task.hosted.session <> None then
-              match C.As_host.update_hosted (C.As_host.of_client client) project v.task.id [ Hosted.Set_session None ] with
-              | Ok _ -> ()
-              | Error e -> note_failed ("the session of " ^ Id.to_string v.task.id ^ " could not be cleared") e)
-          members;
         let lost =
-          if earlier <> None then " It was begun earlier and finished now: what the workspace held was not looked at again."
+          if earlier <> None then Reset_end.begun_earlier
           else if nothing_at_risk risk then ""
           else " Lost (forced): " ^ at_risk_to_string risk ^ "."
         in
-        (match
-           C.As_host.post (C.As_host.of_client client) project (Entry.Task root) Note
-             (Printf.sprintf
-                "**Reset** by whoever runs %s's agent host: this workstream's sandbox and its volumes are deleted, \
-                 the agent's session with them; the next sandbox starts from scratch.%s"
-                (Handle.to_string me) lost)
-         with
-        | Ok _ -> ()
-        | Error e -> note_failed ("the note on " ^ Id.to_string root ^ " could not be posted") e);
-        Ok (risk, List.rev !unrecorded)
+        let collected = Option.map (fun n () -> hosted [ Collected { turn = n } ]) turn in
+        Ok (risk, Reset_end.record ~client ~project ~me ~root ~members ~collected ~lost)
       in
       match (found, earlier) with
       | None, Some n ->
