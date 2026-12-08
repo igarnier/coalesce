@@ -7,9 +7,17 @@ module C = Coalesce_client.Client
 module N = Host_needs
 open Control_plane
 
+(* A pass's read of a sandbox's status. Only [Unread] is a read that failed: a
+   turn that lasts some passes, or a late mirror, uses up no try (qvrt4rt7). *)
+type status_read =
+  | Read of N.status
+  | In_turn  (** the control plane says busy: a turn, or a process it left *)
+  | Code_not_ready of string
+  | Unread of string
+  | Not_running
+
 (* A running sandbox whose status is not read: the passes in a row, whatever
-   the cause; and the reads that failed with the code ready, at the mark's
-   turn [at]. *)
+   the cause; and the reads that failed ([Unread]) at the mark's turn [at]. *)
 type unread = { passes : int; at : int; reads : int }
 
 type t = {
@@ -431,26 +439,26 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
      it has written its Turn after the mark was read, so this pass's
      Occupants and Compared at that mark's turn are stale. Busy true, not
      known (null: paused, http mode, a failed or unsettled read) or a
-     failed call: not compared ([Some why]). Its 404 on a sandbox a fresh
+     failed call: not compared ([Some] read). Its 404 on a sandbox a fresh
      listing still shows running: a control plane with no busy route,
      which stops the host ([No_busy_route]); not listed any more: gone
      since the listing, not compared. *)
   let busy_first (x : Control_plane.record) =
     match Control_plane.busy control x.id with
     | `Busy (Some false) -> None
-    | `Busy (Some true) -> Some "busy: a turn or a process running"
+    | `Busy (Some true) -> Some In_turn
     | `Busy None ->
         (* Said once: an http-mode sandbox (none made since B1b) is never
            compared while it runs. *)
         once t (Printf.sprintf "%s: busy not known (paused, http mode, or a read that did not settle): not compared" x.id);
-        Some "busy: the control plane cannot tell (paused, http mode, or a read that did not settle)"
-    | `Failed e -> Some ("busy: " ^ e)
+        Some (Unread "busy: the control plane cannot tell (paused, http mode, or a read that did not settle)")
+    | `Failed e -> Some (Unread ("busy: " ^ e))
     | `Not_found -> (
         match Control_plane.list control ~labels:[ (Control_plane.label_project, project) ] with
         | Ok rs when List.exists (fun (r : Control_plane.record) -> r.id = x.id && State.is_running r.state) rs ->
             raise (Control_plane.No_busy_route x.id)
-        | Ok _ -> Some "gone since the listing"
-        | Error e -> Some ("busy: a 404, then the listing: " ^ e))
+        | Ok _ -> Some (Unread "gone since the listing")
+        | Error e -> Some (Unread ("busy: a 404, then the listing: " ^ e)))
   in
   (* The collector's candidates: this pass's verdicts only. *)
   Hashtbl.reset t.collectable;
@@ -463,17 +471,17 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
   List.iter
     (fun r ->
       let key = Option.bind (record_of r) (fun x -> x.key) in
-      let status =
+      let status_read =
         match (record_of r, code) with
         | Some x, Mirror c when State.is_running x.state ->
-            if (match key with Some k -> List.mem k t.unknown | None -> false) then N.Not_known "turns not known since a start without the state file"
+            if (match key with Some k -> List.mem k t.unknown | None -> false) then Unread "turns not known since a start without the state file"
             else (
               match busy_first x with
-              | Some why -> N.Not_known why
+              | Some not_read -> not_read
               | None -> (
                   match git_status control x.id with
-                  | Error e -> N.Not_known ("git status: " ^ e)
-                  | Ok None -> N.Not_known "no git repository"
+                  | Error e -> Unread ("git status: " ^ e)
+                  | Ok None -> Unread "no git repository"
                   | Ok (Some g) -> (
                       (* A slot no task's rule gives any more (in the scope by its
                          volume): an earlier run's turn in it would be mapped to
@@ -494,19 +502,26 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
                         | Some N.Pushed when not fetched -> None
                         | r -> r
                       in
-                      match Status_read.of_git ~code:c ~turn_running ~copy_ref g with Ok st -> N.Seen st | Error e -> N.Not_known e)))
+                      match Status_read.of_git ~code:c ~turn_running ~copy_ref g with Ok st -> Read st | Error e -> Unread e)))
         (* A project with no repository: no task branch, nothing to
            export, nothing S1 keeps; a running sandbox reads as seen with
            no branches, its turn as known (80f2dfbq, B1a: unread, the slot
            was never compared and SH-1 kept it running for ever). *)
         | Some x, No_repository when State.is_running x.state ->
-            if (match key with Some k -> List.mem k t.unknown | None -> false) then N.Not_known "turns not known since a start without the state file"
+            if (match key with Some k -> List.mem k t.unknown | None -> false) then Unread "turns not known since a start without the state file"
             else (
               match busy_first x with
-              | Some why -> N.Not_known why
-              | None -> N.Seen { tips = Id.Map.empty; turn_running = busy r || (Id.Map.is_empty (by_rule r) && earlier_turn ()) })
-        | Some x, Not_ready why when State.is_running x.state -> N.Not_known why
-        | _ -> N.Not_asked
+              | Some not_read -> not_read
+              | None -> Read { tips = Id.Map.empty; turn_running = busy r || (Id.Map.is_empty (by_rule r) && earlier_turn ()) })
+        | Some x, Not_ready why when State.is_running x.state -> Code_not_ready why
+        | _ -> Not_running
+      in
+      let status =
+        match status_read with
+        | Read st -> N.Seen st
+        | In_turn -> N.Not_known "busy: a turn or a process running"
+        | Code_not_ready why | Unread why -> N.Not_known why
+        | Not_running -> N.Not_asked
       in
       (match status with N.Seen _ -> after_status r | _ -> ());
       match observe ~markless ~status r with
@@ -626,7 +641,7 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
              the way of. *)
           | N.Not_known why when record_of r <> None ->
               let u = Option.value (Hashtbl.find_opt t.unreadable r) ~default:{ passes = 0; at = mark_turn; reads = 0 } in
-              let failed = match code with Not_ready _ -> 0 | No_repository | Mirror _ -> 1 in
+              let failed = match status_read with Unread _ -> 1 | Read _ | In_turn | Code_not_ready _ | Not_running -> 0 in
               let n = u.passes + 1 in
               Hashtbl.replace t.unreadable r { passes = n; at = mark_turn; reads = ((if u.at = mark_turn then u.reads else 0) + failed) };
               if n >= reads_max then begin

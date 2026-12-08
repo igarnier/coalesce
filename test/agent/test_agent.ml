@@ -1929,7 +1929,8 @@ let test_shadow_source () =
    suspended (s), started again (R). The starts end:
    1. the mirror not ready: none, and the first pass with it ready starts it;
    2. its status refused: three reads a turn;
-   3. its status answered, in another run of the host: read once. *)
+   3. its status answered, in another run of the host: read once;
+   4. suspended after a turn of four passes, before any read: read once. *)
 let test_suspended_unread () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let workspaces = Filename.concat tmp "workspaces" in
@@ -1963,10 +1964,13 @@ let test_suspended_unread () =
   let down = ("suspended", `String "stop") :: List.map (function "state", _ -> ("state", `String "exited") | f -> f) running in
   let lines = ref [] in
   let host () = Sh.create ~file:None ~state_read:true ~log:(fun l -> lines := l :: !lines) in
+  let pass shadow code =
+    Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false)
+  in
   let trace shadow code n =
     String.concat ""
       (List.init n (fun _ ->
-           Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false);
+           pass shadow code;
            let suspended = is_suspended fake key in
            let turn = Option.map (fun (s : Hosted.slot) -> s.turn) (task admin a).task.hosted.slot in
            match (Sh.keep shadow ~root:a ~turn ~suspended, suspended) with
@@ -1993,8 +1997,20 @@ let test_suspended_unread () =
   (* 3. *)
   fake.refuse_status <- [];
   Alcotest.(check string) "answered: not started for this turn" "sss" (trace h ready 3);
+  let clean () = match (task admin a).task.hosted.slot with Some s -> not (Hosted.dirty s) | None -> false in
   Alcotest.(check string) "another run: read once" "RSssss" (trace (host ()) ready 6);
-  Alcotest.(check bool) "  its slot clean" true (match (task admin a).task.hosted.slot with Some s -> not (Hosted.dirty s) | None -> false)
+  Alcotest.(check bool) "  its slot clean" true (clean ());
+  (* 4. *)
+  let h = host () in
+  turn 3;
+  is running;
+  fake.busy <- [ (id, `Bool true) ];
+  for _ = 1 to 4 do pass h ready done;
+  Alcotest.(check bool) "a turn of four passes: not read" false (clean ());
+  fake.busy <- [];
+  is down;
+  Alcotest.(check string) "  then suspended: read once" "RSssss" (trace h ready 6);
+  Alcotest.(check bool) "  its slot clean" true (clean ())
 
 (* B1b (P1): the control plane's busy read, before the git status. A turn
    running at the busy read that ends just after it (the fake's answer
