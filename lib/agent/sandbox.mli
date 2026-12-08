@@ -137,8 +137,10 @@ end
     of the sandbox (default 10 minutes, 53fz0s4n). [start_waits]: the waits
     after resumes and creates that fail ({!Start_hold.create}, by default
     {!Start_hold.default_waits}); the end of one brings a pass. [cut_off]: once
-    asked, everything is suspended, and [run] returns. [collecting]: for a
-    caller that runs single passes
+    asked, everything is suspended, and [run] returns. [start_takes]: how
+    long a create or a resume without an answer may go on at the control plane
+    (default 10 minutes): so long, a cut-off counts it as one that may run.
+    [collecting]: for a caller that runs single passes
     and wants the memory kept across them (tests); a run otherwise keeps
     its own. Marks (model.md's A11; 80f2dfbq, 7b2a; always since B1a): a
     work sandbox that makes a new volume (none under its key) on a root
@@ -169,6 +171,7 @@ val run :
   ?wake:unit Eio.Stream.t ->
   ?current:(unit -> config) ->
   ?cut_off:Cut_off.request ->
+  ?start_takes:float ->
   sw:Eio.Switch.t ->
   clock:[> float Eio.Time.clock_ty ] Eio.Resource.t ->
   client:Coalesce_client.Client.t ->

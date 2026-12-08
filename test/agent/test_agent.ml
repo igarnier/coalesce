@@ -4905,7 +4905,7 @@ let test_cut_off () =
 
 (* The host's access gone (pxeh5qns): asked of the reconciler, which ends its
    pass and answers what is left. *)
-let with_cut_off ?suspend ?control:other ?(every = 0.2) ?(within = 20.) n f =
+let with_cut_off ?suspend ?control:other ?start_takes ?(every = 0.2) ?(within = 20.) n f =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control ?suspend @@ fun fake control ->
   Eio.Switch.run @@ fun sw ->
@@ -4914,9 +4914,9 @@ let with_cut_off ?suspend ?control:other ?(every = 0.2) ?(within = 20.) n f =
   let key t = "demo/" ^ Id.to_string t and id t = "abscind-demo-" ^ Id.to_string t in
   fake.busy <- List.map (fun t -> (id t, `Bool true)) tasks;
   let request = S.Cut_off.create ~every ~within () in
-  let control = match other with Some c -> c ~sw | None -> control in
+  let control = match other with Some c -> c ~sw ~base:(CP.base control) | None -> control in
   Eio.Fiber.fork_daemon ~sw (fun () ->
-      S.run ~cut_off:request ~log:quiet ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+      S.run ~cut_off:request ?start_takes ~log:quiet ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
       `Stop_daemon);
   let cut_off () =
     let since = Unix.gettimeofday () in
@@ -4971,6 +4971,26 @@ let test_cut_off_in_pass what () =
   Alcotest.(check bool) "the one started too, after its start" true
     (is_suspended fake (key started) && List.mem ("SUSPEND " ^ id started ^ " forced") fake.calls)
 
+(* A create that wasn't answered in time, and long over: its sandbox was listed,
+   and went with its task. Not waited for. *)
+let test_cut_off_old_start () =
+  let impatient ~sw ~base = CP.control ~deadline:0.5 ~sw ~net:(Eio.Stdenv.net (env ())) ~base ~token:"control-token" () in
+  with_cut_off ~control:impatient ~start_takes:3. 0 @@ fun ~admin ~question:_ ~fake ~tasks:_ ~key ~id:_ ~cut_off ->
+  let sent = ref 0. in
+  fake.on_put <-
+    (fun _ ->
+      sent := Unix.gettimeofday ();
+      Eio.Time.sleep (clock ()) 1.);
+  let a = create admin ~owner:bob "slow to make" in
+  eventually "made, its answer too late" (fun () -> List.mem_assoc (key a) fake.sandboxes);
+  ignore (ok (C.cancel admin "demo" a ~reason:"not needed"));
+  eventually "gone with its task" (fun () -> not (List.mem_assoc (key a) fake.sandboxes));
+  Eio.Time.sleep (clock ()) (Float.max 0. (!sent +. 3.2 -. Unix.gettimeofday ()));
+  Alcotest.(check int) "made once" 1 (List.length (List.filter (( = ) ("PUT " ^ key a)) fake.calls));
+  let l, took = cut_off () in
+  Alcotest.check left "nothing left" { listed = true; may_run = []; not_ours = [] } l;
+  Alcotest.(check bool) (Printf.sprintf "at once: %.1f s" took) true (took < 5.)
+
 (* Not stoppable from here: said, and not waited for. The listing that never
    answers: nothing is known. *)
 let test_cut_off_left () =
@@ -4984,7 +5004,7 @@ let test_cut_off_left () =
    let l, took = cut_off () in
    Alcotest.check left "not ours by its label" { listed = true; may_run = []; not_ours = List.map id tasks } l;
    Alcotest.(check bool) "not waited for" true (took < 10.));
-  let nowhere ~sw = CP.control ~sw ~net:(Eio.Stdenv.net (env ())) ~base:"http://127.0.0.1:1/" ~token:"x" () in
+  let nowhere ~sw ~base:_ = CP.control ~sw ~net:(Eio.Stdenv.net (env ())) ~base:"http://127.0.0.1:1/" ~token:"x" () in
   with_cut_off ~control:nowhere ~within:1. 1 @@ fun ~admin:_ ~question:_ ~fake:_ ~tasks:_ ~key:_ ~id:_ ~cut_off ->
   Alcotest.check left "never listed" { listed = false; may_run = []; not_ours = [] } (fst (cut_off ()))
 
@@ -17783,6 +17803,7 @@ let () =
           Alcotest.test_case "cut off: in a create (pxeh5qns)" `Quick (test_cut_off_in_pass `Create);
           Alcotest.test_case "cut off: in a resume (pxeh5qns)" `Quick (test_cut_off_in_pass `Resume);
           Alcotest.test_case "cut off: what is left (pxeh5qns)" `Quick test_cut_off_left;
+          Alcotest.test_case "cut off: an old start (pxeh5qns)" `Quick test_cut_off_old_start;
           Alcotest.test_case "cut off in a turn: a whole host (pxeh5qns)" `Quick test_host_cut_off_in_turn;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;

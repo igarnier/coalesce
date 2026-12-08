@@ -172,7 +172,8 @@ Principals belong to the server, not to a project. A principal has:
   revoked or its principal disabled (401 on its inbox), the host ends the pass
   it is in, does this, and then stops (pxeh5qns): once nothing may run any
   more, or after 5 minutes of trying each again every 5 seconds. A create or a
-  resume without an answer may go on at the control plane: its sandbox is
+  resume without an answer may go on at the control plane for some time (10
+  minutes are counted): its sandbox is
   suspended too, though it reads as suspended or isn't listed yet. Its log says
   which sandboxes may still run, as the board refuses it.
 

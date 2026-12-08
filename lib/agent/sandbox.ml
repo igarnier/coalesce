@@ -118,10 +118,11 @@ type t = {
   code : unit -> bool;
       (** the project has code the host pushes: a done task's sandbox stays
           until its work is exported *)
-  unanswered : ([ `Create of string | `Resume of string ], unit) Hashtbl.t;
+  unanswered : ([ `Create of string | `Resume of string ], float) Hashtbl.t;
       (** the creates (by key) and resumes (by id) without an answer, yet or at
-          all: the control plane may go on with them, whatever the record says
-          (pxeh5qns) *)
+          all, and when they were sent: the control plane may go on with them,
+          whatever the record says (pxeh5qns), for [start_takes] *)
+  start_takes : float;  (** longer than the control plane needs for a start *)
   mutable refused : string option;
       (** why nothing is created any more: a sandbox came with open egress,
           which the control plane had not announced *)
@@ -470,10 +471,14 @@ let refuse t (v : Task_view.t) why =
     set_field t v (Some Refused)
   end
 
+(* Over, done or not: the listing says what there is. *)
+let drop_old_starts t = Hashtbl.filter_map_inplace (fun _ sent -> if t.now () -. sent < t.start_takes then Some sent else None) t.unanswered
+
 (* A create or a resume: without an answer until it has one. Ended with its
-   pass, or not answered in time, it stays so. *)
+   pass, or not answered in time, it stays so for [start_takes]. *)
 let starting t what f =
-  Hashtbl.replace t.unanswered what ();
+  drop_old_starts t;
+  Hashtbl.replace t.unanswered what (t.now ());
   let answer = f () in
   (match answer with Error (Not_answered _) -> () | Ok _ | Error (Start_failed _ | Start_refused _) -> Hashtbl.remove t.unanswered what);
   answer
@@ -1288,6 +1293,7 @@ module Cut_off = struct
   let asked c = Eio.Promise.await c.asked
 
   let serve ~clock t c =
+    drop_old_starts t;
     let left = ref { listed = false; may_run = []; not_ours = [] } in
     let requests = Eio.Semaphore.make cut_off_at_once in
     let request f =
@@ -1342,7 +1348,7 @@ module Cut_off = struct
           let running = running l in
           let unlisted =
             Hashtbl.fold
-              (fun what () keys ->
+              (fun what _ keys ->
                 match what with `Create key when not (List.exists (fun (r : record) -> r.key = Some key) l) -> key :: keys | _ -> keys)
               t.unanswered []
           in
@@ -1815,7 +1821,7 @@ let default_log = Log_text.sink ~prefix:"coalesce agent sandboxes: "
 (* [collecting]: the memory of collectable volumes, for a caller that runs
    single passes ([once]) and wants it kept across them (tests); a run
    otherwise keeps its own. *)
-let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?info_outage ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?(code_in = fun ~root:_ _ -> Seed_hold.Not_known) ?(held_said = 600.) ?(start_waits = Start_hold.default_waits) ?push ?wake ?current ?cut_off ~sw ~clock ~client ~control config =
+let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?info_outage ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?(code_in = fun ~root:_ _ -> Seed_hold.Not_known) ?(held_said = 600.) ?(start_waits = Start_hold.default_waits) ?push ?wake ?current ?cut_off ?(start_takes = 600.) ~sw ~clock ~client ~control config =
   let collecting = match collecting with Some c -> c | None -> new_collecting () in
   let me =
     match C.whoami client with
@@ -1837,7 +1843,7 @@ let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
   let acts_on_problems = recreates <> None in
   let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
-  let t = { now = (fun () -> Eio.Time.now clock); config; server; client; poster; control; me; busy; attached; code; push; unanswered = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; starts = Start_hold.create ~now:(fun () -> Eio.Time.now clock) ~waits:start_waits; again = false; acts_on_problems; sizes = Sizes.default; sizes_error = None; code_in; held_said; visit_said = (match visit_said with Some v -> v | None -> Hashtbl.create 4); info_outage = (match info_outage with Some o -> o | None -> info_outage_create ()); log; gate } in
+  let t = { now = (fun () -> Eio.Time.now clock); config; server; client; poster; control; me; busy; attached; code; push; unanswered = Hashtbl.create 4; start_takes; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; starts = Start_hold.create ~now:(fun () -> Eio.Time.now clock) ~waits:start_waits; again = false; acts_on_problems; sizes = Sizes.default; sizes_error = None; code_in; held_said; visit_said = (match visit_said with Some v -> v | None -> Hashtbl.create 4); info_outage = (match info_outage with Some o -> o | None -> info_outage_create ()); log; gate } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up
