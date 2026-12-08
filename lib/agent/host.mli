@@ -106,7 +106,8 @@ val agent_lines : ?prefix:string -> (string -> unit) -> string -> unit
     [held_wait]: the wait between two attaches to a sandbox whose code
     cannot be given, the first and the longest (default 15 s and 5 minutes,
     53fz0s4n, {!Seed_hold.create}); [held_said]: how long that lasts before
-    it is said on the board (default 10 minutes). *)
+    it is said on the board (default 10 minutes). [start_waits]: the waits
+    after a sandbox's failed starts ({!Sandbox.run}). *)
 val run :
   ?log:(string -> unit) ->
   ?lease_ttl:int ->
@@ -123,6 +124,7 @@ val run :
   ?retry_every:float ->
   ?held_wait:float * float ->
   ?held_said:float ->
+  ?start_waits:float list ->
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Resource.t ->
   fs:[> Eio.Fs.dir_ty ] Eio.Path.t ->

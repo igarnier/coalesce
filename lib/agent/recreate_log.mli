@@ -25,7 +25,7 @@ val period : float
 
 (** The recreates a cause may have within a window (x8bmhnqy: one rule for
     every cause): a problem or an egress, 1; a crash (an exit while wanted
-    running), 3. *)
+    running, or resumes that kept failing: 6qbky6sc), 3. *)
 val budget : cause -> int
 
 (** Whether [sandbox] may be recreated for [cause] now: no entry, its

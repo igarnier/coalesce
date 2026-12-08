@@ -137,6 +137,8 @@ type t = {
           has held (a volume is destroyed only once it held [hold] seconds,
           over two passes at least); in memory *)
   recreates : Recreate_log.t;  (** the recreates for problems, across runs (w22czbnj) *)
+  starts : Sandbox_rules.slot Start_hold.t;  (** the resumes and creates that failed (6qbky6sc) *)
+  mutable again : bool;  (** a pass is wanted right after this one *)
   mutable sizes : Sizes.t;  (** the server's, read at each pass (vebfwbj9) *)
   mutable sizes_error : string option;  (** the last error reading them, said once *)
   acts_on_problems : bool;
@@ -469,6 +471,7 @@ let refuse t (v : Task_view.t) why =
    are the root's, its notes and fields go to [v], a member. *)
 let create t ?root ?(holders = []) ~(purpose : Sandbox_rules.purpose) (v : Task_view.t) =
   let id = Option.value root ~default:v.task.id in
+  let slot = { Sandbox_rules.purpose; task = id } in
   (* Its key and labels from its purpose (the slot's, twfe5hap row 11),
      never from whether the task is one it visits. *)
   let visit =
@@ -496,12 +499,19 @@ let create t ?root ?(holders = []) ~(purpose : Sandbox_rules.purpose) (v : Task_
   in
   let note t task body = if Handle.equal v.task.owner t.me then note t task body else t.log (Id.to_string task ^ ": " ^ body) in
   match put t.control ~key spec with
-  | Error e ->
+  | Error error ->
+      let e = start_error error in
       t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
+      (* Tried again after a wait (6qbky6sc), except one refused as asked,
+         which starts nothing: a corrected profile is taken at once. *)
+      (match error with
+      | Start_failed e -> ignore (Start_hold.failed t.starts slot Create ~counted:true e)
+      | Not_answered e -> ignore (Start_hold.failed t.starts slot Create ~counted:false e)
+      | Start_refused _ -> ());
       (* Said on the task, once (not at each retry): e.g. an agent kind or
          image the control plane does not know. *)
       if not (said_state v Failed) then begin
-        note t v.task.id ("**Sandbox creation failed:** " ^ e ^ ". The host retries; check the agent's profile.");
+        note t v.task.id ("**Sandbox creation failed:** " ^ e ^ ". The host tries again, every 5 minutes at most; check the agent's profile and its image.");
         mark_state t v Failed
       end;
       set_field t v (Some Failed)
@@ -762,7 +772,7 @@ let execute t idx = function
          between the deletion and the creation does not recreate again
          past its budget, and the deletion holds what takes it back. *)
       let cause : Recreate_log.cause =
-        match why with Stopped -> Crashed | Problem k -> Problem k | Egress_not_accepted -> Egress_not_accepted
+        match why with Stopped | Resume_failed -> Crashed | Problem k -> Problem k | Egress_not_accepted -> Egress_not_accepted
       in
       let recorded = Recreate_log.recreated t.recreates ~sandbox:(sandbox_name r) cause ~at:(Unix.gettimeofday ()) in
       (match why with
@@ -772,6 +782,15 @@ let execute t idx = function
             (Printf.sprintf "**Sandbox ended by itself** (%s, %s: %s); recreating it on its volumes (%d of %d within the hour)."
                (Control_plane.State.to_string r.state) (Control_plane.Exit_status.describe r.exit_status) r.detail count
                (Recreate_log.budget Crashed))
+      | Resume_failed ->
+          let start = Start_hold.Resume { made = r.created } in
+          let count = match Recreate_log.find t.recreates ~sandbox:(sandbox_name r) Crashed with Some e -> e.count | None -> 1 in
+          note t task
+            (Printf.sprintf
+               "**Sandbox not resumed** (%d tries in a row; the last: %s); recreating it on its volumes, from its image as it is now (%d of %d within the hour)."
+               (Start_hold.failures t.starts slot start)
+               (Option.value (Start_hold.why t.starts slot start) ~default:"not known")
+               count (Recreate_log.budget Crashed))
       | Egress_not_accepted ->
           note t task
             (Printf.sprintf
@@ -797,7 +816,8 @@ let execute t idx = function
       | Ok () ->
           t.log
             (Printf.sprintf "%s: %s, recreating" r.id
-               (match why with Stopped -> "stopped" | Problem k -> kind_name k | Egress_not_accepted -> "egress not accepted"));
+               (match why with Stopped -> "stopped" | Resume_failed -> "its resumes failed" | Problem k -> kind_name k | Egress_not_accepted -> "egress not accepted"));
+          Start_hold.recreating t.starts slot ~made:r.created;
           make t idx slot
       | Error e -> (
           t.log (Printf.sprintf "%s: not recreated, its deletion failed: %s" r.id e);
@@ -855,9 +875,14 @@ let execute t idx = function
                     (kind_name k) (problem_message r k) (Timestamp.to_string (Timestamp.of_unix_seconds e.at)) recreate_period_text )
             | Crashed ->
                 ( "**Sandbox left down**",
+                  let last =
+                    match Start_hold.why t.starts slot (Resume { made = r.created }) with
+                    | Some why -> "not resumed: " ^ why
+                    | None -> Control_plane.Exit_status.describe r.exit_status ^ ": " ^ r.detail
+                  in
                   Printf.sprintf
-                    "(ended by itself %d times within the hour, the last %s: %s): not recreated before %s. To look at: the image, the agent, the sandbox's log on the control plane. Once the cause is fixed, wait: it is recreated then, on its volumes; or, to try at once, `coalesce agent reset TASK`, which destroys its volumes (push its work first). Said once while it keeps ending so."
-                    e.count (Control_plane.Exit_status.describe r.exit_status) r.detail
+                    "(ended by itself, or not resumed, %d times within the hour; the last, %s): not recreated before %s. To look at: the image, the agent, the sandbox's log on the control plane. Once the cause is fixed, wait: it is recreated then, on its volumes; or, to try at once, `coalesce agent reset TASK`, which destroys its volumes (push its work first). Said once while it goes on so."
+                    e.count last
                     (Timestamp.to_string (Timestamp.of_unix_seconds (e.at +. Recreate_log.period))) )
             (* Not issued by the plan (egress has Refuse_egress Again); the
                type allows it, the text is there for it. *)
@@ -896,7 +921,27 @@ let execute t idx = function
       | Ok () ->
           t.log (Printf.sprintf "%s: resumed" r.id);
           if slot.purpose = Work then Option.iter (fun v -> set_field t v (Some Running)) (Workstreams.carrier idx task)
-      | Error e -> t.log (Printf.sprintf "%s: resume: %s" r.id e))
+      | Error error ->
+          let e = start_error error in
+          let counted = match error with Start_failed _ -> true | Start_refused _ | Not_answered _ -> false in
+          let count = Start_hold.failed t.starts slot (Resume { made = r.created }) ~counted e in
+          t.log (Printf.sprintf "%s: resume: %s (%d failed in a row)" r.id e count);
+          (* Recreated now, if it can be: not after a wait. *)
+          if counted && count = Start_hold.max_resumes then t.again <- true;
+          (* Tried again after so many: it can't be recreated (the plan's
+             rule). Said once, across runs: its told mark. *)
+          if count > Start_hold.max_resumes && slot.purpose = Work then
+            Option.iter
+              (fun (v : Task_view.t) ->
+                if Handle.equal v.task.owner t.me && not (said_state v Failed) then begin
+                  note t v.task.id
+                    (Printf.sprintf
+                       "**Sandbox not resumed** (%d tries in a row; the last: %s). It can't be recreated now, so the host tries again every 5 minutes. To look at: the sandbox's log on the control plane, its image, the agent."
+                       count e);
+                  mark_state t v Failed
+                end;
+                set_field t v (Some Failed))
+              (Workstreams.carrier idx task))
   | Remove o -> (
       (* Cleared only once the deletion is done (1dqpgk8y): one refused
          leaves the sandbox there, and the field with it. *)
@@ -1383,6 +1428,18 @@ let say_left_alone t records =
       end)
     records
 
+(* The starts that failed, against the listing (6qbky6sc): forgotten once the
+   sandbox runs (an answer may have been lost), is no longer wanted, is gone
+   (a person's reset: the next one made at once), or is another. *)
+let settle_starts t ~tasks records =
+  Start_hold.keep t.starts (fun slot start ->
+      List.assoc_opt slot tasks = Some Running
+      &&
+      match (start, List.find_opt (fun r -> Sandbox_rules.slot_of r = Some slot) records) with
+      | Create, None -> true
+      | Resume { made }, Some r -> Option.equal String.equal made r.created && r.suspended <> None
+      | Create, Some _ | Resume _, None -> false)
+
 (* Acted (pure): the tasks the plan acts on: no volume of theirs is
    collected in the same pass. By task, not slot (twfe5hap, row 11): an
    action on one of a task's sandboxes keeps the volumes of all of them
@@ -1536,6 +1593,10 @@ let after t idx ~reassigned ~refused ~tasks ~acted records =
           | Some c when not (Id.Set.mem root acted) -> (
               match (Host_fields.Sandbox_state.get c, record_field rec_) with
               | (None | Some (Running | Suspended)), (Some _ as want) when not (Host_fields.Sandbox_state.is c want) -> set_field t c want
+              (* A start that failed, over: it runs, or is suspended and no
+                 longer wanted running (6qbky6sc). *)
+              | Some Failed, (Some state as now) when List.assoc_opt (Sandbox_rules.work root) tasks = Some (if state = Running then Running else Suspended) ->
+                  set_field t c now
               | _ -> ())
           | _ -> ())
       | _ -> ())
@@ -1606,7 +1667,9 @@ let pass ?(dry_run = false) t =
          across runs: [t.acts_on_problems]); a dry run says what it would
          do. *)
       let problems = if t.acts_on_problems || dry_run then Some (problems_rules t) else None in
-      let actions = plan ?problems ~can_create:(refused = None) ~tasks:d.tasks classified in
+      settle_starts t ~tasks:d.tasks records;
+      let starts = { Sandbox_rules.waits = Start_hold.waits t.starts; failures = Start_hold.failures t.starts } in
+      let actions = plan ?problems ~starts ~can_create:(refused = None) ~tasks:d.tasks classified in
       let acted = acted actions in
       if dry_run then begin
         Option.iter (fun why -> t.log ("creating nothing: " ^ why)) refused;
@@ -1630,7 +1693,7 @@ let default_log = Log_text.sink ~prefix:"coalesce agent sandboxes: "
 (* [collecting]: the memory of collectable volumes, for a caller that runs
    single passes ([once]) and wants it kept across them (tests); a run
    otherwise keeps its own. *)
-let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?info_outage ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?(code_in = fun ~root:_ _ -> Seed_hold.Not_known) ?(held_said = 600.) ?push ?wake ?current ~sw ~clock ~client ~control config =
+let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?info_outage ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?(code_in = fun ~root:_ _ -> Seed_hold.Not_known) ?(held_said = 600.) ?(start_waits = Start_hold.default_waits) ?push ?wake ?current ~sw ~clock ~client ~control config =
   let collecting = match collecting with Some c -> c | None -> new_collecting () in
   let me =
     match C.whoami client with
@@ -1652,7 +1715,7 @@ let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
   let acts_on_problems = recreates <> None in
   let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
-  let t = { now = (fun () -> Eio.Time.now clock); config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; acts_on_problems; sizes = Sizes.default; sizes_error = None; code_in; held_said; visit_said = (match visit_said with Some v -> v | None -> Hashtbl.create 4); info_outage = (match info_outage with Some o -> o | None -> info_outage_create ()); log; gate } in
+  let t = { now = (fun () -> Eio.Time.now clock); config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; starts = Start_hold.create ~now:(fun () -> Eio.Time.now clock) ~waits:start_waits; again = false; acts_on_problems; sizes = Sizes.default; sizes_error = None; code_in; held_said; visit_said = (match visit_said with Some v -> v | None -> Hashtbl.create 4); info_outage = (match info_outage with Some o -> o | None -> info_outage_create ()); log; gate } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up
@@ -1711,7 +1774,14 @@ let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?
        with
       | Eio.Cancel.Cancelled _ as e -> raise e
       | e -> log ("a pass failed: " ^ Printexc.to_string e));
-      Eio.Stream.take wake;
+      (* The next one: at once if this one asks for it, else at a poke, or
+         when a failed start may be tried again (6qbky6sc). *)
+      if t.again then t.again <- false
+      else begin
+        match Start_hold.next t.starts with
+        | None -> Eio.Stream.take wake
+        | Some wait -> Eio.Fiber.first (fun () -> Eio.Stream.take wake) (fun () -> Eio.Time.sleep clock wait)
+      end;
       loop ()
     in
     loop ()

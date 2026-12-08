@@ -642,12 +642,22 @@ type put_result =
       (** the spec required "allowlist" egress, which this sandbox would not
           get: why, for a person (what to change) *)
 
+type start_error = Start_failed of string | Start_refused of string | Not_answered of string
+
+let start_error = function Start_failed e | Start_refused e | Not_answered e -> e
+
+let start_error_of status text =
+  let e = error_of status text in
+  if status >= 500 then Start_failed e else if status >= 400 then Start_refused e else Not_answered e
+
+let not_answered r = Result.map_error (fun e -> Not_answered e) r
+
 (** Create the sandbox of [key] unless it exists (idempotent). *)
 let put c ~key spec =
-  let* status, text = request c `PUT ("/v1/sandboxes/" ^ enc key) ~body:spec in
+  let* status, text = not_answered (request c `PUT ("/v1/sandboxes/" ^ enc key) ~body:spec) in
   match status with
   | 200 | 201 ->
-      let* j = json text in
+      let* j = not_answered (json text) in
       (match record_of_json j with
       (* Created by this call, with our labels: ours (Owned). *)
       | Ok r -> Ok (if status = 201 then Created (Owned.made r) else Existing r)
@@ -657,8 +667,8 @@ let put c ~key spec =
       match json text with
       | Ok (`Assoc l) when List.assoc_opt "reason" l = Some (`String "egress_not_allowlist") ->
           Ok (Egress_refused (match List.assoc_opt "why" l with Some (`String w) -> w | _ -> error_of status text))
-      | _ -> Error (error_of status text))
-  | _ -> Error (error_of status text)
+      | _ -> Error (start_error_of status text))
+  | _ -> Error (start_error_of status text)
 
 (** Delete a sandbox (idempotent), keeping its volumes if [keep_volume]: a
     sandbox recreated for the same key reuses them. *)
@@ -678,9 +688,9 @@ let suspend c (s : Suspendable.t) =
 
 let resume c id =
   match request c `POST ("/v1/sandboxes/" ^ enc id ^ "/resume") ~body:(`Assoc []) with
-  | Error e -> Error e
+  | Error e -> Error (Not_answered e)
   | Ok ((200 | 204), _) -> Ok ()
-  | Ok (status, text) -> Error (error_of status text)
+  | Ok (status, text) -> Error (start_error_of status text)
 
 let delete_raw c ~keep_volume (o : Owned.t) =
   let id = (Owned.record o).id in

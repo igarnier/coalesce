@@ -91,7 +91,7 @@ let slot_of r =
 let pp_slot ppf s =
   Format.fprintf ppf "%a%s" Id.pp s.task (match s.purpose with Work -> "" | Review (Some n) -> Printf.sprintf " (review, round %d)" n | Review None -> " (review)" | Answer -> " (answer)")
 
-type why = Stopped | Problem of Problem_kind.recreatable | Egress_not_accepted
+type why = Stopped | Resume_failed | Problem of Problem_kind.recreatable | Egress_not_accepted
 
 type refused = Again | Nothing_created
 
@@ -107,6 +107,7 @@ type action =
 let pp_action ppf = function
   | Create t -> Format.fprintf ppf "create %a" pp_slot t
   | Recreate (t, o, Stopped) -> let r = Owned.record o in Format.fprintf ppf "recreate %a (%s: %s)" pp_slot t (State.to_string r.state) r.detail
+  | Recreate (t, o, Resume_failed) -> Format.fprintf ppf "recreate %a (%s, its resumes failed)" pp_slot t (Owned.record o).id
   | Recreate (t, _, Problem k) -> Format.fprintf ppf "recreate %a (%s)" pp_slot t (Problem_kind.to_string (Problem_kind.of_recreatable k))
   | Recreate (t, o, Egress_not_accepted) ->
       Format.fprintf ppf "recreate %a (egress %s not accepted)" pp_slot t (Egress.to_string (Owned.record o).egress)
@@ -114,7 +115,7 @@ let pp_action ppf = function
       Format.fprintf ppf "delete %a (egress %s not accepted, %s)" pp_slot t (Egress.to_string (Owned.record o).egress)
         (match why with Again -> "again" | Nothing_created -> "nothing can be created")
   | Persists (t, _, Recreate_log.Problem k) -> Format.fprintf ppf "tell %a's sponsor: %s again after a recreate" pp_slot t (Problem_kind.to_string (Problem_kind.of_recreatable k))
-  | Persists (t, _, Recreate_log.Crashed) -> Format.fprintf ppf "leave %a down: ended by itself past its budget" pp_slot t
+  | Persists (t, _, Recreate_log.Crashed) -> Format.fprintf ppf "leave %a down: ended by itself, or not resumed, past its budget" pp_slot t
   | Persists (t, _, Recreate_log.Egress_not_accepted) -> Format.fprintf ppf "tell %a's sponsor: its egress again" pp_slot t
   | Suspend (t, o) -> Format.fprintf ppf "suspend %a (%s)" pp_slot t (Owned.record o).id
   | Resume (t, r) -> Format.fprintf ppf "resume %a (%s)" pp_slot t r.id
@@ -159,7 +160,9 @@ let recreatable (r : record) =
   in
   match List.find_opt Problem_kind.urgent ks with Some k -> Some k | None -> List.nth_opt ks 0
 
-let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
+type starts = { waits : slot -> Start_hold.start -> bool; failures : slot -> Start_hold.start -> int }
+
+let plan ?problems ?starts ~can_create ~(tasks : (slot * desired) list) records =
   let want t = Option.value (List.assoc_opt t tasks) ~default:Absent in
   (* A live sandbox's problem: within the period, Persists; otherwise a
      candidate for a recreate, if it can be one now (urgent, or idle),
@@ -186,6 +189,16 @@ let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
         else Some (Refuse_egress (t, o, Again))
     | _ -> None
   in
+  (* A suspended sandbox wanted again (6qbky6sc). [own]: what may be
+     recreated. *)
+  let resume ?own t (r : record) =
+    let start = Start_hold.Resume { made = r.created } in
+    let failures = match starts with Some s -> s.failures t start | None -> 0 in
+    match (own, problems) with
+    | Some o, Some p when failures >= Start_hold.max_resumes && r.state = Exited && can_create ->
+        Some (if p.allowed o Recreate_log.Crashed then Recreate (t, o, Resume_failed) else Persists (t, o, Recreate_log.Crashed))
+    | _ -> if match starts with Some s -> s.waits t start | None -> false then None else Some (Resume (t, r))
+  in
   let for_records =
     List.filter_map
       (function
@@ -195,7 +208,7 @@ let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
                wanted, never stopped or removed. *)
             let r = Owned.Adoptable.record a in
             match (slot_of r, r.suspended, r.state) with
-            | Some t, Some _, (Creating | Running | Paused | Exited | Gone) when want t = Running -> Some (Resume (t, r))
+            | Some t, Some _, (Creating | Running | Paused | Exited | Gone) when want t = Running -> resume t r
             (* Being deleted, or a state not known: left alone. *)
             | _, _, (Creating | Running | Paused | Exited | Gone | Deleting | Unknown _) -> None)
         | `Ours o -> (
@@ -214,12 +227,12 @@ let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
                          when wanted, as any suspended one. *)
                       match (r.state, r.suspended, want t) with
                       | Paused, Some _, Running -> (
-                          match egress_refused t o with Some a -> Some a | None -> Some (Resume (t, r)))
+                          match egress_refused t o with Some a -> Some a | None -> resume ~own:o t r)
                       | _ -> None)
                   (* Set aside on purpose: brought back when wanted again,
                      if its egress is accepted. *)
                   | Running, Some _, (`Live | `Stopped) -> (
-                      match egress_refused t o with Some a -> Some a | None -> Some (Resume (t, r)))
+                      match egress_refused t o with Some a -> Some a | None -> resume ~own:o t r)
                   | Suspended, Some _, (`Live | `Stopped) -> None
                   | Running, None, `Live -> (
                       (* Its egress, not accepted: before any problem, at
@@ -254,7 +267,7 @@ let plan ?problems ~can_create ~(tasks : (slot * desired) list) records =
   let has t = List.exists (fun r -> slot_of r = Some t) present in
   let creates =
     if not can_create then []
-    else List.filter_map (fun (t, d) -> if d = Running && not (has t) then Some (Create t) else None) tasks
+    else List.filter_map (fun (t, d) -> if d = Running && (not (has t)) && not (match starts with Some s -> s.waits t Create | None -> false) then Some (Create t) else None) tasks
   in
   for_records @ creates
 

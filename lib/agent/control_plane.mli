@@ -267,15 +267,24 @@ type put_result =
       (** the spec required "allowlist" egress, which this sandbox would not
           get: why, for a person *)
 
+(** Why a sandbox was not started, by a create or a resume (6qbky6sc), each
+    with the text for a person. *)
+type start_error =
+  | Start_failed of string  (** control tried, and it failed (5xx): its container did not start, or its agent was not ready *)
+  | Start_refused of string  (** refused as asked (4xx): nothing was started *)
+  | Not_answered of string  (** no answer, or none that can be read: it may have been started *)
+
+val start_error : start_error -> string
+
 (** Create the sandbox of [key] unless it exists (idempotent). *)
-val put : control -> key:string -> Yojson.Safe.t -> (put_result, string) result
+val put : control -> key:string -> Yojson.Safe.t -> (put_result, start_error) result
 
 (** Set it aside (abscind's suspend, mode stop: volumes kept, surviving
     restarts). [`Unsupported] from a control plane without it. *)
 val suspend : control -> Suspendable.t -> (unit, [ `Failed of string | `Unsupported ]) result
 
 (** Bring a suspended sandbox back (ours or adoptable). *)
-val resume : control -> string -> (unit, string) result
+val resume : control -> string -> (unit, start_error) result
 
 (** Delete it (idempotent), its volumes kept: a sandbox recreated for the
     same key reuses them. *)
@@ -387,9 +396,9 @@ end
     git sees it, the file removed ([Too_large]). The other calls give
     nothing up on an answer they do not know, so they keep their string
     errors: [import] (a failed import holds the link, retried by the
-    attach), [put] (a refused create sets [failed], said, retried),
-    [suspend], [resume] and [delete] (tried again by the next pass's plan),
-    [busy] (not compared) and [git_status] (not known). *)
+    attach), [suspend] and [delete] (tried again by the next pass's plan),
+    [busy] (not compared) and [git_status] (not known). [put] and [resume]
+    have their own ({!type:start_error}). *)
 val export :
   ?max_bytes:int ->
   control ->

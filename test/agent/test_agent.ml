@@ -321,7 +321,7 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
   (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
-let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_timeout ?(stale_every = 0.5) ?push_wait ?push_retry ?(fetch_retry = (0.2, 1.)) ?(held_wait = (1., 4.)) ?held_said ?legacy_state_file ?collect_hold ~sw ~client config stop =
+let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_timeout ?(stale_every = 0.5) ?push_wait ?push_retry ?(fetch_retry = (0.2, 1.)) ?(held_wait = (1., 4.)) ?held_said ?(start_waits = [ 0.3; 0.6; 1. ]) ?legacy_state_file ?collect_hold ~sw ~client config stop =
   let server, _ = !last_server in
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
@@ -331,7 +331,7 @@ let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_ti
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ?retry_every ?profile_interval ?stale_timeout ~stale_every ?push_wait ?push_retry ~fetch_retry ~held_wait ?held_said ?legacy_state_file ?collect_hold ~log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?retry_every ?profile_interval ?stale_timeout ~stale_every ?push_wait ?push_retry ~fetch_retry ~held_wait ?held_said ~start_waits ?legacy_state_file ?collect_hold ~log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () ->
           Eio.Promise.await stop;
@@ -894,6 +894,24 @@ let test_plan_problems () =
   let exv = { (rec_ ~state:"exited" ~task:"aaaaaaa1" "sv") with CP.labels = (CP.label_review, "bob") :: (rec_ ~task:"aaaaaaa1" "sv").labels } in
   Alcotest.check actions "a review's, past its budget: left down" [ R.Persists (review, own exv, Coalesce_agent.Recreate_log.Crashed) ]
     (R.plan ~problems:(rules ~allowed:crash_spent ()) ~can_create:true ~tasks:[ (review, R.Running) ] (classify [ exv ]));
+  (* Suspended, wanted again, its resumes failed (6qbky6sc). *)
+  let module H = Coalesce_agent.Start_hold in
+  let starts ?(waits = false) failures = { R.waits = (fun _ _ -> waits); failures = (fun _ (st : H.start) -> match st with Resume _ -> failures | Create -> 0) } in
+  let sus = rec_ ~state:"exited" ~suspended:"stop" ~task:"aaaaaaa1" "sa" in
+  let plan ?(problems = rules ()) ?(can_create = true) ?waits n r = R.plan ~problems ~starts:(starts ?waits n) ~can_create ~tasks:run_a (classify r) in
+  Alcotest.check actions "two failed resumes: tried again" [ R.Resume (R.work a, sus) ] (plan 2 [ sus ]);
+  Alcotest.check actions "  not before its wait" [] (plan ~waits:true 2 [ sus ]);
+  Alcotest.check actions "three: recreated, without a wait" [ R.Recreate (R.work a, own sus, R.Resume_failed) ] (plan ~waits:true 3 [ sus ]);
+  Alcotest.check actions "  past the crashes' budget: left down" [ R.Persists (R.work a, own sus, Coalesce_agent.Recreate_log.Crashed) ]
+    (plan ~problems:(rules ~allowed:crash_spent ()) 3 [ sus ]);
+  Alcotest.check actions "  nothing can be created: tried again" [ R.Resume (R.work a, sus) ] (plan ~can_create:false 3 [ sus ]);
+  Alcotest.check actions "  without the rules: tried again" [ R.Resume (R.work a, sus) ]
+    (R.plan ~starts:(starts 3) ~can_create:true ~tasks:run_a (classify [ sus ]));
+  let exited_paused = { sus with CP.suspended = Some "pause" } and paused = { sus with CP.state = CP.State.of_string "paused"; suspended = Some "pause" } in
+  Alcotest.check actions "  exited, paused before: recreated" [ R.Recreate (R.work a, own exited_paused, R.Resume_failed) ] (plan 3 [ exited_paused ]);
+  Alcotest.check actions "  paused, its processes there: tried again" [ R.Resume (R.work a, paused) ] (plan 3 [ paused ]);
+  Alcotest.check actions "a create: not before its wait" [] (plan ~waits:true 0 []);
+  Alcotest.check actions "  after it: made" [ R.Create (R.work a) ] (plan 0 []);
   (* The one classification, for the report too: each kind's handling. *)
   List.iter
     (fun (k, h) -> Alcotest.(check bool) ("handling " ^ k) true (K.handling (K.of_string k) = h))
@@ -1122,6 +1140,10 @@ type fake = {
           and its reason (abscind 86901f8's transient ones among them) *)
   mutable refuse_delete : string list;  (** sandboxes (by id) whose next deletion is refused (once per occurrence) *)
   mutable refuse_suspend : string list;  (** sandboxes (by id) whose next suspend is refused (once per occurrence) *)
+  mutable on_resume : string -> [ `Works | `Fails | `Works_unsaid ];
+      (** what a resume does, asked with the id: works; fails as abscind's
+          whose agent is not ready (500, the record as it was); or works, and
+          is answered a 500 *)
   mutable on_import : string -> unit;  (** called with the branch, once it is in *)
   mutable on_status : string -> unit;  (** called with a sandbox's id, as its git status is answered *)
   mutable refuse_status : string list;  (** sandboxes (by id) whose next git status is refused (once per occurrence) *)
@@ -1162,7 +1184,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; activity = `As_it_is; on_busy = ignore; drop = ignore; remove = ignore; refuse_attach = 0; refuse_exited = false; lose_prompt = None; prompts_said = `As_they_are; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; on_import = ignore; on_status = ignore; refuse_status = []; info_status = None; exit_ends = false } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; activity = `As_it_is; on_busy = ignore; drop = ignore; remove = ignore; refuse_attach = 0; refuse_exited = false; lose_prompt = None; prompts_said = `As_they_are; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; on_resume = (fun _ -> `Works); on_import = ignore; on_status = ignore; refuse_status = []; info_status = None; exit_ends = false } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1675,8 +1697,13 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           fake.refuse_suspend <- drop fake.refuse_suspend;
           respond 500 (Some (`Assoc [ ("error", `String "suspend refused by the test") ]))
       | `POST, [ "v1"; "sandboxes"; id; ("suspend" | "resume") as what ] when suspend -> (
+          let not_ready () = respond 500 (Some (`Assoc [ ("error", `String "agentd is not ready after 15 s") ])) in
+          let outcome = if what = "resume" then fake.on_resume id else `Works in
           match List.find_opt (fun (k, _) -> id_of k = id) fake.sandboxes with
           | None -> respond 404 (Some (`Assoc [ ("error", `String ("no sandbox " ^ id)) ]))
+          | Some _ when outcome = `Fails ->
+              fake.calls <- ("RESUME failed " ^ id) :: fake.calls;
+              not_ready ()
           | Some (key, (spec, fields)) ->
               fake.calls <- (String.uppercase_ascii what ^ " " ^ id) :: fake.calls;
               if what = "suspend" then
@@ -1691,7 +1718,8 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
                 else set "state" (`String "running") (set "suspended" `Null fields)
               in
               fake.sandboxes <- List.map (fun (k, x) -> if k = key then (k, (spec, fields)) else (k, x)) fake.sandboxes;
-              respond 200 (Some (fake_record key (("labels", Yojson.Safe.Util.member "labels" spec) :: fields))))
+              if outcome = `Works_unsaid then not_ready ()
+              else respond 200 (Some (fake_record key (("labels", Yojson.Safe.Util.member "labels" spec) :: fields))))
       | _ -> respond 404 (Some (`Assoc [ ("error", `String "no such route") ]))
   in
   Eio.Fiber.fork_daemon ~sw (fun () ->
@@ -3335,6 +3363,44 @@ let test_problem_waits () =
   let after = rev_pass 6 in
   Alcotest.(check (list int)) "a review's: early, lasted, after" [ 0; 1; 1 ] [ early; lasted; after ]
 
+(* A sandbox's failed starts (6qbky6sc): the waits, what counts, and what a
+   resume hands on to a create. *)
+let test_start_hold () =
+  let module H = Coalesce_agent.Start_hold in
+  let now = ref 0. in
+  let h = H.create ~now:(fun () -> !now) ~waits:H.default_waits in
+  let wait start =
+    let from = !now in
+    while H.waits h `A start do now := !now +. 1. done;
+    !now -. from
+  in
+  let resume = H.Resume { made = Some "1" } in
+  let fails ?(counted = true) start = let n = H.failed h `A start ~counted "not ready" in (n, wait start) in
+  let check = Alcotest.(check (pair int (float 0.))) in
+  Alcotest.(check bool) "none failed: no wait" false (H.waits h `A resume);
+  check "the first" (1, 30.) (fails resume);
+  check "no answer: the first wait, not counted" (1, 30.) (fails ~counted:false resume);
+  check "the second" (2, 60.) (fails resume);
+  check "the third" (3, 300.) (fails resume);
+  check "from then on" (4, 300.) (fails resume);
+  (* Whose they are. *)
+  ignore (H.failed h `A resume ~counted:true "not ready");
+  Alcotest.(check (list bool)) "that sandbox's resume alone" [ true; false; false; false ]
+    [ H.waits h `A resume; H.waits h `A (Resume { made = Some "2" }); H.waits h `A Create; H.waits h `B resume ];
+  Alcotest.(check (pair int int)) "  and its count" (5, 0) (H.failures h `A resume, H.failures h `A (Resume { made = Some "2" }));
+  Alcotest.(check (option (float 0.))) "the end of its wait" (Some 300.) (H.next h);
+  now := !now -. 1000.;
+  Alcotest.(check bool) "a clock set back does not lengthen it" false (H.waits h `A resume);
+  now := !now +. 1000.;
+  (* Recreated by the host: the create at once; it fails: the count goes on. *)
+  H.recreating h `A ~made:(Some "1");
+  Alcotest.(check bool) "recreated: its create at once" false (H.waits h `A Create);
+  check "  which fails too" (6, 300.) (fails Create);
+  H.keep h (fun _ start -> start <> Create);
+  check "forgotten: from the start" (1, 30.) (fails Create);
+  H.recreating h `A ~made:(Some "1");
+  Alcotest.(check int) "a recreate without failed resumes changes nothing" 1 (H.failures h `A Create)
+
 (* What a run knows of the code in a sandbox (53fz0s4n): the waits between
    the attaches held by their seed, and since when. *)
 let test_seed_hold () =
@@ -4809,6 +4875,183 @@ let test_suspend_fallback () =
   Alcotest.(check (option string)) "its deletion refused: still running" (Some "running") (field admin b);
   pass ();
   Alcotest.(check (option string)) "deleted at the next pass: suspended" (Some "suspended") (field admin b)
+
+(* A suspended sandbox whose resume fails (6qbky6sc), the reconciler alone,
+   with no event and a timer that never comes: only the end of a wait brings
+   the next try. [f] is given the sandbox's key and id, suspended. *)
+let with_failing_resumes ~waits f =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let a = create admin ~owner:bob "a" in
+  let key = "demo/" ^ Id.to_string a and id = "abscind-demo-" ^ Id.to_string a in
+  let wake = Eio.Stream.create 1 in
+  let recreates = Coalesce_agent.Recreate_log.create ~file:None ~log:quiet in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      S.run ~recreates ~start_waits:waits ~wake ~log:(if Sys.getenv_opt "HOST_LOG" = Some "1" then prerr_endline else quiet) ~sw ~clock:(clock ()) ~client:bob_c
+        ~control { sandbox_config with interval = 10_000. };
+      `Stop_daemon);
+  let suspended () =
+    eventually "running" (fun () -> List.mem_assoc key fake.sandboxes && not (is_suspended fake key));
+    ignore (ok (C.post bob_c "demo" (Entry.Task a) Entry.Question "Which colour?"));
+    eventually "suspended" (fun () -> is_suspended fake key)
+  in
+  let wanted () = ignore (ok (C.post ~resolve:true admin "demo" (Entry.Task a) Entry.Message "Green.")) in
+  suspended ();
+  f ~admin ~bob_c ~fake ~a ~key ~id ~wake ~suspended ~wanted
+
+let count_calls fake c = List.length (List.filter (( = ) c) fake.calls)
+
+(* The next [n] resumes fail, then they work; when each was tried. *)
+let fail_resumes fake n =
+  let left = ref n and times = ref [] in
+  fake.on_resume <-
+    (fun _ ->
+      times := Unix.gettimeofday () :: !times;
+      if !left > 0 then (decr left; `Fails) else `Works);
+  times
+
+(* Between each try and the one before. *)
+let gaps times =
+  match List.rev !times with [] -> [] | t0 :: rest -> List.rev (snd (List.fold_left (fun (p, l) x -> (x, (x -. p) :: l)) (t0, []) rest))
+
+let at_least what expected gaps =
+  Alcotest.(check int) (what ^ ": so many tries") (List.length expected) (List.length gaps);
+  List.iter2 (fun e g -> if g < e -. 0.05 then Alcotest.failf "%s: %.2f s after the one before, not %.2f" what g e) expected gaps
+
+let test_resume_fails_once () =
+  with_failing_resumes ~waits:[ 0.5; 1.; 2. ] @@ fun ~admin ~bob_c:_ ~fake ~a ~key ~id ~wake:_ ~suspended:_ ~wanted ->
+  let tries = fail_resumes fake 1 in
+  wanted ();
+  eventually "resumed, its wait over" (fun () -> not (is_suspended fake key));
+  at_least "the second try" [ 0.5 ] (gaps tries);
+  eventually "shown running" (fun () -> field admin a = Some "running");
+  Alcotest.(check int) "not recreated" 0 (count_calls fake ("DELETE " ^ id ^ " keep"));
+  Alcotest.(check int) "nothing said" 0 (List.length (entries_with admin a ~sub:"**Sandbox not resumed**"))
+
+(* Always: three tries, then recreated on its volumes, at once, and so up to
+   the crashes' limit; then left down, said once. *)
+let test_resume_fails_always () =
+  with_failing_resumes ~waits:[ 0.2; 0.4; 60. ] @@ fun ~admin ~bob_c:_ ~fake ~a ~key ~id ~wake ~suspended ~wanted ->
+  let tries = fail_resumes fake 1000 in
+  let recreated () = count_calls fake ("DELETE " ^ id ^ " keep") in
+  wanted ();
+  eventually "recreated" (fun () -> recreated () = 1 && List.mem_assoc key fake.sandboxes);
+  at_least "the tries" [ 0.2; 0.4 ] (gaps tries);
+  Alcotest.(check bool) "on its volumes" true (List.mem_assoc key fake.kept);
+  Alcotest.(check int) "said, with control's error" 1
+    (List.length (entries_with admin a ~sub:"**Sandbox not resumed** (3 tries in a row; the last: control plane: 500 agentd is not ready after 15 s); recreating it"));
+  eventually "shown running" (fun () -> field admin a = Some "running");
+  List.iter
+    (fun n ->
+      suspended ();
+      wanted ();
+      eventually "recreated again" (fun () -> recreated () = n))
+    [ 2; 3 ];
+  suspended ();
+  wanted ();
+  eventually "left down" (fun () -> entries_with admin a ~sub:"**Sandbox left down**" <> []);
+  Alcotest.(check int) "  its reason" 1 (List.length (entries_with admin a ~sub:"the last, not resumed: control plane: 500"));
+  eventually "shown failed" (fun () -> field admin a = Some "failed");
+  let tries = count_calls fake ("RESUME failed " ^ id) in
+  Eio.Stream.add wake ();
+  Eio.Time.sleep (clock ()) 1.;
+  Alcotest.(check (pair int int)) "not recreated, nor tried, again" (3, tries) (recreated (), count_calls fake ("RESUME failed " ^ id));
+  Alcotest.(check int) "said once" 1 (List.length (entries_with admin a ~sub:"**Sandbox left down**"))
+
+(* The recreate's create fails too: the count goes on, so its next try comes
+   after the longest wait, and it is said once. *)
+let test_resume_then_create_fails () =
+  with_failing_resumes ~waits:[ 0.2; 0.2; 1.5 ] @@ fun ~admin ~bob_c:_ ~fake ~a ~key ~id:_ ~wake ~suspended:_ ~wanted ->
+  ignore (fail_resumes fake 1000);
+  fake.refuse_put <- List.init 1000 (fun _ -> key);
+  let refused () = count_calls fake ("PUT refused " ^ key) in
+  wanted ();
+  eventually "its create fails" (fun () -> refused () = 1);
+  List.iter (fun _ -> (if Eio.Stream.length wake = 0 then Eio.Stream.add wake ()); Eio.Time.sleep (clock ()) 0.2) [ 1; 2; 3; 4; 5 ];
+  Alcotest.(check int) "not tried again at once, whatever wakes the pass" 1 (refused ());
+  eventually "tried again after its wait" (fun () -> refused () = 3);
+  Alcotest.(check int) "said once" 1 (List.length (entries_with admin a ~sub:"**Sandbox creation failed:**"));
+  fake.refuse_put <- [];
+  eventually "made, once it can be" (fun () -> List.mem_assoc key fake.sandboxes);
+  eventually "shown running" (fun () -> field admin a = Some "running")
+
+(* Not three in a row: two, then no longer wanted; and one that worked,
+   whatever its answer. *)
+let test_resume_not_in_a_row how () =
+  with_failing_resumes ~waits:[ 0.2; 5.; 60. ] @@ fun ~admin ~bob_c ~fake ~a ~key ~id ~wake:_ ~suspended ~wanted ->
+  let failed () = count_calls fake ("RESUME failed " ^ id) in
+  (match how with
+  | `Not_wanted ->
+      ignore (fail_resumes fake 3);
+      wanted ();
+      eventually "two failed" (fun () -> failed () = 2);
+      ignore (ok (C.post bob_c "demo" (Entry.Task a) Entry.Question "And the door?"));
+      Eio.Time.sleep (clock ()) 1.;
+      wanted ();
+      eventually ~timeout:3. "wanted again: tried at once, and after the first wait" (fun () -> not (is_suspended fake key))
+  | `Answer_lost ->
+      let tries = ref 0 in
+      fake.on_resume <- (fun _ -> incr tries; match !tries with 1 -> `Works_unsaid | 2 | 3 -> `Fails | _ -> `Works);
+      wanted ();
+      suspended ();
+      wanted ();
+      eventually "two failed" (fun () -> failed () = 2);
+      eventually "then resumed" (fun () -> not (is_suspended fake key)));
+  Alcotest.(check int) "not recreated" 0 (count_calls fake ("DELETE " ^ id ^ " keep"))
+
+(* Paused, its processes there: never recreated; said once, and over once it
+   is no longer wanted. *)
+let test_resume_paused () =
+  with_failing_resumes ~waits:[ 0.1; 0.1; 0.2 ] @@ fun ~admin ~bob_c ~fake ~a ~key ~id ~wake:_ ~suspended:_ ~wanted ->
+  fake.sandboxes <-
+    List.map (fun (k, (sp, f)) -> if k = key then (k, (sp, ("state", `String "paused") :: ("suspended", `String "pause") :: List.remove_assoc "state" (List.remove_assoc "suspended" f))) else (k, (sp, f))) fake.sandboxes;
+  ignore (fail_resumes fake 1000);
+  wanted ();
+  eventually "shown failed" (fun () -> field admin a = Some "failed");
+  eventually "tried on" (fun () -> count_calls fake ("RESUME failed " ^ id) >= 8);
+  Alcotest.(check int) "said once" 1 (List.length (entries_with admin a ~sub:"It can't be recreated now, so the host tries again every 5 minutes"));
+  Alcotest.(check int) "not recreated" 0 (count_calls fake ("DELETE " ^ id ^ " keep"));
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Entry.Question "And the door?"));
+  eventually "no longer wanted: shown suspended" (fun () -> field admin a = Some "suspended");
+  ignore (fail_resumes fake 0);
+  wanted ();
+  eventually "resumed, shown running" (fun () -> field admin a = Some "running")
+
+(* A resume waits its turn, and a person resets the sandbox: the new one is
+   made at once. *)
+let test_resume_held_reset () =
+  with_failing_resumes ~waits:[ 600. ] @@ fun ~admin:_ ~bob_c:_ ~fake ~a:_ ~key ~id ~wake ~suspended:_ ~wanted ->
+  ignore (fail_resumes fake 1000);
+  wanted ();
+  eventually "failed" (fun () -> count_calls fake ("RESUME failed " ^ id) = 1);
+  fake.sandboxes <- [];
+  fake.kept <- [];
+  Eio.Stream.add wake ();
+  eventually ~timeout:5. "made at once" (fun () -> List.mem_assoc key fake.sandboxes)
+
+(* A whole host: the sandbox not resumed, recreated, and its session goes on
+   with the answer. *)
+let test_host_resume_fails () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None; permissions = policy `Allow }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  let id = "abscind-demo-" ^ Id.to_string a in
+  eventually "suspended while its question waits" (fun () -> count_calls fake ("SUSPEND " ^ id) = 1);
+  ignore (fail_resumes fake 1000);
+  answer admin a "Blue.";
+  eventually "recreated" (fun () -> count_calls fake ("DELETE " ^ id ^ " keep") = 1);
+  eventually "the agent completes the task" (fun () -> status admin a = "done");
+  Alcotest.(check bool) "with the answer" true (has "Blue.");
+  Alcotest.(check int) "after three tries" 3 (count_calls fake ("RESUME failed " ^ id));
+  Eio.Promise.resolve stopper ()
 
 (* host.sandbox from outcomes and the record (1dqpgk8y; coalesce-e8's
    points on 00c740ce): a suspend the control plane refused leaves the
@@ -16882,7 +17125,7 @@ let () =
         ] );
       ( "sandboxes",
         [
-          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "the recreates' budget, one rule" `Quick test_recreate_budget; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "a sandbox that keeps ending, bounded" `Quick test_crash_budget; Alcotest.test_case "an egress not accepted, recreated" `Quick test_egress_recreate; Alcotest.test_case "no recreate while nothing can be created" `Quick test_egress_while_refused; Alcotest.test_case "done work: no hold of the reconciler's own (B2b-1)" `Quick test_held_runs; Alcotest.test_case "in review: set aside once pushed, or pending from the mirror" `Quick test_held_review;
+          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "the recreates' budget, one rule" `Quick test_recreate_budget; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "a sandbox that keeps ending, bounded" `Quick test_crash_budget; Alcotest.test_case "a resume that fails once (6qbky6sc)" `Quick test_resume_fails_once; Alcotest.test_case "a resume that always fails (6qbky6sc)" `Quick test_resume_fails_always; Alcotest.test_case "a resume, then a create, that fail (6qbky6sc)" `Quick test_resume_then_create_fails; Alcotest.test_case "failed resumes, not wanted between (6qbky6sc)" `Quick (test_resume_not_in_a_row `Not_wanted); Alcotest.test_case "failed resumes, one worked unsaid (6qbky6sc)" `Quick (test_resume_not_in_a_row `Answer_lost); Alcotest.test_case "a paused sandbox not resumed (6qbky6sc)" `Quick test_resume_paused; Alcotest.test_case "a reset while a resume waits (6qbky6sc)" `Quick test_resume_held_reset; Alcotest.test_case "a host whose resume fails (6qbky6sc)" `Quick test_host_resume_fails; Alcotest.test_case "the waits after failed starts (6qbky6sc)" `Quick test_start_hold; Alcotest.test_case "an egress not accepted, recreated" `Quick test_egress_recreate; Alcotest.test_case "no recreate while nothing can be created" `Quick test_egress_while_refused; Alcotest.test_case "done work: no hold of the reconciler's own (B2b-1)" `Quick test_held_runs; Alcotest.test_case "in review: set aside once pushed, or pending from the mirror" `Quick test_held_review;
           Alcotest.test_case "a pass's pure steps" `Quick test_pass_steps;
           Alcotest.test_case "the host's fields, by type" `Quick test_host_fields;
           Alcotest.test_case "what wakes a pass: not its own writes of its value" `Quick test_wakes;

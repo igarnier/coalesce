@@ -77,6 +77,9 @@ val pp_slot : Format.formatter -> slot -> unit
     recreates it for (w22czbnj). *)
 type why =
   | Stopped
+  | Resume_failed
+      (** suspended, and its resumes failed {!Start_hold.max_resumes} times in
+          a row (6qbky6sc): counted with the crashes ([Crashed]) *)
   | Problem of Problem_kind.recreatable
   | Egress_not_accepted
       (** its record's egress is not one the host accepts (not an
@@ -149,8 +152,20 @@ type problems = {
   egress_ok : record -> bool;  (** its egress accepted (an allow-list, or open egress accepted) *)
 }
 
+(** What the plan reads of the starts that failed ({!Start_hold}): [waits],
+    too early to try again; [failures], a sandbox's failed resumes in a row.
+
+    After {!Start_hold.max_resumes} of them, the sandbox is recreated on its
+    volumes, within the crashes' budget ([problems]), then left down. Only
+    where its record's state is [Exited], whatever [suspended] says: no
+    process is left to lose there. Any other, an adoptable one, and one while
+    nothing can be created or without [problems], is resumed again after each
+    wait. *)
+type starts = { waits : slot -> Start_hold.start -> bool; failures : slot -> Start_hold.start -> int }
+
 val plan :
   ?problems:problems ->
+  ?starts:starts ->
   can_create:bool ->
   tasks:(slot * desired) list ->
   [< `Adoptable of Owned.Adoptable.t | `Not_ours of record | `Ours of Owned.t ] list ->

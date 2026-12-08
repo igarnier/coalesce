@@ -113,7 +113,9 @@ type gate = {
     when they change. [code_in]: what is known of the code in a sandbox of
     the root's ({!Attach_links.code_in}; by default nothing), and
     [held_said]: how long it cannot be given before it is said as a problem
-    of the sandbox (default 10 minutes, 53fz0s4n). [collecting]: for a
+    of the sandbox (default 10 minutes, 53fz0s4n). [start_waits]: the waits
+    after resumes and creates that fail ({!Start_hold.create}, by default
+    {!Start_hold.default_waits}); the end of one brings a pass. [collecting]: for a
     caller that runs single passes
     and wants the memory kept across them (tests); a run otherwise keeps
     its own. Marks (model.md's A11; 80f2dfbq, 7b2a; always since B1a): a
@@ -140,6 +142,7 @@ val run :
   ?ended:(Task_view.t -> bool) ->
   ?code_in:(root:Id.t -> record -> Seed_hold.known) ->
   ?held_said:float ->
+  ?start_waits:float list ->
   ?push:Push_expected.t ->
   ?wake:unit Eio.Stream.t ->
   ?current:(unit -> config) ->
