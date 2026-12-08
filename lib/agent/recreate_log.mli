@@ -64,6 +64,11 @@ val forget : t -> recorded -> unit
     started again may say it once more. *)
 val first_said : t -> sandbox:string -> made:string option -> cause -> bool
 
+(** Whether its failed deletion is to be said: not yet, since the recreate was
+    announced ({!first_said}). Apart from a failed start's mark on the task,
+    which is about something else. *)
+val first_not_deleted : t -> recorded -> bool
+
 (** Its deletion done: the next recreate is another, to be said. *)
 val deleted : t -> recorded -> unit
 

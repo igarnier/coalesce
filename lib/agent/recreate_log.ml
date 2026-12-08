@@ -4,7 +4,10 @@ type entry = { at : float; count : int; last : float; told : bool; persisted : b
 
 (* By sandbox, then kind (their names): two parts, never joined, so no
    character of a sandbox's key or id is reserved. *)
-type t = { file : string option; tbl : (string * string, entry) Hashtbl.t; said : (string * string, string option) Hashtbl.t; log : string -> unit }
+(* What was said of a recreate not done yet: announced, and perhaps also that its
+   deletion failed. *)
+type said = { made : string option; not_deleted : bool }
+type t = { file : string option; tbl : (string * string, entry) Hashtbl.t; said : (string * string, said) Hashtbl.t; log : string -> unit }
 
 type cause = Problem of K.recreatable | Egress_not_accepted | Crashed
 
@@ -130,9 +133,18 @@ let forget t { r_sandbox = sandbox; r_cause = k; r_last } =
   | None -> ()
 
 let first_said t ~sandbox ~made k =
-  let first = Hashtbl.find_opt t.said (sandbox, kind k) <> Some made in
-  Hashtbl.replace t.said (sandbox, kind k) made;
-  first
+  match Hashtbl.find_opt t.said (sandbox, kind k) with
+  | Some s when s.made = made -> false
+  | _ ->
+      Hashtbl.replace t.said (sandbox, kind k) { made; not_deleted = false };
+      true
+
+let first_not_deleted t { r_sandbox; r_cause; _ } =
+  match Hashtbl.find_opt t.said (r_sandbox, kind r_cause) with
+  | Some s when not s.not_deleted ->
+      Hashtbl.replace t.said (r_sandbox, kind r_cause) { s with not_deleted = true };
+      true
+  | _ -> false
 
 let deleted t { r_sandbox; r_cause; _ } = Hashtbl.remove t.said (r_sandbox, kind r_cause)
 

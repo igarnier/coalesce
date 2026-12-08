@@ -866,10 +866,10 @@ let execute t idx = function
           Recreate_log.forget t.recreates recorded;
           match Id.Map.find_opt task (Workstreams.views idx) with
           | Some v when slot.purpose = Work && Handle.equal v.task.owner t.me ->
-              if not (said_state v Failed) then begin
+              (* Not by the mark [Failed], which says that a start failed: each
+                 would hide the other. *)
+              if Recreate_log.first_not_deleted t.recreates recorded then
                 note t task ("**Sandbox not recreated:** its deletion failed: " ^ e ^ ". The host tries again at each pass; if it goes on, look at the control plane.");
-                mark_state t v Failed
-              end;
               set_field t v (Some Failed)
           | _ -> ()))
   | Refuse_egress (slot, o, again) -> (

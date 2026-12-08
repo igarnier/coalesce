@@ -4168,6 +4168,19 @@ let test_problem_recreate () =
   pass ();
   Alcotest.(check int) "a turn runs: left" 0 (deletes kb);
   busy := (fun _ -> false);
+  (* Its deletion refused, a turn, and refused again: said once (n2epk78x). *)
+  let refused () =
+    fake.refuse_delete <- [ "abscind-demo-" ^ Id.to_string b ];
+    pass ();
+    Alcotest.(check (triple int int (option string))) "its deletion refused: said once, shown failed" (0, 1, Some "failed")
+      (deletes kb, List.length (entries_with admin b ~sub:"**Sandbox not recreated:**"), field admin b)
+  in
+  refused ();
+  busy := (fun i -> Id.equal i b);
+  pass ();
+  Alcotest.(check (option string)) "in a turn: shown running" (Some "running") (field admin b);
+  busy := (fun _ -> false);
+  refused ();
   pass ();
   Alcotest.(check int) "idle: recreated" 1 (deletes kb);
   Alcotest.(check int) "said on its task" 1 (List.length (entries_with admin b ~sub:"**Recreating the sandbox** (`log-unbounded`)"));
@@ -5029,47 +5042,6 @@ let test_sandbox_failure_said () =
     (List.length (entries_with admin a ~sub:"agent must be one of: mock"))
 
 
-(* A recreate whose deletion fails, over several passes (n2epk78x): announced
-   once, the failure said once, and shown; then made again. The next one is
-   announced again. *)
-let test_recreate_not_deleted () =
-  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
-  with_control @@ fun fake control ->
-  Eio.Switch.run @@ fun sw ->
-  let a = create admin ~owner:bob "a" in
-  let key = "demo/" ^ Id.to_string a and id = "abscind-demo-" ^ Id.to_string a in
-  let recreates = Coalesce_agent.Recreate_log.create ~file:None ~log:quiet in
-  let pass () = S.run ~recreates ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
-  let ends () =
-    fake.sandboxes <-
-      List.map
-        (fun (k, (sp, f)) -> if k = key then (k, (sp, ("state", `String "exited") :: ("exitStatus", `Int 1) :: List.remove_assoc "state" (List.remove_assoc "exitStatus" f))) else (k, (sp, f)))
-        fake.sandboxes
-  in
-  let said () = List.map (fun sub -> List.length (entries_with admin a ~sub)) [ "**Sandbox ended by itself**"; "**Sandbox not recreated:** its deletion failed" ] in
-  let puts () = List.length (List.filter (( = ) ("PUT " ^ key)) fake.calls) in
-  pass ();
-  ends ();
-  fake.refuse_delete <- [ id; id; id ];
-  for _ = 1 to 3 do
-    pass ();
-    Alcotest.(check (pair (list int) (option string))) "not deleted: each said once, shown failed" ([ 1; 1 ], Some "failed") (said (), field admin a)
-  done;
-  Alcotest.(check int) "not made again" 1 (puts ());
-  pass ();
-  Alcotest.(check (pair (list int) (option string))) "deleted: made again, with no other word" ([ 1; 1 ], Some "running") (said (), field admin a);
-  Alcotest.(check int) "  once" 2 (puts ());
-  ends ();
-  fake.refuse_delete <- [ id ];
-  pass ();
-  Alcotest.(check (list int)) "the next one: both said again" [ 2; 2 ] (said ());
-  (* Gone by a person's hand instead, and another made: its own end is said. *)
-  fake.sandboxes <- List.remove_assoc key fake.sandboxes;
-  pass ();
-  ends ();
-  pass ();
-  Alcotest.(check int) "another sandbox's end: announced" 3 (List.hd (said ()))
-
 (* Cut off from the project (SPEC §1.3, bsterhc5): its agent removed, the
    host suspends what it runs there at once, instead of letting it run on, a
    turn in progress too (pxeh5qns). A suspend of the plan's doesn't end one. *)
@@ -5401,6 +5373,75 @@ let test_resume_then_create_fails () =
   fake.refuse_put <- [];
   eventually "made, once it can be" (fun () -> List.mem_assoc key fake.sandboxes);
   eventually "shown running" (fun () -> field admin a = Some "running")
+
+(* A recreate whose deletion fails, over several passes (n2epk78x): announced
+   once, the failure said once, and shown; then made again. The next one is
+   announced again. *)
+let test_recreate_not_deleted () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let a = create admin ~owner:bob "a" in
+  let key = "demo/" ^ Id.to_string a and id = "abscind-demo-" ^ Id.to_string a in
+  let recreates = Coalesce_agent.Recreate_log.create ~file:None ~log:quiet in
+  let pass () = S.run ~recreates ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let ends () =
+    fake.sandboxes <-
+      List.map
+        (fun (k, (sp, f)) -> if k = key then (k, (sp, ("state", `String "exited") :: ("exitStatus", `Int 1) :: List.remove_assoc "state" (List.remove_assoc "exitStatus" f))) else (k, (sp, f)))
+        fake.sandboxes
+  in
+  let said () = List.map (fun sub -> List.length (entries_with admin a ~sub)) [ "**Sandbox ended by itself**"; "**Sandbox not recreated:** its deletion failed" ] in
+  let puts () = List.length (List.filter (( = ) ("PUT " ^ key)) fake.calls) in
+  pass ();
+  ends ();
+  fake.refuse_delete <- [ id; id; id ];
+  for _ = 1 to 3 do
+    pass ();
+    Alcotest.(check (pair (list int) (option string))) "not deleted: each said once, shown failed" ([ 1; 1 ], Some "failed") (said (), field admin a)
+  done;
+  Alcotest.(check int) "not made again" 1 (puts ());
+  pass ();
+  Alcotest.(check (pair (list int) (option string))) "deleted: made again, with no other word" ([ 1; 1 ], Some "running") (said (), field admin a);
+  Alcotest.(check int) "  once" 2 (puts ());
+  ends ();
+  fake.refuse_delete <- [ id ];
+  pass ();
+  Alcotest.(check (list int)) "the next one: both said again" [ 2; 2 ] (said ());
+  (* Gone by a person's hand instead, and another made: its own end is said. *)
+  fake.sandboxes <- List.remove_assoc key fake.sandboxes;
+  pass ();
+  ends ();
+  pass ();
+  Alcotest.(check int) "another sandbox's end: announced" 3 (List.hd (said ()));
+  (* Not deleted, then deleted and not made: each said, once. *)
+  let creations () = List.length (entries_with admin a ~sub:"**Sandbox creation failed:**") in
+  ends ();
+  fake.refuse_delete <- [ id; id ];
+  fake.refuse_put <- [ key ];
+  pass ();
+  pass ();
+  Alcotest.(check (pair (list int) int)) "not deleted: said" ([ 4; 3 ], 0) (said (), creations ());
+  pass ();
+  Alcotest.(check (pair (list int) int)) "then not made: said too" ([ 4; 3 ], 1) (said (), creations ())
+
+(* Shown failed already, for resumes that failed while it could not be
+   recreated: a recreate's failed deletion is said all the same. *)
+let test_recreate_not_deleted_after_resumes () =
+  with_failing_resumes ~waits:[ 0.1; 0.1; 0.2 ] @@ fun ~admin ~bob_c:_ ~fake ~a ~key ~id ~wake ~suspended:_ ~wanted ->
+  let set state suspended =
+    edit_record fake key (fun (sp, f) -> (sp, ("state", `String state) :: ("suspended", `String suspended) :: List.remove_assoc "state" (List.remove_assoc "suspended" f)))
+  in
+  set "paused" "pause";
+  ignore (fail_resumes fake 1000);
+  wanted ();
+  eventually "its resumes failed: said" (fun () -> entries_with admin a ~sub:"**Sandbox not resumed**" <> []);
+  fake.refuse_delete <- [ id; id ];
+  set "exited" "stop";
+  eventually "recreated in the end" (fun () ->
+      if Eio.Stream.length wake = 0 then Eio.Stream.add wake ();
+      List.mem ("DELETE " ^ id ^ " keep") fake.calls);
+  Alcotest.(check int) "its failed deletion said, once" 1 (List.length (entries_with admin a ~sub:"**Sandbox not recreated:**"))
 
 (* Not three in a row: two, then no longer wanted; and one that worked,
    whatever its answer. *)
@@ -18087,6 +18128,7 @@ let () =
           Alcotest.test_case "cut off: suspended, and running (n2epk78x)" `Quick test_cut_off_not_done;
           Alcotest.test_case "suspended, and running (n2epk78x)" `Quick test_suspend_not_done;
           Alcotest.test_case "a recreate not deleted (n2epk78x)" `Quick test_recreate_not_deleted;
+          Alcotest.test_case "a recreate not deleted, after failed resumes (n2epk78x)" `Quick test_recreate_not_deleted_after_resumes;
           Alcotest.test_case "cut off: an old start (pxeh5qns)" `Quick test_cut_off_old_start;
           Alcotest.test_case "cut off in a turn: a whole host (pxeh5qns)" `Quick test_host_cut_off_in_turn;
         ] );
