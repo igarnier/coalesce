@@ -193,13 +193,17 @@ end
     label, of a project with the same id: deliberately (a principal cut off
     must have its agents stopped, a suspension keeps everything), and only
     while unlabelled sandboxes of the project remain. Never deleted for
-    it: {!delete} takes an {!Owned.t}. *)
+    it: {!delete} takes an {!Owned.t}.
+
+    One made by [cut_off] is forced: its turn in progress ends. One made by
+    [of_owned] never is (pxeh5qns). *)
 module Suspendable : sig
   type t
 
   val of_owned : Owned.t -> t
   val cut_off : server:string option -> project:string -> record -> t option
   val record : t -> record
+  val forced : t -> bool
 end
 
 (** Of [records], those this server may use: its own, and the adoptable. *)
@@ -280,7 +284,8 @@ val start_error : start_error -> string
 val put : control -> key:string -> Yojson.Safe.t -> (put_result, start_error) result
 
 (** Set it aside (abscind's suspend, mode stop: volumes kept, surviving
-    restarts). [`Unsupported] from a control plane without it. *)
+    restarts). During a turn, refused by control unless it is
+    {!Suspendable.forced}. [`Unsupported] from a control plane without it. *)
 val suspend : control -> Suspendable.t -> (unit, [ `Failed of string | `Unsupported ]) result
 
 (** Bring a suspended sandbox back (ours or adoptable). *)

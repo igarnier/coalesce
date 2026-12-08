@@ -101,6 +101,27 @@ type gate = {
   sweep : unit -> Id.t option;  (** SH-2: the slot whose sandbox is made on its kept volume, to be read *)
 }
 
+(** The host's access is gone (SPEC §1.3, pxeh5qns): every sandbox it runs in
+    the project is suspended, its turn in progress ended. *)
+module Cut_off : sig
+  type request
+
+  (** What is left, by id: the sandboxes that may still run (a suspend that
+      failed or wasn't answered; by its key, one whose create wasn't answered
+      and that never was listed), and those that can't be stopped from here (a
+      control plane without suspend, and not ours by their label). Not
+      [listed]: the control plane never said which there are. *)
+  type left = { listed : bool; may_run : string list; not_ours : string list }
+
+  (** Tried again [every] 5 seconds until nothing may run, [within] 5 minutes. *)
+  val create : ?every:float -> ?within:float -> unit -> request
+
+  (** Ask for it, and wait for what it leaves. The {!val:run} it was given to
+      ends its pass, whatever that waits for, and reconciles no more. It is
+      that [run] which answers: without one, nothing does. *)
+  val now : request -> left
+end
+
 (** Reconcile until [sw] ends (or once, with [once]; [dry_run]: only say
     what a pass would do). [wake] (capacity 1) lets the caller ask for a
     pass; [busy] and [attached] say which tasks have a session in a turn,
@@ -115,7 +136,8 @@ type gate = {
     [held_said]: how long it cannot be given before it is said as a problem
     of the sandbox (default 10 minutes, 53fz0s4n). [start_waits]: the waits
     after resumes and creates that fail ({!Start_hold.create}, by default
-    {!Start_hold.default_waits}); the end of one brings a pass. [collecting]: for a
+    {!Start_hold.default_waits}); the end of one brings a pass. [cut_off]: once
+    asked, everything is suspended, and [run] returns. [collecting]: for a
     caller that runs single passes
     and wants the memory kept across them (tests); a run otherwise keeps
     its own. Marks (model.md's A11; 80f2dfbq, 7b2a; always since B1a): a
@@ -146,6 +168,7 @@ val run :
   ?push:Push_expected.t ->
   ?wake:unit Eio.Stream.t ->
   ?current:(unit -> config) ->
+  ?cut_off:Cut_off.request ->
   sw:Eio.Switch.t ->
   clock:[> float Eio.Time.clock_ty ] Eio.Resource.t ->
   client:Coalesce_client.Client.t ->

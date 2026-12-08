@@ -165,8 +165,16 @@ Principals belong to the server, not to a project. A principal has:
   This can suspend another server's sandbox made before the label, of a
   project with the same id: deliberately (a principal cut off must have
   its agents stopped, and a suspension keeps everything); it lasts only
-  while such unlabelled sandboxes remain, and it never removes one. With its token
-  revoked or its principal disabled (401 on its inbox), it then stops.
+  while such unlabelled sandboxes remain, and it never removes one. The
+  suspend is forced (abscind's `force=1`: without it, a sandbox in a turn is
+  refused); no other suspend is. Several are sent at once, and each is tried on
+  its own, so that one that hangs holds no other. With its token
+  revoked or its principal disabled (401 on its inbox), the host ends the pass
+  it is in, does this, and then stops (pxeh5qns): once nothing may run any
+  more, or after 5 minutes of trying each again every 5 seconds. A create or a
+  resume without an answer may go on at the control plane: its sandbox is
+  suspended too, though it reads as suspended or isn't listed yet. Its log says
+  which sandboxes may still run, as the board refuses it.
 
 ---
 

@@ -118,6 +118,10 @@ type t = {
   code : unit -> bool;
       (** the project has code the host pushes: a done task's sandbox stays
           until its work is exported *)
+  unanswered : ([ `Create of string | `Resume of string ], unit) Hashtbl.t;
+      (** the creates (by key) and resumes (by id) without an answer, yet or at
+          all: the control plane may go on with them, whatever the record says
+          (pxeh5qns) *)
   mutable refused : string option;
       (** why nothing is created any more: a sandbox came with open egress,
           which the control plane had not announced *)
@@ -466,6 +470,14 @@ let refuse t (v : Task_view.t) why =
     set_field t v (Some Refused)
   end
 
+(* A create or a resume: without an answer until it has one. Ended with its
+   pass, or not answered in time, it stays so. *)
+let starting t what f =
+  Hashtbl.replace t.unanswered what ();
+  let answer = f () in
+  (match answer with Error (Not_answered _) -> () | Ok _ | Error (Start_failed _ | Start_refused _) -> Hashtbl.remove t.unanswered what);
+  answer
+
 (* [root]: the sandbox's task, when it is not [v]'s (a root known only by
    a pin, twfe5hap: done, deleted or another's): its key, spec and labels
    are the root's, its notes and fields go to [v], a member. *)
@@ -498,7 +510,7 @@ let create t ?root ?(holders = []) ~(purpose : Sandbox_rules.purpose) (v : Task_
     | _, s -> s
   in
   let note t task body = if Handle.equal v.task.owner t.me then note t task body else t.log (Id.to_string task ^ ": " ^ body) in
-  match put t.control ~key spec with
+  match starting t (`Create key) (fun () -> put t.control ~key spec) with
   | Error error ->
       let e = start_error error in
       t.log (Format.asprintf "%a: %s" Id.pp v.task.id e);
@@ -917,7 +929,7 @@ let execute t idx = function
       if done_ && slot.purpose = Work then Option.iter (fun v -> set_field t v (Some Suspended)) (Workstreams.carrier idx task)
   | Resume (slot, r) -> (
       let task = slot.task in
-      match resume t.control r.id with
+      match starting t (`Resume r.id) (fun () -> resume t.control r.id) with
       | Ok () ->
           t.log (Printf.sprintf "%s: resumed" r.id);
           if slot.purpose = Work then Option.iter (fun v -> set_field t v (Some Running)) (Workstreams.carrier idx task)
@@ -1198,49 +1210,153 @@ let read t =
 
 (* Cut off from the project (SPEC §1.3: removed, made a viewer, disabled,
    its token revoked): nothing it runs there may go on, a turn in
-   progress included. Its sandboxes are suspended (kept: someone else
-   may take the work over). *)
+   progress included (forced: Suspendable). Its sandboxes are suspended (kept:
+   someone else may take the work over). *)
+
+(* Those it runs: every state but one being deleted, a state not known
+   included: the one exception to leaving it alone, since it may be running
+   the agent of a principal cut off (a suspension keeps its volumes). *)
+let running_cut_off records =
+  List.filter
+    (fun r ->
+      r.suspended = None
+      && match r.state with Creating | Running | Paused | Exited | Gone | Unknown _ -> true | Deleting -> false)
+    records
+
+(* Ours suspended (or removed, volumes kept, by a control plane
+   without suspend). Unlabelled ones under this project's keys are
+   suspended too, without being checkable against tasks (the board
+   refuses us): this can suspend another server's sandbox made
+   before the label, of a project with the same id. Deliberately:
+   a principal cut off must have its agents stopped, a suspension
+   keeps everything, and it lasts only while unlabelled sandboxes
+   of the project remain. Never deleted for that
+   (Suspendable.cut_off; SPEC §10.4). Another server's (its
+   label) left alone. *)
+let stop_cut_off t (r : record) =
+  match Suspendable.cut_off ~server:t.server ~project:t.config.project r with
+  | None -> `Settled
+  | Some s -> (
+      let ours = match Owned.classify ~server:t.server ~own_key:(fun _ -> false) r with `Ours o -> Some o | _ -> None in
+      match (suspend t.control s, ours) with
+      | Ok (), _ ->
+          t.log (Printf.sprintf "%s: suspended (cut off)" r.id);
+          `Settled
+      (* Its outcome logged by [remove]; no field to write: a cut-off
+         sandbox is no workstream's of this host's to show. *)
+      | Error `Unsupported, Some o -> if Result.is_ok (remove t ~why:"cut off (volumes kept)" o) then `Settled else `May_run
+      | Error `Unsupported, None ->
+          t.log (Printf.sprintf "%s: cut off, not ours by label: left running" r.id);
+          `Not_ours
+      | Error (`Failed e), _ ->
+          t.log (Printf.sprintf "%s: suspend: %s" r.id e);
+          `May_run)
+
+let say_cut_off t why running =
+  if running <> [] then t.log (Printf.sprintf "cut off from project %s (%s): suspending its %d sandbox(es)" t.config.project why (List.length running))
+
+(* At once, so many: one that hangs holds no other. *)
+let cut_off_at_once = 8
+
+(* A pass's: what may still run is for the next one. *)
 let cut_off ~dry_run t e records =
-  (* Every state but one being deleted, a state not known included:
-     the one exception to leaving it alone, since it may be running
-     the agent of a principal cut off (a suspension keeps its volumes). *)
-  let running =
-    List.filter
-      (fun r ->
-        r.suspended = None
-        && match r.state with Creating | Running | Paused | Exited | Gone | Unknown _ -> true | Deleting -> false)
-      records
-  in
-  if running <> [] then begin
-    t.log
-      (Format.asprintf "cut off from project %s (%a): suspending its %d sandbox(es)" t.config.project C.pp_error e
-         (List.length running));
-    (* Ours suspended (or removed, volumes kept, by a control plane
-       without suspend). Unlabelled ones under this project's keys are
-       suspended too, without being checkable against tasks (the board
-       refuses us): this can suspend another server's sandbox made
-       before the label, of a project with the same id. Deliberately:
-       a principal cut off must have its agents stopped, a suspension
-       keeps everything, and it lasts only while unlabelled sandboxes
-       of the project remain. Never deleted for that
-       (Suspendable.cut_off; SPEC §10.4). Another server's (its
-       label) left alone. *)
-    if not dry_run then
-      List.iter
-        (fun r ->
-          match Suspendable.cut_off ~server:t.server ~project:t.config.project r with
-          | None -> ()
-          | Some s -> (
-              let ours = match Owned.classify ~server:t.server ~own_key:(fun _ -> false) r with `Ours o -> Some o | _ -> None in
-              match (suspend t.control s, ours) with
-              | Ok (), _ -> t.log (Printf.sprintf "%s: suspended (cut off)" r.id)
-              (* Its outcome logged by [remove]; no field to write: a cut-off
-                 sandbox is no workstream's of this host's to show. *)
-              | Error `Unsupported, Some o -> ignore (remove t ~why:"cut off (volumes kept)" o : (unit, string) result)
-              | Error `Unsupported, None -> t.log (Printf.sprintf "%s: cut off, not ours by label: left running" r.id)
-              | Error (`Failed e), _ -> t.log (Printf.sprintf "%s: suspend: %s" r.id e)))
-        running
-  end
+  let running = running_cut_off records in
+  say_cut_off t (Format.asprintf "%a" C.pp_error e) running;
+  if not dry_run then Eio.Fiber.List.iter ~max_fibers:cut_off_at_once (fun r -> ignore (stop_cut_off t r)) running
+
+(* The host's, which then stops (pxeh5qns): until nothing may run. *)
+module Cut_off = struct
+  type left = { listed : bool; may_run : string list; not_ours : string list }
+
+  type request = {
+    asked : unit Eio.Promise.t;
+    ask : unit Eio.Promise.u;
+    left : left Eio.Promise.t;
+    answer : left Eio.Promise.u;
+    every : float;
+    within : float;
+  }
+
+  let create ?(every = 5.) ?(within = 300.) () =
+    let asked, ask = Eio.Promise.create () and left, answer = Eio.Promise.create () in
+    { asked; ask; left; answer; every; within }
+
+  let now c =
+    ignore (Eio.Promise.try_resolve c.ask ());
+    Eio.Promise.await c.left
+
+  let asked c = Eio.Promise.await c.asked
+
+  let serve ~clock t c =
+    let left = ref { listed = false; may_run = []; not_ours = [] } in
+    let requests = Eio.Semaphore.make cut_off_at_once in
+    let request f =
+      Eio.Semaphore.acquire requests;
+      Fun.protect ~finally:(fun () -> Eio.Semaphore.release requests) f
+    in
+    let records () = list t.control ~labels:(labels ~project:t.config.project ~me:t.me ()) in
+    (* One whose resume has no answer still reads as suspended: suspended
+       again, which the control plane does after the resume. *)
+    let running l =
+      let runs = running_cut_off l in
+      List.filter (fun (r : record) -> List.memq r runs || (r.suspended <> None && Hashtbl.mem t.unanswered (`Resume r.id))) l
+    in
+    (* Each sandbox with its own tries, so that a slow one delays no other's. *)
+    let rec stop (r : record) =
+      let settled () =
+        Hashtbl.remove t.unanswered (`Resume r.id);
+        left := { !left with may_run = List.filter (( <> ) r.id) !left.may_run }
+      in
+      match request (fun () -> stop_cut_off t r) with
+      | `Settled -> settled ()
+      | `Not_ours ->
+          settled ();
+          left := { !left with not_ours = r.id :: !left.not_ours }
+      | `May_run -> (
+          Eio.Time.sleep clock c.every;
+          (* Read again: an unanswered suspend may have been done, or the
+             sandbox be gone. *)
+          match request records with
+          | Error e ->
+              t.log e;
+              stop r
+          | Ok l -> ( match List.find_opt (fun (x : record) -> x.id = r.id) (running l) with Some r -> stop r | None -> settled ()))
+    in
+    (* A create without an answer, not listed yet: stopped once it is. *)
+    let rec appear key =
+      Eio.Time.sleep clock c.every;
+      match request records with
+      | Error e ->
+          t.log e;
+          appear key
+      | Ok l -> (
+          match List.find_opt (fun (r : record) -> r.key = Some key) l with
+          | None -> appear key
+          | Some r ->
+              left := { !left with may_run = r.id :: List.filter (( <> ) key) !left.may_run };
+              stop r)
+    in
+    let rec first () =
+      match records () with
+      | Ok l ->
+          let running = running l in
+          let unlisted =
+            Hashtbl.fold
+              (fun what () keys ->
+                match what with `Create key when not (List.exists (fun (r : record) -> r.key = Some key) l) -> key :: keys | _ -> keys)
+              t.unanswered []
+          in
+          left := { listed = true; may_run = List.map (fun (r : record) -> r.id) running @ unlisted; not_ours = [] };
+          say_cut_off t "its access is gone" running;
+          Eio.Fiber.both (fun () -> Eio.Fiber.List.iter stop running) (fun () -> Eio.Fiber.List.iter appear unlisted)
+      | Error e ->
+          t.log e;
+          Eio.Time.sleep clock c.every;
+          first ()
+    in
+    ignore (Coalesce_request.Deadline.within c.within first : unit option);
+    ignore (Eio.Promise.try_resolve c.answer !left)
+end
 
 (* Classify (pure): whose each sandbox is, once, here: a key ours when it
    is one of our tasks' (a workstream's, or this principal's visit to it).
@@ -1699,7 +1815,7 @@ let default_log = Log_text.sink ~prefix:"coalesce agent sandboxes: "
 (* [collecting]: the memory of collectable volumes, for a caller that runs
    single passes ([once]) and wants it kept across them (tests); a run
    otherwise keeps its own. *)
-let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?info_outage ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?(code_in = fun ~root:_ _ -> Seed_hold.Not_known) ?(held_said = 600.) ?(start_waits = Start_hold.default_waits) ?push ?wake ?current ~sw ~clock ~client ~control config =
+let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?info_outage ?recreates ?(log = default_log) ?(once = false) ?(dry_run = false) ?(busy = fun _ -> false) ?(attached = fun _ -> false) ?(code = fun () -> false) ?(ended = fun _ -> false) ?(code_in = fun ~root:_ _ -> Seed_hold.Not_known) ?(held_said = 600.) ?(start_waits = Start_hold.default_waits) ?push ?wake ?current ?cut_off ~sw ~clock ~client ~control config =
   let collecting = match collecting with Some c -> c | None -> new_collecting () in
   let me =
     match C.whoami client with
@@ -1721,7 +1837,7 @@ let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?
   let push = match push with Some p -> p | None -> Push_expected.create client ~project:config.project in
   let acts_on_problems = recreates <> None in
   let recreates = match recreates with Some r -> r | None -> Recreate_log.create ~file:None ~log in
-  let t = { now = (fun () -> Eio.Time.now clock); config; server; client; poster; control; me; busy; attached; code; push; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; starts = Start_hold.create ~now:(fun () -> Eio.Time.now clock) ~waits:start_waits; again = false; acts_on_problems; sizes = Sizes.default; sizes_error = None; code_in; held_said; visit_said = (match visit_said with Some v -> v | None -> Hashtbl.create 4); info_outage = (match info_outage with Some o -> o | None -> info_outage_create ()); log; gate } in
+  let t = { now = (fun () -> Eio.Time.now clock); config; server; client; poster; control; me; busy; attached; code; push; unanswered = Hashtbl.create 4; refused = None; reviews = Id.Set.empty; answers = Id.Set.empty; ended; collect_mode = collect; collect_hold; collecting; recreates; starts = Start_hold.create ~now:(fun () -> Eio.Time.now clock) ~waits:start_waits; again = false; acts_on_problems; sizes = Sizes.default; sizes_error = None; code_in; held_said; visit_said = (match visit_said with Some v -> v | None -> Hashtbl.create 4); info_outage = (match info_outage with Some o -> o | None -> info_outage_create ()); log; gate } in
   if once then pass ~dry_run t
   else begin
     (* Wake-ups: revisions of the project, and a timer. One pending wake-up
@@ -1793,7 +1909,15 @@ let run ?gate ?(collect = `Off) ?(collect_hold = hold) ?collecting ?visit_said ?
       end;
       loop ()
     in
-    loop ()
+    (* Cut off by the host: the pass under way ends first, its request perhaps
+       one that hangs. What it wanted was decided for an agent that has no
+       rights any more, and beside the cut-off it would resume what that
+       suspends. *)
+    match cut_off with
+    | None -> loop ()
+    | Some c ->
+        Eio.Fiber.first loop (fun () -> Cut_off.asked c);
+        Cut_off.serve ~clock t c
   end
 
 module For_tests = struct

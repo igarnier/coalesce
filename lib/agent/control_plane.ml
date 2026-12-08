@@ -325,16 +325,18 @@ module Suspendable : sig
   val of_owned : Owned.t -> t
   val cut_off : server:string option -> project:string -> record -> t option
   val record : t -> record
+  val forced : t -> bool
 end = struct
-  type t = record
+  type t = { record : record; forced : bool }
 
-  let of_owned = Owned.record
-  let record r = r
+  let of_owned o = { record = Owned.record o; forced = false }
+  let record t = t.record
+  let forced t = t.forced
 
   let cut_off ~server ~project (r : record) =
     match Owned.classify ~server ~own_key:(fun k -> String.starts_with ~prefix:(project ^ "/") k) r with
-    | `Ours o -> Some (Owned.record o)
-    | `Adoptable a -> Some (Owned.Adoptable.record a)
+    | `Ours o -> Some { record = Owned.record o; forced = true }
+    | `Adoptable a -> Some { record = Owned.Adoptable.record a; forced = true }
     | `Not_ours _ -> None
 end
 
@@ -677,7 +679,8 @@ let put c ~key spec =
     [Error `Unsupported] from a control plane without these endpoints. *)
 let suspend c (s : Suspendable.t) =
   let id = (Suspendable.record s).id in
-  match request c `POST ("/v1/sandboxes/" ^ enc id ^ "/suspend?mode=stop") ~body:(`Assoc []) with
+  let force = if Suspendable.forced s then "&force=1" else "" in
+  match request c `POST ("/v1/sandboxes/" ^ enc id ^ "/suspend?mode=stop" ^ force) ~body:(`Assoc []) with
   | Error e -> Error (`Failed e)
   | Ok ((200 | 204), _) -> Ok ()
   | Ok ((404 | 405), text)

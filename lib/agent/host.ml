@@ -177,7 +177,7 @@ let migrate_state ~log ~legacy (sb : sandboxes) =
       with Sys_error e -> log ("renaming the mirror: " ^ e)
   end
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(stale_every = 15.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?(fetch_retry = (30., 300.)) ?collect_hold ?(retry_every = 15.) ?(held_wait = (15., 300.)) ?held_said ?start_waits ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(stale_every = 15.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?(fetch_retry = (30., 300.)) ?collect_hold ?(retry_every = 15.) ?(held_wait = (15., 300.)) ?held_said ?start_waits ?cut_off ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* Step 3.0's shadow, once made (below, with the sandboxes): asked by
      the reconciler's gate, poked by a turn's end and an export's outcome. *)
@@ -292,6 +292,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
   let clock_r = (clock :> float Eio.Time.clock_ty Eio.Resource.t) in
   (* The sandbox reconciler's wake-up (read only with sandboxes). *)
   let wake = Eio.Stream.create 1 in
+  let cut_off = match cut_off with Some c -> c | None -> Sandbox.Cut_off.create () in
   let waiting = Waiting.create () in
   let model = ref config.model in
   let poke () = if Eio.Stream.length wake = 0 then Eio.Stream.add wake () in
@@ -547,7 +548,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
             ~ended:(fun v ->
               let given_up kind = match Visits.owed ~me:me.handle kind v with Some o -> Visit_end.given_up t.visit_end o | None -> false in
               given_up Review || given_up Answer)
-            ~wake ~sw ~clock ~client
+            ~wake ~cut_off ~sw ~clock ~client
             ~current:(fun () -> Option.value t.sandbox_spec ~default:spec)
             ~control:sb.control spec;
           `Stop_daemon);
@@ -1056,11 +1057,17 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
     match C.inbox ~project:config.project ~wait:60 client with
     | Error (C.Api { status = 401; _ } as e) ->
         (* Its token revoked, or its principal disabled (SPEC §1.3): its
-           sandboxes are suspended (the reconciler, cut off, does it), then
-           the host stops. *)
+           sandboxes are suspended (the reconciler does it), then the host
+           stops. What may still run is said here: the board refuses us. *)
         log (Format.asprintf "inbox: %a: no longer authorised; suspending the sandboxes, then stopping" C.pp_error e);
-        t.poke ();
-        Eio.Time.sleep clock 10.;
+        if config.sandboxes <> None then begin
+          match Sandbox.Cut_off.now cut_off with
+          | { listed = false; _ } -> log "cut off: the control plane did not say which sandboxes there are: they may still run, and their agents with them"
+          | { may_run = []; not_ours = []; _ } -> log "cut off: every sandbox is suspended"
+          | { may_run; not_ours; _ } ->
+              if may_run <> [] then log ("cut off: these sandboxes may still run, and their agents with them: " ^ String.concat ", " may_run);
+              if not_ours <> [] then log ("cut off: these sandboxes can't be stopped from here, as they aren't this server's by their label: " ^ String.concat ", " not_ours)
+        end;
         failwith "this host's principal is no longer authorised (token revoked, or disabled)"
     | Error e ->
         log (Format.asprintf "inbox: %a" C.pp_error e);

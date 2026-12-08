@@ -1170,6 +1170,7 @@ type fake = {
           and its reason (abscind 86901f8's transient ones among them) *)
   mutable refuse_delete : string list;  (** sandboxes (by id) whose next deletion is refused (once per occurrence) *)
   mutable refuse_suspend : string list;  (** sandboxes (by id) whose next suspend is refused (once per occurrence) *)
+  mutable on_suspend : string -> unit;  (** called with the id before a suspend is done *)
   mutable on_resume : string -> [ `Works | `Fails | `Works_unsaid ];
       (** what a resume does, asked with the id: works; fails as abscind's
           whose agent is not ready (500, the record as it was); or works, and
@@ -1214,7 +1215,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; activity = `As_it_is; on_busy = ignore; drop = ignore; remove = ignore; refuse_attach = 0; refuse_exited = false; lose_prompt = None; prompts_said = `As_they_are; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; on_resume = (fun _ -> `Works); on_import = ignore; on_status = ignore; refuse_status = []; info_status = None; exit_ends = false } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; activity = `As_it_is; on_busy = ignore; drop = ignore; remove = ignore; refuse_attach = 0; refuse_exited = false; lose_prompt = None; prompts_said = `As_they_are; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; on_suspend = ignore; on_resume = (fun _ -> `Works); on_import = ignore; on_status = ignore; refuse_status = []; info_status = None; exit_ends = false } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1721,21 +1722,29 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           respond 204 None
       (* abscind's suspend (mode stop: its agent stops, the record stays,
          exited, suspended) and resume (running again; the agent starts on
-         the next attach). *)
+         the next attach). During a turn, a suspend must be forced. *)
+      | `POST, [ "v1"; "sandboxes"; id; "suspend" ]
+        when suspend
+             && Uri.get_query_param uri "force" <> Some "1"
+             && (List.assoc_opt id fake.busy = Some (`Bool true)
+                || match Hashtbl.find_opt agents id with Some a -> Hashtbl.length a.prompts > 0 | None -> false) ->
+          fake.calls <- ("SUSPEND refused " ^ id) :: fake.calls;
+          respond 409 (Some (`Assoc [ ("error", `String "a turn is in progress (force=1 to suspend anyway)"); ("reason", `String "turn_in_progress") ]))
       | `POST, [ "v1"; "sandboxes"; id; "suspend" ] when suspend && List.mem id fake.refuse_suspend ->
           let rec drop = function [] -> [] | x :: rest when x = id -> rest | x :: rest -> x :: drop rest in
           fake.refuse_suspend <- drop fake.refuse_suspend;
           respond 500 (Some (`Assoc [ ("error", `String "suspend refused by the test") ]))
       | `POST, [ "v1"; "sandboxes"; id; ("suspend" | "resume") as what ] when suspend -> (
           let not_ready () = respond 500 (Some (`Assoc [ ("error", `String "agentd is not ready after 15 s") ])) in
-          let outcome = if what = "resume" then fake.on_resume id else `Works in
+          let outcome = if what = "resume" then fake.on_resume id else (fake.on_suspend id; `Works) in
           match List.find_opt (fun (k, _) -> id_of k = id) fake.sandboxes with
           | None -> respond 404 (Some (`Assoc [ ("error", `String ("no sandbox " ^ id)) ]))
           | Some _ when outcome = `Fails ->
               fake.calls <- ("RESUME failed " ^ id) :: fake.calls;
               not_ready ()
           | Some (key, (spec, fields)) ->
-              fake.calls <- (String.uppercase_ascii what ^ " " ^ id) :: fake.calls;
+              let forced = if Uri.get_query_param uri "force" = Some "1" then " forced" else "" in
+              fake.calls <- (String.uppercase_ascii what ^ " " ^ id ^ forced) :: fake.calls;
               if what = "suspend" then
                 Option.iter
                   (fun a ->
@@ -4873,7 +4882,8 @@ let test_sandbox_failure_said () =
 
 
 (* Cut off from the project (SPEC §1.3, bsterhc5): its agent removed, the
-   host suspends what it runs there at once, instead of letting it run on. *)
+   host suspends what it runs there at once, instead of letting it run on, a
+   turn in progress too (pxeh5qns). A suspend of the plan's doesn't end one. *)
 let test_cut_off () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->
@@ -4883,9 +4893,100 @@ let test_cut_off () =
   pass ();
   let id = "abscind-demo-" ^ Id.to_string a in
   Alcotest.(check bool) "running" true (List.exists (fun c -> c = "PUT demo/" ^ Id.to_string a) fake.calls);
+  fake.busy <- [ (id, `Bool true) ];
+  ignore (ok (C.post bob_c "demo" (Entry.Task a) Entry.Question "Which colour?"));
+  pass ();
+  Alcotest.(check (pair string bool)) "wanted suspended, in a turn: not ended" ("SUSPEND refused " ^ id, false)
+    (List.hd fake.calls, is_suspended fake ("demo/" ^ Id.to_string a));
   ignore (ok (C.remove_member ~reassign_to:(Handle.of_string_exn "ilias") admin "demo" bob));
   pass ();
-  Alcotest.(check string) "suspended" ("SUSPEND " ^ id) (List.hd fake.calls)
+  Alcotest.(check (pair string bool)) "cut off: ended, and suspended" ("SUSPEND " ^ id ^ " forced", true)
+    (List.hd fake.calls, is_suspended fake ("demo/" ^ Id.to_string a))
+
+(* The host's access gone (pxeh5qns): asked of the reconciler, which ends its
+   pass and answers what is left. *)
+let with_cut_off ?suspend ?control:other ?(every = 0.2) ?(within = 20.) n f =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control ?suspend @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let tasks = List.init n (fun i -> create admin ~owner:bob (Printf.sprintf "task %d" i)) in
+  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+  let key t = "demo/" ^ Id.to_string t and id t = "abscind-demo-" ^ Id.to_string t in
+  fake.busy <- List.map (fun t -> (id t, `Bool true)) tasks;
+  let request = S.Cut_off.create ~every ~within () in
+  let control = match other with Some c -> c ~sw | None -> control in
+  Eio.Fiber.fork_daemon ~sw (fun () ->
+      S.run ~cut_off:request ~log:quiet ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+      `Stop_daemon);
+  let cut_off () =
+    let since = Unix.gettimeofday () in
+    let left = S.Cut_off.now request in
+    (left, Unix.gettimeofday () -. since)
+  in
+  let question t = ignore (ok (C.post bob_c "demo" (Entry.Task t) Entry.Question "Which colour?")) in
+  f ~admin ~question ~fake ~tasks ~key ~id ~cut_off
+
+let left = Alcotest.testable (fun f (l : S.Cut_off.left) -> Format.fprintf f "listed %b, may run: %s, not ours: %s" l.listed (String.concat " " l.may_run) (String.concat " " l.not_ours)) ( = )
+
+(* One whose suspend hangs holds no other, nor the tries of one whose suspend
+   fails. The time over, it is the one that may run. *)
+let test_cut_off_hangs () =
+  with_cut_off ~within:3. 3 @@ fun ~admin:_ ~question:_ ~fake ~tasks ~key ~id ~cut_off ->
+  let a, b, c = match tasks with [ a; b; c ] -> (a, b, c) | _ -> assert false in
+  fake.on_suspend <- (fun i -> if i = id a then Eio.Time.sleep (clock ()) 30.);
+  fake.refuse_suspend <- [ id b; id b ];
+  let l, _ = cut_off () in
+  Alcotest.check left "the one that hangs" { listed = true; may_run = [ id a ]; not_ours = [] } l;
+  Alcotest.(check (list bool)) "the others suspended" [ true; true ] (List.map (fun t -> is_suspended fake (key t)) [ b; c ])
+
+(* A pass that waits for a create or a resume: ended, the others suspended
+   meanwhile. The control plane goes on with it, so its sandbox is suspended
+   too, once it is there. *)
+let test_cut_off_in_pass what () =
+  with_cut_off 2 @@ fun ~admin ~question ~fake ~tasks ~key ~id ~cut_off ->
+  let a, b = match tasks with [ a; b ] -> (a, b) | _ -> assert false in
+  let goes_on, go_on = Eio.Promise.create () and hangs = ref false in
+  let hang () =
+    hangs := true;
+    Eio.Promise.await goes_on
+  in
+  let started =
+    match what with
+    | `Create ->
+        fake.on_put <- (fun _ -> hang ());
+        create admin ~owner:bob "another"
+    | `Resume ->
+        fake.busy <- [ (id a, `Bool true) ];
+        fake.on_resume <- (fun _ -> hang (); `Works);
+        question b;
+        eventually "suspended while it waits" (fun () -> is_suspended fake (key b));
+        answer admin b "Blue.";
+        b
+  in
+  eventually "a start that hangs" (fun () -> !hangs);
+  let l = Eio.Fiber.pair (fun () -> fst (cut_off ())) (fun () ->
+      eventually "the other suspended meanwhile" (fun () -> is_suspended fake (key a));
+      Eio.Promise.resolve go_on ()) |> fst in
+  Alcotest.check left "nothing left" { listed = true; may_run = []; not_ours = [] } l;
+  Alcotest.(check bool) "the one started too, after its start" true
+    (is_suspended fake (key started) && List.mem ("SUSPEND " ^ id started ^ " forced") fake.calls)
+
+(* Not stoppable from here: said, and not waited for. The listing that never
+   answers: nothing is known. *)
+let test_cut_off_left () =
+  (with_cut_off ~suspend:false 1 @@ fun ~admin:_ ~question:_ ~fake ~tasks ~key:_ ~id ~cut_off ->
+   let unlabelled = function
+     | `Assoc l ->
+         `Assoc (List.map (function "labels", `Assoc ls -> ("labels", `Assoc (List.filter (fun (k, _) -> k <> CP.label_server) ls)) | x -> x) l)
+     | j -> j
+   in
+   fake.sandboxes <- List.map (fun (k, (spec, f)) -> (k, (unlabelled spec, f))) fake.sandboxes;
+   let l, took = cut_off () in
+   Alcotest.check left "not ours by its label" { listed = true; may_run = []; not_ours = List.map id tasks } l;
+   Alcotest.(check bool) "not waited for" true (took < 10.));
+  let nowhere ~sw = CP.control ~sw ~net:(Eio.Stdenv.net (env ())) ~base:"http://127.0.0.1:1/" ~token:"x" () in
+  with_cut_off ~control:nowhere ~within:1. 1 @@ fun ~admin:_ ~question:_ ~fake:_ ~tasks:_ ~key:_ ~id:_ ~cut_off ->
+  Alcotest.check left "never listed" { listed = false; may_run = []; not_ours = [] } (fst (cut_off ()))
 
 (* A control plane without suspend (before abscind's A5): the host suspends
    by deleting the sandbox, volumes kept, as before. *)
@@ -12312,6 +12413,45 @@ let cancel_notes admin task why =
 let sandboxed_config ~tmp base control =
   { base with Coalesce_agent.Host.sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "host-state.json"; follow = 60. }; repo = None }
 
+(* A whole host whose agent is disabled in the middle of a turn (pxeh5qns): the
+   turn ended, its sandbox suspended, and the host stops only then, whatever
+   the suspend takes. *)
+let test_host_cut_off_in_turn () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, ("FAKE_ACP_SLOW", "120") :: base.env) @@ fun fake control ->
+  let config = sandboxed_config ~tmp base control in
+  Eio.Switch.run @@ fun sw ->
+  let ended, stopped = Eio.Promise.create () and said = ref [] in
+  Eio.Fiber.fork ~sw (fun () ->
+      let why =
+        try
+          Eio.Switch.run @@ fun hsw ->
+          Coalesce_agent.Host.run
+            ~log:(fun l -> said := l :: !said; Watchdog.host_log l)
+            ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ())
+            ~client:bob_c ~server:(fst !last_server) config
+        with Failure m -> m
+      in
+      Eio.Promise.resolve stopped why);
+  let a = create admin "Paint the shed" ~owner:bob in
+  let key = "demo/" ^ Id.to_string a in
+  eventually "the agent's question" (fun () -> has "begin");
+  answer admin a "Blue.";
+  eventually "in a turn" (fun () -> has "slow turn");
+  let done_at = ref 0. in
+  fake.on_suspend <-
+    (fun _ ->
+      Eio.Time.sleep (clock ()) 12.;
+      done_at := Unix.gettimeofday ());
+  fake.calls <- [];
+  ignore (ok (C.set_disabled ~reassign_to:(Handle.of_string_exn "ilias") admin bob true));
+  let why = Eio.Promise.await ended in
+  Alcotest.(check bool) ("stopped: " ^ why) true (contains why "no longer authorised");
+  Alcotest.(check bool) "its suspend done by then" true (!done_at > 0. && is_suspended fake key);
+  Alcotest.(check bool) "forced" true (List.mem ("SUSPEND abscind-demo-" ^ Id.to_string a ^ " forced") fake.calls);
+  Alcotest.(check bool) "said in its log" true (List.exists (fun l -> contains l "every sandbox is suspended") !said)
+
 (* The reconciler's passes close together: a sandbox that ended is
    recreated by one. *)
 let passing_often config =
@@ -17588,6 +17728,11 @@ let () =
           Alcotest.test_case "suspend without the control plane's support" `Quick test_suspend_fallback;
           Alcotest.test_case "host.sandbox from outcomes and the record (1dqpgk8y)" `Quick test_sandbox_field_outcomes;
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
+          Alcotest.test_case "cut off: one hangs, the others go (pxeh5qns)" `Quick test_cut_off_hangs;
+          Alcotest.test_case "cut off: in a create (pxeh5qns)" `Quick (test_cut_off_in_pass `Create);
+          Alcotest.test_case "cut off: in a resume (pxeh5qns)" `Quick (test_cut_off_in_pass `Resume);
+          Alcotest.test_case "cut off: what is left (pxeh5qns)" `Quick test_cut_off_left;
+          Alcotest.test_case "cut off in a turn: a whole host (pxeh5qns)" `Quick test_host_cut_off_in_turn;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
           Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "a problem said once it lasted (mrkr3h4j)" `Quick test_problem_waits; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "a task's path, checked (b7vre2z2)" `Quick test_local_workdir; Alcotest.test_case "a path refused, in a host (b7vre2z2)" `Quick test_host_workdir_refused; Alcotest.test_case "resumed by a local host (5ebk0g4g)" `Quick test_host_resume_not_known; Alcotest.test_case "a message after a permission (shmahnv3)" `Quick test_host_message_after_permission; Alcotest.test_case "a permission after completing (dncsnw0y)" `Quick test_host_permission_after_complete; Alcotest.test_case "the first prompt leads (bn0saf2x)" `Quick test_first_prompt_leads; Alcotest.test_case "the first prompt fails (bn0saf2x)" `Quick test_first_prompt_fails; Alcotest.test_case "a lead made as its prompt goes (rtfvdnq5)" `Quick test_led_after_gate; Alcotest.test_case "one lead for a prompt (rtfvdnq5)" `Quick test_led_once; Alcotest.test_case "the link ends in the opening (bn0saf2x)" `Quick test_link_ends_in_opening; Alcotest.test_case "feedback that fails in an earlier turn (bn0saf2x)" `Quick test_feedback_fails_in_turn; Alcotest.test_case "an earlier turn ends in the opening (bn0saf2x)" `Quick test_earlier_turn_ends_in_opening; Alcotest.test_case "feedback on a dead link (b33sn9wx)" `Quick test_feedback_on_dead_link; Alcotest.test_case "told to an ended session (b33sn9wx)" `Quick test_told_to_ended; Alcotest.test_case "ended while told in a turn (b33sn9wx)" `Quick test_ends_while_told_in_turn; Alcotest.test_case "an opening that takes long (416jscq6)" `Quick test_slow_opening; Alcotest.test_case "reassigned while being opened (416jscq6)" `Quick test_reassigned_in_opening; Alcotest.test_case "a subtask ready while being opened (416jscq6)" `Quick test_subtask_ready_in_opening; Alcotest.test_case "an opening that fails late (416jscq6)" `Quick test_opening_fails_late; Alcotest.test_case "a model never set (416jscq6)" `Quick test_model_never_set; Alcotest.test_case "ACP: no answer in time (416jscq6)" `Quick test_acp_silent; Alcotest.test_case "away and back (42dfjdsj)" `Quick test_away_and_back; Alcotest.test_case "assigned during a visit (42dfjdsj)" `Quick test_assigned_in_visit; Alcotest.test_case "ready below a visit (42dfjdsj)" `Quick test_ready_below_visit; Alcotest.test_case "a visit's task not read (42dfjdsj)" `Quick test_visit_not_read; Alcotest.test_case "reopened at its end (42dfjdsj)" `Quick test_reopened_at_end; Alcotest.test_case "a message at its end (42dfjdsj)" `Quick test_message_at_end; Alcotest.test_case "a late stop (42dfjdsj)" `Quick test_late_stop; Alcotest.test_case "ready with the stop (42dfjdsj)" `Quick test_ready_with_stop; Alcotest.test_case "one opening at a time (qehtqj3c)" `Quick test_host_one_opening; Alcotest.test_case "turned away, then woken (qehtqj3c)" `Quick test_host_opening_wakes; Alcotest.test_case "a reopened task's start held (qehtqj3c)" `Quick test_host_start_reopened; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "a rewrite, what is pushed not known" `Quick test_code_receive_pushed_unknown; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "pushed before, another's on top (ch9bsx2z)" `Quick test_code_push_landed; Alcotest.test_case "the last copy of refused work (fkdqv3ck)" `Quick test_code_last_copy; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the mirror's fetches back off" `Quick test_fetch_backoff; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);
