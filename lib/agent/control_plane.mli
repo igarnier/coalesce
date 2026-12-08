@@ -299,6 +299,19 @@ val resume : control -> string -> (unit, start_error) result
     same key reuses them. *)
 val delete : control -> Owned.t -> (unit, string) result
 
+(** A deletion not done, by what its answer says of the volumes (n2epk78x). *)
+type delete_error =
+  | Delete_failed of string
+      (** a [4xx], or a [500] (its container could not be removed, and the
+          volumes go last): this request touched no volume. It says nothing
+          of an earlier one whose outcome is not known. *)
+  | Delete_not_known of string
+      (** no answer, or any other: the volumes may be gone, or some of them
+          ([503 volumes_left], [504 podman_timeout]). The same deletion can be
+          sent again; only its success settles it. *)
+
+val delete_error : delete_error -> string
+
 (** Why a sandbox's volumes are destroyed: every way, in one type. *)
 type reason =
   | Visit_over  (** a review's or an answer's sandbox, its visit over *)
@@ -313,7 +326,7 @@ val reason_to_string : reason -> string
 (** Delete it with its volumes (idempotent; also when the sandbox is gone
     already): the only call that destroys volumes. Logged ([log]) with the
     key and the reason first. *)
-val destroy : control -> log:(string -> unit) -> reason -> Owned.t -> (unit, string) result
+val destroy : control -> log:(string -> unit) -> reason -> Owned.t -> (unit, delete_error) result
 
 (** Follow the event stream (GET /v1/events) for [labels], calling [f] with
     each event's kind, until it ends: used as wake-ups only. *)

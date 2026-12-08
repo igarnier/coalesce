@@ -331,7 +331,7 @@ let held_start = function
   | `Collecting -> (collecting_kind, "**Start held**: the sandbox's volume is being collected; the prompt goes once that is finished or given up.")
   | `Resetting ->
       ( resetting_kind,
-        "**Start held**: a reset of this workstream's volume was begun and not finished. Run `coalesce agent reset` on this task again: it finishes the reset, or, refused, gives it up; the prompt goes after either." )
+        "**Start held**: a reset of this workstream's volume was begun and not finished. Run `coalesce agent reset` on this task again, until it is done: the prompt goes after that." )
   (* ckp0nwm0: [why] bounded by Attach_links.owed_in. *)
   | `Owed why ->
       ( owed_kind,

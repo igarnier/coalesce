@@ -605,7 +605,7 @@ let remove t ?(why = "removed") ?(keep = false) (o : Owned.t) =
   let r = Owned.record o in
   (* A review's volumes are of no use once its verdict is given ([keep]: it is
      not). *)
-  let outcome = if is_visit r && not keep then destroy t.control ~log:t.log Visit_over o else delete t.control o in
+  let outcome = if is_visit r && not keep then Result.map_error delete_error (destroy t.control ~log:t.log Visit_over o) else delete t.control o in
   (match outcome with Ok () -> t.log (Printf.sprintf "%s: %s" r.id why) | Error e -> t.log (Printf.sprintf "%s: %s" r.id e));
   outcome
 
@@ -1182,7 +1182,7 @@ let collect ~mode t idx ~acted =
                     incr went;
                     match destroy t.control ~log:t.log reason o with
                     | Ok () -> Hashtbl.remove t.collecting (key c)
-                    | Error e -> t.log (Printf.sprintf "%s: %s" id e)
+                    | Error e -> t.log (Printf.sprintf "%s: %s" id (delete_error e))
                   in
                   match (t.gate, reason, task_of (Owned.record o)) with
                   (* A work volume without the typed collector (a test's
@@ -1193,7 +1193,7 @@ let collect ~mode t idx ~acted =
                   | Some g, Settled _, Some root when not (g.candidate ~root || collecting_mark idx (Owned.record o) <> None) -> ()
                   | Some g, Settled _, Some root -> (
                       incr went;
-                      match g.collect ~root ~destroy:(fun () -> destroy t.control ~log:t.log reason o) with
+                      match g.collect ~root ~destroy:(fun () -> Result.map_error delete_error (destroy t.control ~log:t.log reason o)) with
                       | `Destroyed -> Hashtbl.remove t.collecting (key c)
                       (* Said by the gate, once per volume and reason. *)
                       | `Kept _ -> ()

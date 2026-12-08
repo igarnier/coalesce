@@ -77,7 +77,10 @@ val at_risk_to_string : at_risk -> string
     it ("stop the agent host first"; no [force] for that). Refused, unless
     [force], when something is {!at_risk} or cannot be told. Refused for
     another server's sandbox, or an unlabelled one under a key not ours.
-    The agent's session in it is always lost. [Ok] gives what was at
+    The agent's session in it is always lost. One left unfinished (a stop,
+    or a destroy whose outcome is not known: n2epk78x) is finished by the
+    next, with no [force] and no look at what is at risk, and is never
+    given up: some of its volumes may be gone. [Ok] gives what was at
     risk (lost, when forced), and what could not be recorded on the board
     afterwards (the note, a session field: the reset happened all the
     same). *)

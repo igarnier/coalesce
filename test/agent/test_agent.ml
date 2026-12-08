@@ -1169,6 +1169,11 @@ type fake = {
       (** the next exports' answers instead of a bundle, in order: a status
           and its reason (abscind 86901f8's transient ones among them) *)
   mutable refuse_delete : string list;  (** sandboxes (by id) whose next deletion is refused (once per occurrence) *)
+  mutable answer_delete : (int * [ `Gone | `Volume_left | `There ]) list;
+      (** the next deletions' answers, in order: a status other than 204, the
+          sandbox and its volumes gone, its volumes left, or all there *)
+  mutable refuse_volumes : int;  (** the next listings of volumes answered 500 *)
+  mutable refuse_sandboxes : int;  (** the next listings of sandboxes answered 500 *)
   mutable refuse_suspend : string list;  (** sandboxes (by id) whose next suspend is refused (once per occurrence) *)
   mutable unfinished : string list;  (** the sandboxes whose creation didn't finish: a suspend answers 409 [creation_unfinished] *)
   mutable on_suspend : string -> unit;  (** called with the id before a suspend is done *)
@@ -1216,7 +1221,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; activity = `As_it_is; on_busy = ignore; drop = ignore; remove = ignore; refuse_attach = 0; refuse_exited = false; lose_prompt = None; prompts_said = `As_they_are; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; unfinished = []; on_suspend = ignore; on_resume = (fun _ -> `Works); on_import = ignore; on_status = ignore; refuse_status = []; info_status = None; exit_ends = false } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; activity = `As_it_is; on_busy = ignore; drop = ignore; remove = ignore; refuse_attach = 0; refuse_exited = false; lose_prompt = None; prompts_said = `As_they_are; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; answer_delete = []; refuse_volumes = 0; refuse_sandboxes = 0; refuse_suspend = []; unfinished = []; on_suspend = ignore; on_resume = (fun _ -> `Works); on_import = ignore; on_status = ignore; refuse_status = []; info_status = None; exit_ends = false } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1460,6 +1465,9 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           respond 200 (Some (`Assoc [ ("images", `List [ `Assoc [ ("names", `List [ `String "localhost/abscind-x:latest" ]) ] ]) ]))
       | `GET, [ "v1"; "info" ] -> respond 200 (Some (`Assoc [ ("image", `String "x") ]))
       (* abscind's volumes: those of live sandboxes (in use) and those kept. *)
+      | `GET, [ "v1"; "volumes" ] when fake.refuse_volumes > 0 ->
+          fake.refuse_volumes <- fake.refuse_volumes - 1;
+          respond 500 (Some (`Assoc [ ("error", `String "volumes refused by the test") ]))
       | `GET, [ "v1"; "volumes" ] ->
           let filters =
             List.concat_map
@@ -1473,6 +1481,9 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           let one k labels in_use = `Assoc [ ("id", `String (id_of k)); ("key", `String k); ("labels", labels); ("volumes", `List []); ("inUse", `Bool in_use) ] in
           let vols = List.filter_map (fun (k, l) -> if matching l then Some (one k l (List.mem_assoc k fake.sandboxes)) else None) fake.kept in
           respond 200 (Some (`Assoc [ ("volumes", `List vols) ]))
+      | `GET, [ "v1"; "sandboxes" ] when fake.refuse_sandboxes > 0 ->
+          fake.refuse_sandboxes <- fake.refuse_sandboxes - 1;
+          respond 500 (Some (`Assoc [ ("error", `String "sandboxes refused by the test") ]))
       | `GET, [ "v1"; "sandboxes" ] ->
           let filters =
             List.concat_map
@@ -1709,6 +1720,13 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           let rec drop = function [] -> [] | x :: rest when x = id -> rest | x :: rest -> x :: drop rest in
           fake.refuse_delete <- drop fake.refuse_delete;
           respond 500 (Some (`Assoc [ ("error", `String "deletion refused by the test") ]))
+      | `DELETE, [ "v1"; "sandboxes"; id ] when fake.answer_delete <> [] ->
+          let status, what = List.hd fake.answer_delete in
+          fake.answer_delete <- List.tl fake.answer_delete;
+          fake.calls <- Printf.sprintf "DELETE %d %s" status id :: fake.calls;
+          if what <> `There then fake.sandboxes <- List.filter (fun (k, _) -> id_of k <> id) fake.sandboxes;
+          if what = `Gone then fake.kept <- List.filter (fun (k, _) -> id_of k <> id) fake.kept;
+          respond status (Some (`Assoc [ ("error", `String "answered by the test") ]))
       | `DELETE, [ "v1"; "sandboxes"; id ] ->
           (* Its agent goes with it. *)
           Option.iter
@@ -2607,12 +2625,14 @@ let test_reset_mark () =
   (match mark m with
   | Some s -> Alcotest.(check bool) "resetting: dirty, its occupants kept" true (Hosted.resetting s && Hosted.dirty s && occ_of (Some s) = occ_of (Some dirty))
   | None -> Alcotest.fail "no mark");
-  (* A1: the next reset refused (unpushed work, no --force): the earlier
-     one given up, the mark exactly as it was, the volume there. *)
+  (* Never given up by the next one: what the first deleted is not known. *)
+  fake.answer_delete <- [ (500, `There) ];
   (match reset m with
-  | Error e -> Alcotest.(check bool) ("refused, the earlier given up: " ^ e) true (contains e "would lose" && contains e "is given up")
-  | Ok _ -> Alcotest.fail "reset without --force");
-  Alcotest.(check bool) "the mark as it was" true (match mark m with Some s -> Hosted.slot_equal s dirty | None -> false);
+  | Error e -> Alcotest.(check bool) ("not deleted, the earlier one unfinished: " ^ e) true (contains e "run this again")
+  | Ok _ -> Alcotest.fail "reset, its destroy failed");
+  Alcotest.(check bool) "still resetting" true (match mark m with Some s -> Hosted.resetting s | None -> false);
+  ignore (ok (C.As_host.update_hosted host "demo" m [ Not_collected { turn = 2 } ]));
+  Alcotest.(check bool) "given up by hand: the mark as it was" true (match mark m with Some s -> Hosted.slot_equal s dirty | None -> false);
   Alcotest.(check bool) "nothing destroyed" false (List.mem ("DELETE " ^ id_of m) fake.calls);
   (* A Turn landing between reset's read and its Resetting: refused,
      nothing destroyed. *)
@@ -2652,6 +2672,82 @@ let test_reset_mark () =
   ignore (ok (C.As_host.update_hosted host "demo" cr [ Occupants { turn = 1; occupants = Id.Set.singleton bm }; Compared { turn = 1 }; Turn { expected = Some 1 } ]));
   (match reset ~force:true bm with Ok _ -> () | Error e -> Alcotest.fail ("reset on another's root: " ^ e));
   Alcotest.(check bool) "carol's root's mark: clean at 3, open" true (match mark cr with Some s -> s.turn = 3 && s.phase = Open && not (Hosted.dirty s) | None -> false)
+
+(* A reset whose destroy has an outcome not known (n2epk78x): its mark stays, and
+   the next one finishes it, without --force and without looking at the
+   workspace again. *)
+let test_reset_not_known () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent.Sandbox_admin in
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let host = C.As_host.of_client bob_c in
+  let key t = "demo/" ^ Id.to_string t in
+  let id_of t = "abscind-demo-" ^ Id.to_string t in
+  let reset ?(force = false) t = A.reset ~client:bob_c ~control ~project:"demo" ~force ~log:ignore t in
+  let slot t = (ok (C.task bob_c "demo" t)).task.hosted.slot in
+  let resetting t = match slot t with Some s -> Hosted.resetting s | None -> false in
+  let session t = (ok (C.task bob_c "demo" t)).task.hosted.session <> None in
+  let notes t = List.length (entries_with admin t ~sub:"**Reset** by") in
+  let fails what sub t r =
+    (match r with Error e -> Alcotest.(check bool) (what ^ ": " ^ e) true (contains e sub) | Ok _ -> Alcotest.failf "%s: reset" what);
+    Alcotest.(check (pair bool int)) (what ^ ": the mark stays, nothing said") (true, 0) (resetting t, notes t)
+  in
+  let finished what t =
+    (match reset t with
+    | Ok (_, unrecorded) -> Alcotest.(check (list string)) (what ^ ": all recorded") [] unrecorded
+    | Error e -> Alcotest.failf "%s: %s" what e);
+    Alcotest.(check bool) (what ^ ": the mark clean at the next turn") true
+      (match slot t with Some s -> s.turn = 3 && s.phase = Open && not (Hosted.dirty s) | None -> false);
+    Alcotest.(check (triple bool int bool)) (what ^ ": its session forgotten, said once, its volumes gone") (false, 1, false)
+      (session t, notes t, List.mem_assoc (key t) fake.kept)
+  in
+  (* Its workspace can't be looked at (no repository): only --force begins. *)
+  let begun what answer =
+    let t = create admin ~owner:bob what in
+    pass ();
+    ignore
+      (ok
+         (C.As_host.update_hosted host "demo" t
+            [ Occupants { turn = 1; occupants = Id.Set.singleton t }; Compared { turn = 1 }; Turn { expected = Some 1 }; Set_session (Some (Result.get_ok (Hosted.line_of_string "s-1"))) ]));
+    (match reset t with Error e -> Alcotest.(check bool) (what ^ ": --force needed") true (contains e "--force") | Ok _ -> Alcotest.fail "reset without --force");
+    fake.answer_delete <- [ answer ];
+    fails what "is not known" t (reset ~force:true t);
+    t
+  in
+  (* All gone, though answered 504; known so only once both listings answer. *)
+  let a = begun "gone" (504, `Gone) in
+  fake.refuse_sandboxes <- 1;
+  fails "gone, the sandboxes not listed" "run this again" a (reset a);
+  fake.refuse_volumes <- 1;
+  fails "gone, the volumes not listed" "run this again" a (reset a);
+  finished "gone" a;
+  (* A volume left: found by its key, and deleted. *)
+  let b = begun "a volume left" (503, `Volume_left) in
+  Alcotest.(check bool) "its volume there, its sandbox not" true (List.mem_assoc (key b) fake.kept && not (List.mem_assoc (key b) fake.sandboxes));
+  finished "a volume left" b;
+  (* All there. Reads that fail, a destroy refused or failed (which says nothing
+     of the first), and again an outcome not known: the mark stays each time. *)
+  let c = begun "there" (502, `There) in
+  fake.refuse_volumes <- 1;
+  fails "the volumes not listed" "run this again" c (reset c);
+  fake.refuse_sandboxes <- 1;
+  fails "the sandboxes not listed" "run this again" c (reset c);
+  fake.answer_delete <- [ (403, `There) ];
+  fails "refused" "run this again" c (reset c);
+  fake.answer_delete <- [ (500, `There) ];
+  fails "failed" "run this again" c (reset c);
+  fake.answer_delete <- [ (504, `There) ];
+  fails "not known again" "is not known" c (reset c);
+  finished "there" c;
+  Alcotest.(check bool) "destroyed" true (List.mem ("DELETE " ^ id_of c) fake.calls);
+  (* Refused at the first: given up. *)
+  let d = create admin ~owner:bob "d" in
+  pass ();
+  fake.answer_delete <- [ (403, `There) ];
+  (match reset ~force:true d with Error e -> Alcotest.(check bool) ("refused: " ^ e) true (contains e "is given up") | Ok _ -> Alcotest.fail "reset, refused");
+  Alcotest.(check bool) "  the mark as it was" false (resetting d)
 
 let test_reset () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
@@ -5087,8 +5183,6 @@ let test_cut_off_left () =
   with_cut_off ~control:nowhere ~within:1. 1 @@ fun ~admin:_ ~question:_ ~fake:_ ~tasks:_ ~key:_ ~id:_ ~cut_off ->
   Alcotest.check left "never listed" { listed = false; may_run = []; not_ours = [] } (fst (cut_off ()))
 
-(* A control plane without suspend (before abscind's A5): the host suspends
-   by deleting the sandbox, volumes kept, as before. *)
 (* A suspension recorded and not done (n2epk78x): asked again. One of a sandbox
    whose creation didn't finish can't be: it goes, its volumes kept. *)
 let test_suspend_not_done () =
@@ -5134,6 +5228,8 @@ let test_suspend_not_done () =
   Alcotest.(check (pair bool bool)) "made again on its volumes" (true, true) (did ("DELETE " ^ id c ^ " keep"), did ("PUT " ^ key c));
   Alcotest.(check int) "said so" 1 (List.length (entries_with admin c ~sub:"**Sandbox not running** (exited: its start did not finish); recreating it"))
 
+(* A control plane without suspend (before abscind's A5): the host suspends
+   by deleting the sandbox, volumes kept, as before. *)
 let test_suspend_fallback () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control ~suspend:false @@ fun fake control ->
@@ -18029,7 +18125,7 @@ let () =
           Alcotest.test_case "the shadow: a review writes nothing typed" `Quick test_shadow_review;
           Alcotest.test_case "the shadow: the local runtime writes nothing typed" `Quick test_shadow_local;
           Alcotest.test_case "the shadow: the collection's protocol" `Quick test_shadow_collect;
-          Alcotest.test_case "the shadow: reset's mark" `Quick test_reset_mark;
+          Alcotest.test_case "the shadow: reset's mark" `Quick test_reset_mark; Alcotest.test_case "a reset whose outcome is not known (n2epk78x)" `Quick test_reset_not_known;
           Alcotest.test_case "the shadow: the export outcomes, typed" `Quick test_exporter_typed;
           Alcotest.test_case "an export decided: the fence, an outage (B2b-1)" `Quick test_export_fence;
           Alcotest.test_case "the mirror's pending refs swept (xg1zbkm4)" `Quick test_sweep_pending;

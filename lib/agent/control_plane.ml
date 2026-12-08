@@ -712,12 +712,20 @@ let resume c id =
   | Ok ((200 | 204), _) -> Ok ()
   | Ok (status, text) -> Error (start_error_of status text)
 
+type delete_error = Delete_failed of string | Delete_not_known of string
+
+let delete_error = function Delete_failed e | Delete_not_known e -> e
+
 let delete_raw c ~keep_volume (o : Owned.t) =
   let id = (Owned.record o).id in
-  let* status, text = request c `DELETE ("/v1/sandboxes/" ^ enc id ^ if keep_volume then "?keepVolume=1" else "") in
-  if status = 204 || status = 200 || status = 404 then Ok () else Error (error_of status text)
+  match request c `DELETE ("/v1/sandboxes/" ^ enc id ^ if keep_volume then "?keepVolume=1" else "") with
+  | Error e -> Error (Delete_not_known e)
+  | Ok ((200 | 204 | 404), _) -> Ok ()
+  | Ok (status, text) ->
+      let e = error_of status text in
+      Error (if status >= 400 && status <= 500 then Delete_failed e else Delete_not_known e)
 
-let delete c o = delete_raw c ~keep_volume:true o
+let delete c o = Result.map_error delete_error (delete_raw c ~keep_volume:true o)
 
 type reason =
   | Visit_over

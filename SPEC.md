@@ -2190,13 +2190,19 @@ reconciler does the same when it writes the typed value (`shadow`).
     destroy (`resetting` at the turn read: a turn started since refuses
     the reset, nothing destroyed) and records it after (`collected`: the
     mark clean at the next turn, no occupants, never read as a volume
-    lost); its destroy refused, `not_collected` gives the mark back as it
-    was. While a mark is resetting no turn starts and nothing is
+    lost). Its destroy answered 500 (its container is still there, no
+    volume touched) or a `4xx`, `not_collected` gives the mark back as it
+    was. Any other answer, or none, and the outcome is not known
+    (n2epk78x): the mark stays resetting, and the command says so, and to
+    run it again. While a mark is resetting no turn starts and nothing is
     compared, and the prompts held are said once on the task, naming this
-    command. A reset left so by a stop is finished by the next one (its
-    destroy, or, the volume found gone, its record), or, that one refused
-    (`--force` not given, any other refusal), given up: the mark exactly
-    as it was, and the prompts go again. Another
+    command. A reset left so, or by a stop, is finished by the next one,
+    without `--force` and without looking at the workspace again: its loss
+    was accepted when it began, and no turn has started since. It destroys
+    what is left, or, all found gone, records it, the sessions and the note
+    as for any other. It is never given up: a read that fails, or a
+    destroy answered 500 or a `4xx` (which says nothing of the first one),
+    leaves the mark. Another
     server's sandbox, or an unlabelled one under a key not ours, is never
     reset; one made before the label under its own task's key is (the only
     way such a sandbox is destroyed), and the next is made with the label.
