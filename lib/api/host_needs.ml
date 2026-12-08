@@ -29,10 +29,10 @@ type slot_observed = {
 
 and markless = { maybe : Id.Set.t; seen : Id.Set.t }
 
-and member_forge = { branch : head option seen; merged : head option; waiting : copies seen }
+and member_forge = { branch : head option seen; merged : head option; copies : copies seen }
 
 and copies = { mirror : bool; forge : at_forge }
-and at_forge = Has | Has_not | Merge_not_known
+and at_forge = Merged | In_branch | Not_there | Merge_not_known
 
 (* L1 (80f2dfbq, the deep run's seed 659808004): work waiting at [h] whose
    head is neither in the mirror's pending ref nor at the forge (in its
@@ -42,9 +42,9 @@ and at_forge = Has | Has_not | Merge_not_known
    of a push that landed unrecorded, and merge it. The volume is the caller's to judge: absent ([needs]), or
    read with no branch for the task ([comparison]). The one test both
    doors call. *)
-let lost_from (w : Hosted.work) ~waiting =
+let lost_from (w : Hosted.work) ~copies =
   match w with
-  | Waiting _ -> waiting = Seen { mirror = false; forge = Has_not }
+  | Waiting _ -> copies = Seen { mirror = false; forge = Not_there }
   | Unknown | Nothing_to_push _ | At_forge _ | Refused _ -> false
 
 (* Its outcome, the same from both doors: the work refused as lost, at its
@@ -178,7 +178,7 @@ type observed = {
   task : V1.Task_view.t;
   slot : slot_observed;
   forge_branch : head option seen;
-  waiting_at : copies seen;
+  copies_at : copies seen;
   pr : Pr_obs.t seen;
   forge : [ `Answering | `Waited_for ];
   has_forge : bool;
@@ -248,16 +248,15 @@ let stray_sayings found =
 
 (* The forge watch over a task at the forge (F-3, F-4) ends once its
    outcome is final (80f2dfbq, B4a; Ilias's answer 1 to d6aeafe2): merged
-   at the head pushed, as observed (the work is in the base: a later move
-   or deletion of its branch tells nobody anything), or F-4 said (its
-   branch gone). Then its forge is not read for its rows. F-3's mark does
+   ([merged]: [copies]' word, in the base or under the head merged, with
+   another's commit on top or not, vysgc915: a later move or deletion of
+   its branch tells nobody anything), or F-4 said (its branch gone). Then
+   its forge is not read for its rows. F-3's mark does
    not end it, though it can name the work's own head: another's push,
    said, then taken in by the agent (71mfyedm). *)
-let watch_ended (v : V1.Task_view.t) ~(pr : Pr_obs.t seen) =
+let watch_ended (v : V1.Task_view.t) ~merged =
   match v.task.hosted.work with
-  | At_forge a -> (
-      (match pr with Seen (Merged { head = Some h; _ }) -> h = a.head | _ -> false)
-      || Hosted.Told.mem (Branch_gone a.head) v.task.hosted.told)
+  | At_forge a -> merged || Hosted.Told.mem (Branch_gone a.head) v.task.hosted.told
   | _ -> false
 
 let dirty (s : slot_observed) =
@@ -278,6 +277,23 @@ let collecting_at (s : slot_observed) =
 let resetting_at (s : slot_observed) =
   match s.root.task.hosted.slot with Some sl when Hosted.resetting sl -> Some sl.turn | _ -> None
 
+let merged_at (o : observed) = match o.copies_at with Seen { forge = Merged; _ } -> true | _ -> false
+
+(* F-5: in review, a round submitted since it was pushed: compare (a second
+   line, for a stop that lost a turn's mark). [there]: the forge seen at
+   its head, or merged. *)
+let round_row (o : observed) ~head ~(round : Hosted.round option) ~there =
+  let t = o.task.task in
+  match (o.task.effective_status, round, Hosted.round_of_int t.round) with
+  | Eff.In_review, Some r, _ when (r :> int) = t.round -> []
+  (* Not dirty, [there]: no new commit can exist (A4), and no comparison may
+     run (no sandbox, no volume): recorded for its round here, so that its
+     review may start (S3). A person's submission makes no turn. *)
+  | Eff.In_review, _, Ok r when (not (dirty o.slot)) && there ->
+      [ Record (Set_work { expected = At_forge { head; round }; next = At_forge { head; round = Some r } }) ]
+  | Eff.In_review, _, _ -> [ Compare ]
+  | (Eff.Todo | Eff.In_progress | Eff.Done | Eff.Cancelled), _, _ -> []
+
 (* The task's rows (model 1.4): one group per case of the work; a hold
    adds up with everything, actions add up unless marked alone. *)
 let task_rows (o : observed) =
@@ -297,7 +313,7 @@ let task_rows (o : observed) =
         | Not_known _ | Not_asked -> [])
     | Waiting w when Id.Set.is_empty o.slot.markless.maybe
                      && o.slot.sandbox = Seen (Absent { volume = false })
-                     && lost_from t.hosted.work ~waiting:o.waiting_at -> (
+                     && lost_from t.hosted.work ~copies:o.copies_at -> (
         (* L1, needs' door (W-6): not in the mirror, not at the forge nor
            merged there, and its slot has no volume: lost, recorded (a
            host's refusal, said by R-2 below). No markless volume in
@@ -310,8 +326,8 @@ let task_rows (o : observed) =
         let overdue = Timestamp.to_unix_seconds o.now -. Timestamp.to_unix_seconds w.since >= o.notice_after in
         let notice = if overdue then say o.task (Push_waiting w.head) (* W-2: adds up *) else [] in
         let act =
-          match o.waiting_at with
-          | Seen { mirror = true; forge } when forge <> Has || o.forge_branch = Seen (Some w.head) -> (
+          match o.copies_at with
+          | Seen { mirror = true; forge } when (match forge with Merged | In_branch -> false | Not_there | Merge_not_known -> true) || o.forge_branch = Seen (Some w.head) -> (
               match o.forge with
               (* W-1: the work in the mirror, the forge answering: push it,
                  at its own head, the ref there or ahead of it. Not where
@@ -327,7 +343,7 @@ let task_rows (o : observed) =
              gone: the deep run's seed 496071121, a reset after). A branch
              past it is then F-3's to say, or, by this host's own push
              unrecorded, the comparison's to export (wjpjt1p1). *)
-          | Seen { forge = Has; _ } ->
+          | Seen { forge = Merged | In_branch; _ } ->
               [ Record (Hosted.Set_work { expected = Waiting w; next = At_forge { head = w.head; round = w.round } }) ]
           (* Nowhere but perhaps in a merge not known, and no volume:
              nothing to export, and not said lost (wjpjt1p1). *)
@@ -340,9 +356,11 @@ let task_rows (o : observed) =
           | Not_known _ | Not_asked -> []
         in
         act @ notice
-    | At_forge a when watch_ended o.task ~pr:o.pr ->
-        (* The watch ended (merged, or gone and said): F-1 alone. *)
-        say o.task (Pushed a.head)
+    | At_forge a when watch_ended o.task ~merged:(merged_at o) ->
+        (* The watch ended. Merged: F-1 and F-5, as its review still waits
+           for its round (vysgc915). Gone and said: F-1 alone, its review
+           waits on a person. *)
+        say o.task (Pushed a.head) @ if merged_at o then round_row o ~head:a.head ~round:a.round ~there:true else []
     | At_forge a -> (
         let pushed = say o.task (Pushed a.head) (* F-1: adds up *) in
         match o.forge_branch with
@@ -351,16 +369,19 @@ let task_rows (o : observed) =
         (* F-4: the branch gone, decided by a read of its pull request made
            after the branch was seen gone (03c21c6, coalesce-e8's point 1:
            a merge must not be taken for a deletion). Merged at its head
-           ended the watch above (F-0). Closed, none, or merged at an older
-           head: deleted, its work not merged, said once. Open, not known,
-           or merged at a head not read: nothing this pass. No forge
+           ended the watch above, or over it (F-0). Closed, none, or merged
+           without it: deleted, its work not merged, said once; merged at a
+           commit the mirror lacks: said once, with no claim (vysgc915).
+           Open, not known, or merged at a head not read: nothing this
+           pass; nor while git can't tell whether the base has it. No forge
            configured: said once, with no claim about a merge. *)
         | Seen None -> (
-            match o.pr with
-            | Seen (Closed _ | None_open) -> pushed @ say o.task (Branch_gone a.head)
-            | Seen (Merged { head = Some h; _ }) when h <> a.head -> pushed @ say o.task (Branch_gone a.head)
-            | Not_asked -> pushed @ say o.task (Branch_gone a.head)
-            | Seen (Open _ | Merged _) | Not_known _ -> pushed)
+            match (o.copies_at, o.pr) with
+            | Not_known _, _ -> pushed
+            | _, Seen (Closed _ | None_open) -> pushed @ say o.task (Branch_gone a.head)
+            | _, Seen (Merged { head = Some h; _ }) when h <> a.head -> pushed @ say o.task (Branch_gone a.head)
+            | _, Not_asked -> pushed @ say o.task (Branch_gone a.head)
+            | _, (Seen (Open _ | Merged _) | Not_known _) -> pushed)
         | Seen (Some _) | Not_known _ | Not_asked ->
             (* F-2: at its head, a forge, none open: find or open it. *)
             let pr =
@@ -376,22 +397,8 @@ let task_rows (o : observed) =
               | Seen (Some _), (Not_known _ | Not_asked) -> []
               | (Seen None | Not_known _ | Not_asked), _ -> []
             in
-            (* F-5: in review, a round submitted since it was pushed: compare
-               (a second line, for a stop that lost a turn's mark). *)
-            let round =
-              match (o.task.effective_status, a.round, Hosted.round_of_int t.round) with
-              | Eff.In_review, Some r, _ when (r :> int) = t.round -> []
-              (* Not dirty, the forge seen at its head: no new commit can
-                 exist (A4), and no comparison may run (no sandbox, no
-                 volume): recorded for its round here, so that its review
-                 may start (S3). A person's submission makes no turn. *)
-              | Eff.In_review, _, Ok r when (not (dirty o.slot)) && o.forge_branch = Seen (Some a.head) ->
-                  [ Record (Set_work { expected = At_forge a; next = At_forge { a with round = Some r } }) ]
-              | Eff.In_review, _, _ -> [ Compare ]
-              | (Eff.Todo | Eff.In_progress | Eff.Done | Eff.Cancelled), _, _ -> []
-            in
             (* F-6: otherwise, nothing. *)
-            pushed @ pr @ round)
+            pushed @ pr @ round_row o ~head:a.head ~round:a.round ~there:(o.forge_branch = Seen (Some a.head)))
     (* N-2: nothing. (N-1 is dropped, model 1.4: new commits come only
        after a turn's mark, so the slot compares; with none, K-2.) *)
     | Nothing_to_push _ -> []
@@ -416,13 +423,14 @@ let needs (o : observed) =
 let settled (w : Hosted.work) (f : member_forge) =
   match w with
   | Nothing_to_push _ -> true
-  | At_forge { head; _ } -> f.branch = Seen (Some head) || f.merged = Some head
+  | At_forge { head; _ } -> (
+      f.branch = Seen (Some head) || f.merged = Some head || match f.copies with Seen { forge = Merged | In_branch; _ } -> true | _ -> false)
   | Unknown | Waiting _ | Refused _ -> false
 
 (* The slot's rows (model 1.4). *)
 let slot_needs (s : slot_observed) =
   let not_known = function Not_known _ | Not_asked -> true | Seen _ -> false in
-  let forge id = match Id.Map.find_opt id s.forges with Some f -> Lazy.force f | None -> { branch = Not_asked; merged = None; waiting = Not_asked } in
+  let forge id = match Id.Map.find_opt id s.forges with Some f -> Lazy.force f | None -> { branch = Not_asked; merged = None; copies = Not_asked } in
   (* SH-4 and SH-5 hold a volume: with none and no sandbox (seen absent),
      there is nothing to hold, and the forge is not read for them (B2b-2c:
      a collected slot reads nothing). *)
@@ -623,7 +631,7 @@ let comparison ~me (s : slot_observed) =
                     let round = match m.effective_status with Eff.In_review -> Result.to_option (Hosted.round_of_int m.task.round) | _ -> None in
                     let w = m.task.hosted.work in
                     let mine = Handle.equal m.task.owner me in
-                    let lost = Id.Set.is_empty s.markless.maybe && lost_from w ~waiting:f.waiting in
+                    let lost = Id.Set.is_empty s.markless.maybe && lost_from w ~copies:f.copies in
                     match compare ~lost w ~tip ~forge_branch ~round with
                     | `Same -> Some (c, clean)
                     | `Update next when mine ->

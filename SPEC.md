@@ -2081,9 +2081,9 @@ reconciler does the same when it writes the typed value (`shadow`).
   - a workstream's volume, its root a task that exists: by the typed
     rules alone (80f2dfbq, B1b; g028244k's model 2.3), never by
     `host.export`. Its slot must be collectable as the host's comparison
-    reads it: the mark clean at its turn, every member settled (at the
-    forge at its head, merged there, or nothing to push), nothing not
-    known. Then `collecting` on the mark, a fresh re-read (a sandbox on
+    reads it: the mark clean at its turn, every member settled (its
+    head in the forge's branch or merged, others' commits on top or not,
+    vysgc915, or nothing to push), nothing not known. Then `collecting` on the mark, a fresh re-read (a sandbox on
     the volume, or a member unsettled, gives the collection up:
     `not_collected`), the destroy, and `collected`. An open, cancelled or
     refused member holds the volume, as a task pinned there and moved away
@@ -3034,7 +3034,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     waiting, by a note on the task (git's last error, bounded, or "not
     known" after a restart; what to fix: the repository, the network, the
     credential in the host's git environment; that the host goes on
-    trying; how to try at once, restart the host), posted before the typed
+    trying; how to try at once, restart the host; where the mirror no longer
+    keeps the work, that instead, and that it is exported again from its
+    sandbox if that still has it, vysgc915), posted before the typed
     value's told mark is added (a crash between them says it twice, never
     not at all), and one message on the project log to the sponsor for
     the outage (remembered in memory: a host restart may say it once
@@ -3077,9 +3079,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     not kept, and is read again next time. At a host's start that is one
     read per such task, a burst under GitHub's rate limit (one paginated
     listing of the repository's pull requests is a later option). What
-    the comparison's holds (SH-4) and the lost-work check (L1) take for
-    merged is that observation's merged head, not the fields `host.pr`
-    and `host.pr_outcome`;
+    the comparison's holds (SH-4), the watch over the branch and the
+    lost-work check (L1) take for merged is that observation's merged head,
+    it or a commit that contains the work, or the base containing it
+    (vysgc915), not the fields `host.pr` and `host.pr_outcome`;
   - when it is found or opened is the task rows' (F-2, 80f2dfbq B3b): a
     task of the principal's at the forge (its typed value) whose branch
     the mirror's fetch shows at the repository, with a forge configured,
@@ -3382,14 +3385,19 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   - the work pushed (F-1), once per head;
   - the forge's branch moved by another (F-3), or gone (F-4). F-4 is
     decided on the pull request read after the branch was seen gone:
-    closed, none, or merged at an older head, told as deleted, its work
-    not merged; still open, not known, or merged at a head not read,
-    nothing yet; with no forge
+    closed, none, or merged without the work, told as deleted, its work
+    not merged; merged at a commit the mirror lacks (pushed on top and
+    squash-merged between two fetches, say), told as gone, with no claim
+    about the work, that its volume, if any, is kept, and that `coalesce
+    agent reset` lets it go (vysgc915); still open, not known, or merged at
+    a head not read, nothing yet; with no forge
     configured, told as gone, with no claim about a merge (03c21c6,
-    coalesce-e8's point 1). The watch ends once the task is merged at
-    the head pushed, or F-4 said (Ilias's answer 1 to d6aeafe2): a later
+    coalesce-e8's point 1). The watch ends once the work is merged, at
+    the head pushed or with others' commits on top (vysgc915), or F-4 said
+    (Ilias's answer 1 to d6aeafe2): a later
     move or deletion of a merged task's branch is not said, nor a later
-    push to one said gone. F-3 said does not end it, also once the agent
+    push to one said gone. Merged, a review round submitted since the push
+    is still recorded (F-5), so that its review may start. F-3 said does not end it, also once the agent
     has taken the other's head in and the work is recorded there
     (71mfyedm);
   - a push waiting past 20 minutes (W-2), the work lost (R-2);

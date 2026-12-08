@@ -485,6 +485,21 @@ module World (U : Under_test) = struct
 
   let forge_head w task = match Id.Map.find_opt task w.forge with Some (c :: _) -> Some (head_of c) | _ -> None
 
+  (* Where the head of a task's work is, at a tip or under it (the host's
+     Shadow.member_forge); what was merged is in the base. The mirror's ref
+     read for a waiting one only. *)
+  let in_base w h = List.exists (fun c -> head_of c = h) w.base
+
+  let copies w (v : Coalesce_api.V1.Task_view.t) =
+    let has m head = List.exists (fun c -> head_of c = head) (Option.value (Id.Map.find_opt v.task.id m) ~default:[]) in
+    let forge head : N.at_forge = if in_base w head then Merged else if has w.forge head then In_branch else Not_there in
+    match v.task.hosted.work with
+    | Waiting { head; _ } -> Some { N.mirror = has w.mirror head; forge = forge head }
+    | At_forge { head; _ } -> Some { N.mirror = false; forge = forge head }
+    | Unknown | Nothing_to_push _ | Refused _ -> None
+
+  let is_merged w v = match copies w v with Some { forge = Merged; _ } -> true | _ -> false
+
   (* A reader of the members' forges (B2b-2c): a task waiting or at the
      forge (its rows), or a volume holding a member (its comparison reads
      those with export work; SH-5 every member's, since while collecting
@@ -501,8 +516,7 @@ module World (U : Under_test) = struct
         | Waiting _ -> true
         (* B4a: a task at the forge whose watch ended reads nothing. *)
         | At_forge _ ->
-            let pr : N.Pr_obs.t N.seen = Seen (match Id.Map.find_opt id w.merged with Some h -> Merged { url = ""; head = Some h } | None -> None_open) in
-            not (N.watch_ended (view w id) ~pr)
+            not (N.watch_ended (view w id) ~merged:(is_merged w (view w id)))
         | _ -> false)
       (State.tasks w.state)
     || Id.Map.exists
@@ -511,15 +525,6 @@ module World (U : Under_test) = struct
 
   (* A member's forge forced. *)
   let force w = if not (forge_reader w) then w.forces_unread <- w.forces_unread + 1
-
-  (* Where a waiting task's head is, at the ref's tip or under it (the
-     host's Shadow.member_forge); what was merged is in the base. *)
-  let copies w (v : Coalesce_api.V1.Task_view.t) =
-    match v.task.hosted.work with
-    | Waiting { head; _ } ->
-        let has m = List.exists (fun c -> head_of c = head) (Option.value (Id.Map.find_opt v.task.id m) ~default:[]) in
-        Some { N.mirror = has w.mirror; forge = (if has w.forge || Id.Map.find_opt v.task.id w.merged = Some head || List.exists (fun c -> head_of c = head) w.base then Has else Has_not) }
-    | _ -> None
 
   (* [listed]: the control plane's listing answered; [fetched]: the
      mirror's fetch did (R5): else those inputs are not known. *)
@@ -584,7 +589,7 @@ module World (U : Under_test) = struct
         {
           N.branch = (if fetched then Seen (forge_head w id) else Not_known "fetch failed");
           merged = Id.Map.find_opt id w.merged;
-          waiting =
+          copies =
             (match Option.bind (Id.Map.find_opt id views) (copies w) with
             | None -> Not_asked
             | Some c -> if fetched then Seen c else Not_known "fetch failed");
@@ -628,14 +633,18 @@ module World (U : Under_test) = struct
     let task = view w id in
     let pr : N.Pr_obs.t N.seen = Seen (match Id.Map.find_opt id w.merged with Some h -> Merged { url = ""; head = Some h } | None -> None_open) in
     (* B4a: an ended watch (merged, or F-4 said) reads no forge. *)
-    let reads = match task.task.hosted.work with Waiting _ -> true | At_forge _ -> not (N.watch_ended task ~pr) | Unknown | Nothing_to_push _ | Refused _ -> false in
+    let reads = match task.task.hosted.work with Waiting _ -> true | At_forge _ -> not (N.watch_ended task ~merged:(is_merged w task)) | Unknown | Nothing_to_push _ | Refused _ -> false in
     if reads then force w;
     let fetched_or v = if not reads then N.Not_asked else if fetched then N.Seen v else N.Not_known "fetch failed" in
     {
       task;
       slot;
       forge_branch = fetched_or (forge_head w id);
-      waiting_at = (match copies w task with None -> N.Not_asked | Some c -> fetched_or c);
+      copies_at =
+        (match copies w task with
+        | Some ({ forge = Merged; _ } as c) when not reads -> N.Seen c
+        | None -> Not_asked
+        | Some c -> fetched_or c);
       pr;
       forge = `Answering;
       has_forge = false;
@@ -1513,7 +1522,7 @@ module World (U : Under_test) = struct
               let settled id =
                 let v = view w id in
                 (not (N.has_export_work v))
-                || N.settled (State.get w.state id).hosted.work { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged; waiting = Not_asked }
+                || N.settled (State.get w.state id).hosted.work { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged; copies = (match copies w (view w id) with Some c -> Seen c | None -> Not_asked) }
               in
               (* Its maker's host no longer has the slot among its roots
                  (the root another's now): another principal's sandbox,
@@ -1577,10 +1586,10 @@ module World (U : Under_test) = struct
             else if not (Id.Set.is_empty strays) then Some "a stray"
             else if List.exists (fun id -> not (N.has_export_work (view w id))) ids then Some "a member not done"
             else if List.exists (fun id -> match work id with Refused _ -> true | _ -> false) ids then Some "a member refused or given up"
-            (* Settled as the collection reads it: the forge seen at its head,
-               or merged there (a person's push over it is not: the deep
-               runs' seeds 661685593, 492929934). *)
-            else if List.exists (fun id -> not (N.settled (work id) { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged; waiting = Not_asked })) ids
+            (* Settled as the collection reads it: its head seen in the
+               forge's branch, or merged, a person's push over it or not
+               (vysgc915; the deep runs' seeds 661685593, 492929934). *)
+            else if List.exists (fun id -> not (N.settled (work id) { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged; copies = (match copies w (view w id) with Some c -> Seen c | None -> Not_asked) })) ids
             then Some "a member not settled"
             else if not (List.for_all safe ids) then Some "commits of a task whose typed work says otherwise"
             else None
@@ -1655,9 +1664,10 @@ module World (U : Under_test) = struct
             | Nothing_to_push _ -> List.for_all (fun c -> List.mem c w.base || List.mem c forge) ghost
             | At_forge { head; _ } -> (
                 (forge_head w id = Some head && List.for_all (fun c -> List.mem c forge || List.mem c w.base) ghost)
-                (* Merged at its head: the work in the base, the watch ended,
-                   nothing to say (B4a; Ilias's answer 1 to d6aeafe2). *)
-                || Id.Map.find_opt id w.merged = Some head
+                (* Merged, at its head or with another's on top: the work in
+                   the base, the watch ended, nothing to say (B4a; Ilias's
+                   answer 1 to d6aeafe2; vysgc915). *)
+                || in_base w head
                 || (* the forge moved or deleted by a person: said once *)
                 match forge_head w id with
                 | Some h when h <> head -> moved_said h || gone_said head
@@ -1695,14 +1705,14 @@ module World (U : Under_test) = struct
             | At_forge { head; _ }, Some h when h <> head -> moved_said h || gone_said head
             | _ -> false
           in
-          (* A merge at the head pushed is never told as a deletion (F-4
+          (* A merge that has the work is never told as a deletion (F-4
              decides on a read after the branch went: 03c21c6, coalesce-e8's
              point 1). *)
           let ok =
             ok
             &&
             match v.task.hosted.work with
-            | At_forge { head; _ } when Id.Map.find_opt id w.merged = Some head -> not (gone_said head)
+            | At_forge { head; _ } when in_base w head -> not (gone_said head)
             | _ -> true
           in
           let ok =

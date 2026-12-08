@@ -879,6 +879,20 @@ let say t (v : Task_view.t) ~(pr : Host_needs.Pr_obs.t Host_needs.seen) (s : Hos
   let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
   let short h = let h = Hosted.head_to_string h in String.sub h 0 (min 12 (String.length h)) in
   match (s, v.task.hosted.work) with
+  (* Not kept by the mirror (made again, say): exported again from its
+     sandbox (W-3), unless that is gone too and a merge can't tell whether
+     it has the work, which nothing but a person ends (vysgc915). *)
+  | Push_waiting h, Waiting { since; _ }
+    when (match ctx.ws.code () with Some c -> Code.keeps c (Code.Task_branch.of_task v.task.id) ~head:(Hosted.head_to_string h) = Ok false | None -> false) ->
+      let _, _, notice = ctx.retry in
+      post
+        (Printf.sprintf
+           "**Push not done yet** for branch %s at %s, since %s (over %d minutes): the host's mirror no longer keeps the work. It is exported again from its sandbox, if that still has it.%s If neither the repository nor the sandbox has it, it has to be done again."
+           ref_ (short h) (Timestamp.to_string since) (int_of_float (notice /. 60.))
+           (match pr with
+           | Seen (Merged { head = Some m; _ }) ->
+               Printf.sprintf " Its pull request was merged at %s: whether that has the work at %s is not known here, so look for it there." (short m) (short h)
+           | _ -> ""))
   | Push_waiting h, Waiting { since; _ } ->
       let _, cap, notice = ctx.retry in
       let error = Option.value (Hashtbl.find_opt ctx.last_error v.task.id) ~default:"(not known since the host's start: it is tried again)" in
@@ -917,11 +931,24 @@ let say t (v : Task_view.t) ~(pr : Host_needs.Pr_obs.t Host_needs.seen) (s : Hos
            "**Branch moved** at the forge, not by a push this host recorded: %s is now at %s, not at %s, the head this host pushed. The work pushed is not what is there; nothing is merged from it until that is sorted out."
            ref_ (short h) (short a.head))
   (* F-4: gone, worded from the observed pull request. It is said on one
-     read after the branch was seen gone, closed, none or merged at an
-     older head (a merge at the head pushed ends the watch, never said
-     here), or with no forge configured (03c21c6, coalesce-e8's point 1). *)
+     read after the branch was seen gone, closed, none or merged without
+     the work (a merge that has it ends the watch, never said here), or
+     with no forge configured (03c21c6, coalesce-e8's point 1). *)
   | Branch_gone h, At_forge _ -> (
+      let cannot_tell m =
+        match ctx.ws.code () with
+        | Some c -> Result.is_error (Code.within c ~head:(Hosted.head_to_string h) ~tip:(Hosted.head_to_string m))
+        | None -> true
+      in
       match pr with
+      (* Merged at a commit the mirror lacks (vysgc915): no claim. Its
+         volume is kept (SH-4), till a person ends it. *)
+      | Seen (Merged { head = Some m; _ }) when cannot_tell m ->
+          let root = Sandbox_rules.root_of (Workstreams.index ~me:ctx.ws.me (ctx.ws.views ())) v.task.id in
+          post
+            (Printf.sprintf
+               "**Branch gone** at the forge: %s, pushed at %s, is no longer there. Its pull request was merged at %s, a commit this host does not have, so whether that has the work at %s is not known here. If its sandbox still has a volume, it is kept; once you have looked, `coalesce agent reset %s` lets it go."
+               ref_ (short h) (short m) (short h) (Id.to_string root))
       (* Not known: never said so by F-4 (Host_needs waits); worded
          with no claim, should it be (coalesce-e8's nit 1 on 76a6188). *)
       | Not_asked | Not_known _ ->

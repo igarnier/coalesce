@@ -2403,7 +2403,7 @@ let test_shadow_observed () =
     Sh.observed ~code:(Sh.of_mirror code) ~fetched:(lazy (Alcotest.fail "the fetch forced for an Unknown task")) ~forge:`Waited_for ~has_forge:true ~now
       ~slot:(slot ()) (view ())
   in
-  Alcotest.(check bool) "Unknown: no fetch, its forge not asked" true (o.forge_branch = N.Not_asked && o.waiting_at = N.Not_asked);
+  Alcotest.(check bool) "Unknown: no fetch, its forge not asked" true (o.forge_branch = N.Not_asked && o.copies_at = N.Not_asked);
   (* Waiting (its rows read the forge), for the fields below. *)
   ignore
     (ok
@@ -2413,7 +2413,7 @@ let test_shadow_observed () =
      caller's own values passed through. *)
   let o = observe codeless ~fetched:(Ok ()) in
   Alcotest.(check bool) "no repository: no branch, the waiting head nowhere (seen)" true
-    (o.forge_branch = N.Seen None && o.waiting_at = N.Seen { N.mirror = false; forge = N.Has_not });
+    (o.forge_branch = N.Seen None && o.copies_at = N.Seen { N.mirror = false; forge = N.Not_there });
   Alcotest.(check bool) "  no forge asked: not asked" true (o.pr = N.Not_asked);
   Alcotest.(check bool) "  the caller's: waited for, a forge, now, the task and its slot" true
     (o.forge = `Waited_for && o.has_forge && o.now = now && Id.equal o.task.task.id t && Id.equal o.slot.root.task.id t);
@@ -2425,14 +2425,14 @@ let test_shadow_observed () =
   let pr : Sh.pr_source = fun ?gone:_ _ ~head -> if Hosted.head_to_string head = h then N.Seen (N.Pr_obs.Merged { url = "u"; head = Some head }) else N.Not_known "another head" in
   let o = Sh.observed ~pr ~code:(Sh.of_mirror code) ~fetched:(Lazy.from_val (Ok ())) ~forge:`Waited_for ~has_forge:true ~now ~slot:(slot ()) (view ()) in
   Alcotest.(check bool) "a mirror: no branch, not kept; merged at that head (seen)" true
-    (o.forge_branch = N.Seen None && o.waiting_at = N.Seen { N.mirror = false; forge = N.Has });
+    (o.forge_branch = N.Seen None && o.copies_at = N.Seen { N.mirror = false; forge = N.Merged });
   Alcotest.(check bool) "  the observed pull request, at its head (merged)" true
     (match o.pr with N.Seen (N.Pr_obs.Merged { head = Some m; _ }) -> Hosted.head_to_string m = h | _ -> false);
   (* Not ready, or a failed fetch: not known. *)
   let o = observe (Sh.not_ready "no mirror") ~fetched:(Ok ()) in
-  Alcotest.(check bool) "not ready: not known" true (match (o.forge_branch, o.waiting_at) with N.Not_known _, N.Not_known _ -> true | _ -> false);
+  Alcotest.(check bool) "not ready: not known" true (match (o.forge_branch, o.copies_at) with N.Not_known _, N.Not_known _ -> true | _ -> false);
   let o = observe (Sh.of_mirror code) ~fetched:(Error "the forge is away") in
-  Alcotest.(check bool) "a failed fetch: not known" true (match (o.forge_branch, o.waiting_at) with N.Not_known _, N.Not_known _ -> true | _ -> false)
+  Alcotest.(check bool) "a failed fetch: not known" true (match (o.forge_branch, o.copies_at) with N.Not_known _, N.Not_known _ -> true | _ -> false)
 
 (* 7b2: [agent sandboxes] writing holds the principal's lease, refused
    while an agent host holds it. *)
@@ -6477,7 +6477,7 @@ let test_pr_watch () =
   let vt = v () in
   let slot =
     N.Testing.unchecked_slot ~root:vt ~members:(Id.Map.singleton t vt) ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked
-      ~forges:(Id.Map.singleton t { N.branch = N.Seen None; merged = Sh.merged_of ~pr vt; waiting = N.Not_asked })
+      ~forges:(Id.Map.singleton t { N.branch = N.Seen None; merged = Sh.merged_of ~pr vt; copies = N.Not_asked })
       ()
   in
   Alcotest.(check bool) "  SH-4 settled on the merge: collectable" true (N.collectable slot);
@@ -10090,7 +10090,7 @@ let test_task_rows () =
   pass ();
   pass ();
   Alcotest.(check int) "F-4: gone, said once" 1 (said a "**Branch gone**");
-  Alcotest.(check bool) "  its watch ended" true (Coalesce_api.Host_needs.watch_ended (view a) ~pr:Coalesce_api.Host_needs.Not_asked);
+  Alcotest.(check bool) "  its watch ended" true (Coalesce_api.Host_needs.watch_ended (view a) ~merged:false);
   (* 10. Two volumes (S2, kx0m7ttm; once coalesce-e8's test for the
      follow-up to e7fddec): m's work in its own sandbox and a commit of
      its branch in r2's. m, unpinned, recorded on both marks, is its own
@@ -10145,7 +10145,29 @@ let test_task_rows () =
   sh (Printf.sprintf "cd %s && git checkout -q coalesce/%s && echo c2 >> c && git -c user.name=carol -c user.email=carol@coalesce commit -q -am c2 && git checkout -q coalesce/%s"
         (q dir_r2) (Id.to_string cx) (Id.to_string r2));
   pass ();
-  Alcotest.(check int) "  a new tip: said again" 2 (said cx "**Work not settled here:**")
+  Alcotest.(check int) "  a new tip: said again" 2 (said cx "**Work not settled here:**");
+  (* 12. W-2's note says the mirror keeps the work only where it does
+     (vysgc915); where it lost it, a merge not known is named. *)
+  let w = done_ "w-2's note" in
+  let dir_w = sandbox w in
+  let hw = tip dir_w w in
+  Sys.rename origin away;
+  pass ();
+  Alcotest.(check bool) "waiting, the mirror keeping it" true (waiting_at w hw && pending w = Ok (Some hw));
+  let head = Result.get_ok (Hosted.head_of_string hw) and elsewhere = String.make 40 'd' in
+  let say () =
+    Alcotest.(check bool) "  posted" true
+      (E.say ex (view w) ~pr:(Seen (Merged { url = "u"; head = Some (Result.get_ok (Hosted.head_of_string elsewhere)) })) (Push_waiting head))
+  in
+  let keeps = "the host's mirror keeps the work" and lost = "the host's mirror no longer keeps the work" in
+  let before = said w keeps in
+  say ();
+  Alcotest.(check (pair int int)) "  said kept" (before + 1, 0) (said w keeps, said w lost);
+  drop_pending w;
+  say ();
+  Alcotest.(check (pair int int)) "  lost from the mirror: not said kept" (before + 1, 1) (said w keeps, said w lost);
+  Alcotest.(check int) "  the merge named" 1 (said w ("merged at " ^ String.sub elsewhere 0 12 ^ ": whether that has the work"));
+  Sys.rename away origin
 
 (* B2b-2c (80f2dfbq; coalesce-e8's conditions, (a) as restated for F's
    watches): the forge read only by the rules that read it, one fetch a
@@ -10901,7 +10923,34 @@ let test_f2_prs () =
   pass14 ();
   pass14 ();
   Alcotest.(check int) "  then deleted: not said again" 0 (List.length (entries_with admin mv ~sub:"**Branch deleted**"));
-  Alcotest.(check bool) "  but marked" true (Hosted.Told.mem (Branch_gone (h first)) (task admin mv).task.hosted.told)
+  Alcotest.(check bool) "  but marked" true (Hosted.Told.mem (Branch_gone (h first)) (task admin mv).task.hosted.told);
+  (* 15. vysgc915: another's commit on top, squash-merged, the branch
+     deleted. Seen by a fetch before: the merge has the work, nothing said.
+     Never fetched: said once, with no claim, and how to end its volume's
+     keep. The base has neither (a squash). *)
+  let merged_over ~seen title =
+    let t, b = exported title in
+    let pass = run ~cadence:0. () in
+    pass ();
+    pass ();
+    sh (Printf.sprintf "%s checkout -q %s && %s commit -q --allow-empty -m theirs && git -C %s push -q origin %s && %s checkout -q main" git_c b git_c (q work) b git_c);
+    let pull = List.find (fun (p : Fake_github.pull) -> p.branch = b) github.pulls in
+    pull.head <- head_of b;
+    if seen then pass ();
+    pull.state <- "closed";
+    pull.merged <- true;
+    sh (Printf.sprintf "git -C %s push -q origin --delete %s" (q work) b);
+    pass ();
+    pass ();
+    let said sub = List.length (entries_with admin t ~sub) in
+    (t, said)
+  in
+  let t, said = merged_over ~seen:true "Merged over, seen" in
+  Alcotest.(check (pair int int)) "merged with another's on top: not said deleted nor gone" (0, 0) (said "**Branch deleted**", said "**Branch gone**");
+  Alcotest.(check bool) "  nor marked" false (List.exists (function Hosted.Told.Branch_gone _ -> true | _ -> false) (Hosted.Told.elements (task admin t).task.hosted.told));
+  let t, said = merged_over ~seen:false "Merged over, never fetched" in
+  Alcotest.(check (pair int int)) "merged at a commit never fetched: said gone once, not deleted" (0, 1) (said "**Branch deleted**", said "**Branch gone**");
+  Alcotest.(check int) "  no claim, and how to let its volume go" 1 (said ("is not known here. If its sandbox still has a volume, it is kept; once you have looked, `coalesce agent reset " ^ Id.to_string t ^ "`"))
 
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not
@@ -15231,11 +15280,12 @@ let test_code_receive_refusals () =
   let module N = Coalesce_api.Host_needs in
   let typed h = Result.get_ok (Hosted.head_of_string h) in
   let copies ?(code = Coalesce_agent.Shadow.of_mirror c) ?(fetched = Ok ()) ?(pr = N.Not_asked) h =
-    match (fst (Coalesce_agent.Shadow.member_forge ~code ~fetched ~pr:(fun _ -> pr) ~waiting:(Some (typed h)) task)).waiting with
+    let work = Hosted.Waiting { head = typed h; round = None; since = Timestamp.of_string_exn "2026-12-08T12:00:00Z" } in
+    match (fst (Coalesce_agent.Shadow.member_forge ~code ~fetched ~pr:(fun _ -> pr) ~work task)).copies with
     | N.Not_asked -> "not asked"
     | Not_known _ -> "not known"
     | Seen { mirror; forge } ->
-        (if mirror then "kept, " else "not kept, ") ^ (match forge with Has -> "at the forge" | Has_not -> "not at the forge" | Merge_not_known -> "a merge not known")
+        (if mirror then "kept, " else "not kept, ") ^ (match forge with Merged -> "merged" | In_branch -> "at the forge" | Not_there -> "not at the forge" | Merge_not_known -> "a merge not known")
   in
   Alcotest.(check string) "member_forge: kept at its head" "kept, not at the forge" (copies head);
   Alcotest.(check string) "member_forge: no mirror, not known" "not known" (copies ~code:(Coalesce_agent.Shadow.not_ready "no mirror") head);
@@ -15292,12 +15342,12 @@ let test_code_receive_refusals () =
   (* Not in the branch nor the base: its merge decides, if known. *)
   let merged h = N.Seen (N.Pr_obs.Merged { url = "u"; head = h }) in
   Alcotest.(check (list string)) "a merge: at a head over it, at one without it, at one the mirror lacks, at none said, not read"
-    [ "not kept, at the forge"; "not kept, not at the forge"; "not kept, a merge not known"; "not kept, a merge not known"; "not kept, a merge not known" ]
+    [ "not kept, merged"; "not kept, not at the forge"; "not kept, a merge not known"; "not kept, a merge not known"; "not kept, a merge not known" ]
     [ copies ~pr:(merged (Some (typed h2))) h2; copies ~pr:(merged (Some (typed h1))) h2; copies ~pr:(merged (Some (typed lacking))) h2; copies ~pr:(merged None) h2;
       copies ~pr:(N.Not_known "away") h2 ];
   sh (Printf.sprintf "cd %s && git push -q %s ahead:main" (q work) (q origin));
   (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
-  Alcotest.(check string) "in the base" "not kept, at the forge" (copies h2);
+  Alcotest.(check string) "in the base" "not kept, merged" (copies h2);
   (* Whether the mirror has a branch, positively (d9v64j5b). *)
   Alcotest.(check (result bool string)) "a branch there" (Ok true) (Code.has_branch c ref_);
   Alcotest.(check (result bool string)) "a branch not there" (Ok false) (Code.has_branch c (Code.Task_branch.of_task (Id.of_string_exn "bbbb0002")));

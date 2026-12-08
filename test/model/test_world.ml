@@ -457,8 +457,9 @@ let test_forge_gone_in_review () =
 (* The watch over a pushed branch (71mfyedm). F-3's mark names the head
    another pushed; the agent then takes it in, and the work is recorded
    there: the watch goes on all the same (coalesce-04's A, B and C). Over
-   once F-4 is said, a push after it told nobody (the deep runs' seeds
-   920352354 and 1073256990, shrunk). *)
+   once F-4 is said, or once the work is merged, with another's commit on
+   top too and nothing said (vysgc915): a push after it told nobody (the
+   deep runs' seeds 920352354 and 1073256990, shrunk). *)
 let test_branch_watch () =
   let told w k = Hosted.Told.mem k (State.get w.W.state (W.task w 0)).hosted.told in
   let work_head w = match W.work w 0 with At_forge { head; _ } -> head | _ -> Alcotest.fail "not at the forge" in
@@ -486,16 +487,45 @@ let test_branch_watch () =
   settles "C: P1" w ~rounds:6;
   Alcotest.(check int) "C: its round recorded" (State.get w.W.state (W.task w 0)).round (round_of w 0);
   List.iter
+    (fun (what, gone, run) ->
+      let w = W.make [ (0, []) ] in
+      no_break what w run;
+      settles (what ^ ": P1") w ~rounds:6;
+      Alcotest.(check (pair bool bool)) (what ^ ": gone said if not merged, the later push not") (gone, false)
+        (told w (Branch_gone (work_head w)), told w (Branch_moved (forge_head w))))
+    [
+      ("merged and deleted, then pushed", false,
+       [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Forge_push 0; Merge_and_delete 0; Pass 0; Forge_push 0 ]);
+      ("deleted, then replaced", true, [ Turn_start 0; Complete 0; Commit (0, 0); Turn_end 0; Pass 0; Forge_delete 0; Pass 0; Forge_replace 0 ]);
+    ]
+
+(* Merged with another's commit on top (vysgc915): the work is merged, "gone"
+   not said, its volume let go; with it on top and not merged, let go too. A
+   round submitted before the merge and not recorded is, so that its review
+   may start. *)
+let test_merged_over () =
+  let gone w = List.exists (function Hosted.Told.Branch_gone _ -> true | _ -> false) (Hosted.Told.elements (State.get w.W.state (W.task w 0)).hosted.told) in
+  let volume w = Id.Map.mem (W.root w 0) w.W.volumes in
+  let pushed = [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Forge_push 0 ] in
+  List.iter
     (fun (what, run) ->
       let w = W.make [ (0, []) ] in
       no_break what w run;
       settles (what ^ ": P1") w ~rounds:6;
-      Alcotest.(check (pair bool bool)) (what ^ ": gone said, the later push not") (true, false)
-        (told w (Branch_gone (work_head w)), told w (Branch_moved (forge_head w))))
+      Alcotest.(check (pair bool bool)) (what ^ ": gone said, a volume kept") (false, false) (gone w, volume w))
+    [ ("merged with another's on top", pushed @ [ Merge_and_delete 0 ]); ("another's on top", pushed) ];
+  let round_2 = [ Ask_review 0; Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Pass 0; Pass 0; Send_back 0; Complete 0 ] in
+  List.iter
+    (fun (what, merge) ->
+      let w = W.make [ (0, []) ] in
+      no_break what w (round_2 @ merge);
+      settles (what ^ ": P1") w ~rounds:6;
+      Alcotest.(check (pair int bool)) (what ^ ": its round recorded, gone said") (2, false) (round_of w 0, gone w))
     [
-      ("merged and deleted, then pushed",
-       [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Forge_push 0; Merge_and_delete 0; Pass 0; Forge_push 0 ]);
-      ("deleted, then replaced", [ Turn_start 0; Complete 0; Commit (0, 0); Turn_end 0; Pass 0; Forge_delete 0; Pass 0; Forge_replace 0 ]);
+      ("round 2, merged at its head", [ Merge_and_delete 0 ]);
+      ("round 2, merged with another's on top", [ Forge_push 0; Merge_and_delete 0 ]);
+      (* Its slot dirty: compared first, then recorded. *)
+      ("round 2, a turn since, merged", [ Turn_start 0; Checkout (0, 0); Turn_end 0; Merge_and_delete 0 ]);
     ]
 
 (* A cancelled member whose tip moved: unknown (core's edge allows it on a
@@ -917,7 +947,8 @@ let () =
           Alcotest.test_case "sent back, a turn commits, submitted again" `Quick test_sent_back;
           Alcotest.test_case "sent back, submitted again unchanged" `Quick test_resubmitted_unchanged;
           Alcotest.test_case "in review, its pushed head gone from the forge" `Quick test_forge_gone_in_review;
-          Alcotest.test_case "the watch over a branch another moved (71mfyedm)" `Quick test_branch_watch ] );
+          Alcotest.test_case "the watch over a branch another moved (71mfyedm)" `Quick test_branch_watch;
+          Alcotest.test_case "merged with another's commit on top (vysgc915)" `Quick test_merged_over ] );
       ( "occupants and the pin (1a, 2a, 3a)",
         [ Alcotest.test_case "seed 346: reassigned after its commit" `Quick test_seed_346;
           Alcotest.test_case "another's occupant found through the mark" `Quick test_found_through_the_mark;

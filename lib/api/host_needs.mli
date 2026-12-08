@@ -113,25 +113,28 @@ and markless = private { maybe : Id.Set.t; seen : Id.Set.t }
 and member_forge = {
   branch : head option seen;
   merged : head option;  (** its pull request merged, at that head (the forge's word for it); [None]: not merged, or at a head not said *)
-  waiting : copies seen;
-      (** where the head it waits at is (L1: found in neither, with no
-          branch in the volume read, it is lost); [Not_asked] for a task
-          that does not wait, or where it is not read *)
+  copies : copies seen;
+      (** where the head its work names is, waiting (L1: found in neither,
+          with no branch in the volume read, it is lost) or at the forge
+          (merged, the watch ends and its volume is let go); [Not_asked]
+          for any other, or where it is not read *)
 }
 
-(** Where a head waiting for its push is, each "at that tip, or in its
+(** Where the head a task's work names is, each "at that tip, or in its
     history" (wjpjt1p1): [mirror], the mirror's pending ref of the task
     (ahead of the value when a stop fell between an export's move of it
-    and its record); [forge], the repository. *)
+    and its record), read for a waiting one only, else [false]; [forge],
+    the repository. *)
 and copies = { mirror : bool; forge : at_forge }
 
-(** Whether the repository has a head: in the task's branch, in the base,
-    or in the head its pull request was merged at. [Merge_not_known]: in
-    neither branch, and the merge can't tell (the pull request not read,
-    its merged head not said, or a commit the mirror lacks: a squash merge,
-    its branch deleted). Then never lost, and pushed or exported all the
-    same: a task reopened after such a merge has new work. *)
-and at_forge = Has | Has_not | Merge_not_known
+(** Whether the repository has a head. [Merged]: in the base, or in the
+    head its pull request was merged at (in the task's branch too, or not);
+    [In_branch]: in the task's branch only. [Merge_not_known]: in neither
+    branch, and the merge can't tell (the pull request not read, its merged
+    head not said, or a commit the mirror lacks: a squash merge, its branch
+    deleted). Then never lost, and pushed or exported all the same: a task
+    reopened after such a merge has new work. *)
+and at_forge = Merged | In_branch | Not_there | Merge_not_known
 
 (** No branch: no head, nothing ahead. *)
 val no_branch : tip
@@ -242,7 +245,7 @@ type observed = {
   task : V1.Task_view.t;
   slot : slot_observed;
   forge_branch : head option seen;  (** refs/heads/coalesce/<task> in the mirror just fetched; [None]: absent *)
-  waiting_at : copies seen;  (** where the head it waits at is; [Not_asked] unless it waits *)
+  copies_at : copies seen;  (** where the head its work names is; [Not_asked] unless it waits or is at the forge *)
   pr : Pr_obs.t seen;
   forge : [ `Answering | `Waited_for ];  (** the repository's wait *)
   has_forge : bool;  (** a forge to open pull requests on *)
@@ -299,10 +302,11 @@ val is_hold : need -> bool
 (** The overdue time of a push waiting before it is said (W-2): 20 minutes. *)
 val push_notice_after : float
 
-(** The forge watch over a task at the forge ended (B4a): merged at the
-    head pushed, as [pr] observes it, or F-4 said. Its forge is then not
-    read for its rows. *)
-val watch_ended : V1.Task_view.t -> pr:Pr_obs.t seen -> bool
+(** The forge watch over a task at the forge ended (B4a): [merged] (the
+    caller's word for it: {!type:at_forge}'s, which the host reads from its
+    mirror with no fetch), or F-4 said. Its forge is then not read for its
+    rows; merged, its review's round is still recorded (F-5, vysgc915). *)
+val watch_ended : V1.Task_view.t -> merged:bool -> bool
 
 (** A task's needs (model 1.4): a match on its work alone, rows U-1 to
     R-1. [[]] for a task without export work (its holds are its slot's).
@@ -325,8 +329,8 @@ val collecting_at : slot_observed -> int option
 val resetting_at : slot_observed -> int option
 
 (** Whether a member is settled at the forge (SH-4): nothing to push, or
-    at the forge with the forge's branch seen at its head, or merged at
-    that very head. *)
+    at the forge with its head seen in the forge's branch, or merged,
+    others' commits on top or not (vysgc915). *)
 val settled : Hosted.work -> member_forge -> bool
 
 (** A slot's needs (model 1.4, SH-0 to SH-6), from its mark, its sandbox

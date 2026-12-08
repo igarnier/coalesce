@@ -145,7 +145,6 @@ type pr_source = ?gone:bool -> Task_view.t -> head:Hosted.head -> N.Pr_obs.t N.s
 
 let no_pr : pr_source = fun ?gone:_ _ ~head:_ -> N.Not_asked
 
-let waiting_head (v : Task_view.t) = match v.task.hosted.work with Waiting { head; _ } -> Some head | _ -> None
 let work_head (v : Task_view.t) = match v.task.hosted.work with At_forge { head; _ } | Waiting { head; _ } -> Some head | _ -> None
 
 (* Merged by a person, at the head it was merged at, as observed: what
@@ -164,19 +163,40 @@ let pr_after ~(pr : pr_source) (v : Task_view.t) (branch : Hosted.head option N.
   | Some head, Seen (Some _) -> pr ~gone:false v ~head
   | Some head, (Not_known _ | Not_asked) -> pr v ~head
 
+(* Whether [head] was merged, by what the mirror has (no fetch): the pull
+   request's merged head is it or contains it, or the base does. *)
+let merge_of (code : source) ~(pr : N.Pr_obs.t N.seen) head : (N.at_forge, string) result =
+  if merged_head pr = Some head then Ok Merged
+  else
+    match code with
+    | No_repository -> Ok Not_there
+    | Not_ready why -> Error why
+    | Mirror c ->
+        let within tip = Code.within c ~head:(Hosted.head_to_string head) ~tip in
+        let* in_base = Result.bind (Code.tip c) within in
+        Ok
+          (if in_base then N.Merged
+           else
+             match pr with
+             | Not_asked | Seen (Open _ | Closed _ | None_open) -> Not_there
+             | Seen (Merged { head = Some m; _ }) -> (
+                 match within (Hosted.head_to_string m) with Ok true -> Merged | Ok false -> Not_there | Error _ -> Merge_not_known)
+             | Seen (Merged { head = None; _ }) | Not_known _ -> Merge_not_known)
+
 (* A member's forge observation: its branch at the forge, its pull request
    ([pr], asked once the branch is read) with the head it was merged at,
-   and, for a task waiting at [waiting], where that head is (L1), all from
-   the same mirror read. Not known without a mirror or after a failed
-   fetch. The pending ref is local and could be read after a failed
-   fetch, but L1 also needs the forge's branch seen, which a failed fetch
-   leaves not known: reading it then would change no verdict. *)
+   and, for work waiting or at the forge, where its head is (L1, SH-4, the
+   watch's end), all from the same mirror read. Not known without a mirror
+   or after a failed fetch. The pending ref is local and could be read
+   after a failed fetch, but L1 also needs the forge's branch seen, which a
+   failed fetch leaves not known: reading it then would change no
+   verdict. *)
 let member_forge ~(code : source) ~(fetched : (unit, string) result) ~(pr : Hosted.head option N.seen -> N.Pr_obs.t N.seen)
-    ~(waiting : Hosted.head option) id : N.member_forge * N.Pr_obs.t N.seen =
+    ~(work : Hosted.work) id : N.member_forge * N.Pr_obs.t N.seen =
   let b = Code.Task_branch.of_task id in
   (* Read before the branch: a push that lands between the two reads is
      then seen in both, never in neither. *)
-  let kept = match (waiting, code, fetched) with Some h, Mirror c, Ok () -> Code.keeps c b ~head:(Hosted.head_to_string h) | _ -> Ok false in
+  let kept = match (work, code, fetched) with Waiting { head; _ }, Mirror c, Ok () -> Code.keeps c b ~head:(Hosted.head_to_string head) | _ -> Ok false in
   let branch : Hosted.head option N.seen =
     match (code, fetched) with
     (* No repository: no task has a branch, at a forge or pending. *)
@@ -190,37 +210,28 @@ let member_forge ~(code : source) ~(fetched : (unit, string) result) ~(pr : Host
         | Ok true -> ( match Result.bind (Code.tip ~branch:b c) Hosted.head_of_string with Ok h -> Seen (Some h) | Error e -> Not_known e))
   in
   let pr = pr branch in
-  let waiting : N.copies N.seen =
-    match (waiting, code, branch) with
-    | None, _, _ | _, _, Not_asked -> Not_asked
-    | _, _, Not_known e -> Not_known e
-    | Some _, (No_repository | Not_ready _), Seen _ -> Seen { mirror = false; forge = Has_not }
-    | Some h, Mirror c, Seen tip -> (
-        let head = Hosted.head_to_string h in
-        let within tip = Code.within c ~head ~tip:(Hosted.head_to_string tip) in
+  let copies : N.copies N.seen =
+    match (work, branch) with
+    | (Unknown | Nothing_to_push _ | Refused _), _ | _, Not_asked -> Not_asked
+    | _, Not_known e -> Not_known e
+    | (Waiting { head; _ } | At_forge { head; _ }), Seen tip -> (
         let there =
           let* mirror = kept in
-          let* in_branch = match tip with Some tip -> within tip | None -> Ok false in
-          let* in_base = if in_branch then Ok true else Result.bind (Code.tip c) (fun tip -> Code.within c ~head ~tip) in
-          Ok (mirror, in_base)
+          let* merge = merge_of code ~pr head in
+          let* in_branch =
+            match (merge, tip, code) with
+            | Merged, _, _ | _, None, _ | _, _, (No_repository | Not_ready _) -> Ok false
+            | _, Some tip, Mirror c -> Code.within c ~head:(Hosted.head_to_string head) ~tip:(Hosted.head_to_string tip)
+          in
+          Ok { N.mirror; forge = (if in_branch then In_branch else merge) }
         in
-        match there with
-        | Error e -> Not_known e
-        | Ok (mirror, true) -> Seen { mirror; forge = Has }
-        | Ok (mirror, false) ->
-            let forge : N.at_forge =
-              match pr with
-              | Not_asked | Seen (Open _ | Closed _ | None_open) -> Has_not
-              | Seen (Merged { head = Some m; _ }) -> ( match within m with Ok true -> Has | Ok false -> Has_not | Error _ -> Merge_not_known)
-              | Seen (Merged { head = None; _ }) | Not_known _ -> Merge_not_known
-            in
-            Seen { mirror; forge })
+        match there with Ok c -> Seen c | Error e -> Not_known e)
   in
-  ({ branch; merged = merged_head pr; waiting }, pr)
+  ({ branch; merged = merged_head pr; copies }, pr)
 
 (* A task's observation for its needs (80f2dfbq, B2a; cc15e6d4, item 2):
    the one host function that fills [N.observed], as [member_forge] fills a
-   member's forge. Its forge branch and where its waiting head is are
+   member's forge. Its forge branch and where its head is are
    [member_forge]'s (one fetch, read as there); its pull request [pr_of]; the repository's
    wait ([forge]) and whether a forge is configured ([has_forge]) the
    caller's. Every field the world fills, this fills too. The fetch
@@ -232,12 +243,14 @@ let observed ?(notice_after = N.push_notice_after) ?(pr = no_pr) ~(code : source
     match (v.task.hosted.work, work_head v) with
     | (Waiting _ | At_forge _), Some head ->
         let p = pr v ~head in
+        let merged = match merge_of code ~pr:p head with Ok Merged -> true | Ok _ | Error _ -> false in
         (* The watch ended (B4a: merged, or F-4 said): its forge not read. *)
-        if N.watch_ended v ~pr:p then ({ N.branch = N.Not_asked; merged = merged_of ~pr v; waiting = N.Not_asked }, p)
-        else member_forge ~code ~fetched:(Lazy.force fetched) ~pr:(pr_after ~pr v) ~waiting:(waiting_head v) v.task.id
-    | _ -> ({ N.branch = N.Not_asked; merged = None; waiting = N.Not_asked }, N.Not_asked)
+        if N.watch_ended v ~merged then
+          ({ N.branch = N.Not_asked; merged = merged_head p; copies = (if merged then Seen { mirror = false; forge = Merged } else Not_asked) }, p)
+        else member_forge ~code ~fetched:(Lazy.force fetched) ~pr:(pr_after ~pr v) ~work:v.task.hosted.work v.task.id
+    | _ -> ({ N.branch = N.Not_asked; merged = None; copies = N.Not_asked }, N.Not_asked)
   in
-  { task = v; slot; forge_branch = f.branch; waiting_at = f.waiting; pr; forge; has_forge; now; notice_after }
+  { task = v; slot; forge_branch = f.branch; copies_at = f.copies; pr; forge; has_forge; now; notice_after }
 
 (* What a pass, or the collector's gate, reads of the slots: from the
    views, the listing and its volumes, and the mirror's fetch (once, lazily,
@@ -368,7 +381,7 @@ let world ?(pr = no_pr) ~server ~views ~records ~volumes ~me ~code ~fetch () =
     let view = Id.Map.find_opt id views in
     (* As for the rows ([observed]): the comparison's L1 and SH-4. *)
     let pr branch = match view with Some v -> pr_after ~pr v branch | None -> N.Not_asked in
-    fst (member_forge ~code ~fetched:(Lazy.force fetched) ~pr ~waiting:(Option.bind view waiting_head) id)
+    fst (member_forge ~code ~fetched:(Lazy.force fetched) ~pr ~work:(match view with Some v -> v.task.hosted.work | None -> Unknown) id)
   in
   let by_rule r = Id.Map.filter (fun _ (v : Task_view.t) -> Id.equal (root_of v) r) views in
   let observe ~markless ~status r =
