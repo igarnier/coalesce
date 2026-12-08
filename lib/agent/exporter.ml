@@ -333,7 +333,6 @@ let pull_request ?(quiet = false) ?(on_change = ignore) ?(on_failed = ignore) ct
    coalesce-52's point 1), the pending state cleared, said; then its pull
    request. *)
 let record ctx c (v : Task_view.t) ~root ~sha ~n ~round ~left_out =
-  reached ctx;
   Hashtbl.remove ctx.local v.task.id;
   let id = Id.to_string v.task.id in
   let ref_ = (Code.Task_branch.of_task v.task.id :> string) in
@@ -628,9 +627,10 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
          allows (coalesce-52: an outage keeps no sandbox running). *)
       (* Fenced: into the mirror unpushed, checked, then pushed. The
          pending ref read first, put back as it was on a refusal (F1). *)
+      let pushed = Earlier_work.pushed_head v in
       let through_fence () =
         match fence with
-        | None -> `Received (Code.receive ~push:(due ctx) c ~ref_:branch file)
+        | None -> `Received (Code.receive ~push:(due ctx) ?pushed c ~ref_:branch file)
         | Some (h, n) -> (
             match Code.pending_head c branch with
             | Error e ->
@@ -638,7 +638,7 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
                 `Fenced
             | Ok was -> (
             let waiting = match v.task.hosted.work with Waiting { head; _ } -> Some (Hosted.head_to_string head) | _ -> None in
-            match Code.receive ~push:false ?waiting c ~ref_:branch file with
+            match Code.receive ~push:false ?waiting ?pushed c ~ref_:branch file with
             | Error (In_mirror { head = h'; _ } | There { head = h'; _ }) as received -> (
                 let after =
                   match Control_plane.git_status ctx.control sandbox with
@@ -715,7 +715,11 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
                            ref_ (short h) (short h))))
               then ignore (errors ctx "rewritten_under mark" (C.As_host.update_hosted ctx.ws.poster ctx.ws.project v.task.id [ Hosted.Add_told (Rewritten_under h) ]))
           | Ok _ | Error _ -> ())
-      | Ok (sha, n) | Error (There { head = sha; commits = n }) -> record ctx c v ~root ~sha ~n ~round ~left_out))
+      | Ok (sha, n) ->
+          reached ctx;
+          record ctx c v ~root ~sha ~n ~round ~left_out
+      (* Nothing pushed: whether the repository takes a push isn't known. *)
+      | Error (There { head = sha; commits = n }) -> record ctx c v ~root ~sha ~n ~round ~left_out))
 
 (* A workstream's work out (SPEC §10.4, Code): after each of its
    turns, and from the loop below for what a turn did not do (the
@@ -806,7 +810,9 @@ let push_pending t (decided : Task_view.t) head =
           ctx.ws.log (Printf.sprintf "%s: not pushed at %s: its typed work changed since that was decided (the next pass decides)" (Id.to_string v.task.id) head)
       | Ok v -> (
           match Code.push c ~ref_:(Code.Task_branch.of_task v.task.id) ~head with
-          | Ok (sha, n) -> record ctx c v ~root ~sha ~n ~round ~left_out:""
+          | Ok (sha, n) ->
+              reached ctx;
+              record ctx c v ~root ~sha ~n ~round ~left_out:""
           | Error (Refused e) -> refused ctx v ~round (Refused_ours { error = e; tip = Some head })
           | Error (Rejected { head; error }) ->
               reached ctx;

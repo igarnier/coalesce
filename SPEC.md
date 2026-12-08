@@ -2982,7 +2982,10 @@ relay-mode sandbox on the control plane (`--control`, with the options of
      repository has already, under another's push to the branch or in the
      base, is no rewrite (k6k0dx2k): nothing is pushed or moved, and it is
      recorded as pushed, if the fence's checks pass and it contains the waiting
-     head, if there is one. The commands on the bundle
+     head, if there is one. One that goes back on the task's own pushed work is
+     a rewrite, and refused: it lacks the commit last recorded as pushed (the
+     typed value's, or the task's commit link), which the repository still
+     has. The commands on the bundle
      (verify, list its heads, the fetch from it) run without the
      operator's global and system git configuration: only those that talk
      to the repository (fetch from it, push) use the operator's git

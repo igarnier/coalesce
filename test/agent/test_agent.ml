@@ -10070,7 +10070,13 @@ let test_export_fence () =
     commit dir 1;
     dir
   in
-  let git = Coalesce_agent.Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false in
+  (* [refusing]: the pushes don't reach the repository; counted. *)
+  let refusing = ref false and pushes = ref 0 in
+  let git argv =
+    if List.mem "push" argv then incr pushes;
+    if !refusing && List.mem "push" argv then Error "git push: no answer"
+    else Coalesce_agent.Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false argv
+  in
   let code =
     match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with
     | Ok c -> c
@@ -10192,6 +10198,40 @@ let test_export_fence () =
   E.export_tasks ex ~root:u [ (view u, head h, n) ];
   Alcotest.(check bool) "  decided again: recorded as pushed" true (recorded_at u h);
   Alcotest.(check bool) "  theirs kept, nothing waiting" true (tip origin u = theirs && pending u = Ok None);
+  (* 4c. The agent goes back on its own pushed work (coalesce-04 on 7814f70):
+     refused, and said, though the repository has the head; once more, the
+     value no longer naming what was pushed, too. *)
+  let k, dir, n = done_ "taken back" in
+  commit dir 2;
+  commit dir 3;
+  let h = tip dir k in
+  E.export_tasks ex ~root:k [ (view k, head h, n) ];
+  Alcotest.(check bool) "three commits: pushed" true (recorded_at k h && tip origin k = h);
+  List.iter
+    (fun what ->
+      sh (Printf.sprintf "git -C %s reset -q --hard HEAD~1" (q dir));
+      let notes () = List.length (List.filter (fun (e : Entry.t) -> e.kind = Note && contains e.body "**Push failed**") (ok (C.entries admin "demo" (Entry.Task k)))) in
+      let before = notes () in
+      E.export_tasks ex ~root:k [ (view k, head (tip dir k), n) ];
+      Alcotest.(check bool) (what ^ ": refused") true (match work k with Refused _ -> true | _ -> false);
+      Alcotest.(check int) "  said" (before + 1) (notes ());
+      Alcotest.(check bool) "  the pushed work kept" true (tip origin k = h && pending k = Ok None))
+    [ "a commit taken back"; "another" ];
+  (* 4d. Pushes that don't reach the repository wait, and a head found there
+     says nothing of them: no push is tried for it, nor for the next one. *)
+  let l, dir, nl = done_ "a push that fails" in
+  refusing := true;
+  E.export_tasks ex ~root:l [ (view l, head (tip dir l), nl) ];
+  Alcotest.(check bool) "waiting" true (match work l with Waiting _ -> true | _ -> false);
+  let m, h, n, _ = under_another "there, pushes failing" in
+  let tried = !pushes in
+  E.export_tasks ex ~root:m [ (view m, head h, n) ];
+  Alcotest.(check bool) "there: recorded" true (recorded_at m h);
+  let o, dir, n = done_ "the next push" in
+  E.export_tasks ex ~root:o [ (view o, head (tip dir o), n) ];
+  Alcotest.(check bool) "the next one waits" true (match work o with Waiting _ -> true | _ -> false);
+  Alcotest.(check int) "  without a try" tried !pushes;
+  refusing := false;
   (* The repository away (2a75eef; coalesce-e8 on B2b-1): the forge
      branches not known, judged all the same (K-4 not applying), the
      export decided and made into the mirror. *)
@@ -16153,9 +16193,11 @@ let test_code_push_landed () =
   sh (Printf.sprintf "git init -q --bare -b main %s && git init -q -b main %s" (q origin) (q work));
   commit work "init";
   sh (Printf.sprintf "git -C %s push -q %s main && git clone -q %s %s" (q work) (q origin) (q origin) (q other));
-  let failing = ref "" in
+  let failing = ref "" and several = ref false in
   let git argv =
     if List.mem !failing argv then Error ("git " ^ !failing ^ ": no answer")
+    (* An abbreviated name that stands for two objects. *)
+    else if !several && List.exists (String.starts_with ~prefix:"--disambiguate=") argv then Ok (String.make 40 'a' ^ "\n" ^ String.make 40 'b' ^ "\n")
     else Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~isolated:false argv
   in
   let c = match Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
@@ -16196,8 +16238,9 @@ let test_code_push_landed () =
     in
     let kept () = Code.pending_head c ref_ = Ok (Some head) in
     (* The same head exported again, nothing recorded of its push. *)
-    let again ?waiting () =
-      match Code.receive ?waiting c ~ref_ f with
+    let again ?waiting ?recorded () =
+      let pushed = Option.map (function `Ours -> String.sub head 0 12 | `Theirs -> theirs | `Elsewhere -> String.make 40 'a') recorded in
+      match Code.receive ?waiting ?pushed c ~ref_ f with
       | Ok _ -> "pushed"
       | Error (There { head = h; commits }) -> Printf.sprintf "there %b, %d" (h = head) commits
       | Error (Refused _) -> "refused"
@@ -16218,6 +16261,14 @@ let test_code_push_landed () =
   (* The same head exported again, where the branch has it (k6k0dx2k). *)
   Alcotest.(check string) "exported again, under another's: there" "there true, 1" (again ());
   Alcotest.(check (pair bool bool)) "still nothing waits, the mirror's branch at theirs" (false, true) (kept (), mirror_theirs ());
+  (* Beside what was recorded as pushed: in it, gone from the repository, or
+     taken back (the other's work taken in and pushed, then dropped). *)
+  Alcotest.(check (list string)) "the recorded one in it, not there any more, taken back" [ "there true, 1"; "there true, 1"; "refused" ]
+    (List.map (fun recorded -> again ~recorded ()) [ `Ours; `Elsewhere; `Theirs ]);
+  several := true;
+  let r = again ~recorded:`Ours () in
+  several := false;
+  Alcotest.(check bool) ("the recorded one not known: tried again, not taken: " ^ r) true (contains r "names several objects");
   failing := "fetch";
   Alcotest.(check bool) "a fetch that fails" true (Result.is_error (Code.fetch c));
   failing := "";

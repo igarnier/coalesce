@@ -633,7 +633,22 @@ let push_unlocked t ~(ref_ : Task_branch.t) ~head =
 let push t ~ref_ ~head = locked t @@ fun () -> push_unlocked t ~ref_ ~head
 let ahead t ~head = count t head
 
-let receive ?(push = true) ?waiting t ~(ref_ : Task_branch.t) file =
+(* Whether [head] goes back on [pushed]: without it, though the repository
+   still has it. One the mirror doesn't have isn't in what it fetched. By the
+   objects that the name may stand for, as [--verify] answers the same for none
+   and for several. *)
+let takes_back t ref_ ~pushed ~head =
+  if not (commit_name pushed) then Error ("not a commit name: " ^ pushed)
+  else
+    let* out = git t [ "rev-parse"; "--disambiguate=" ^ pushed ] in
+    match List.filter (( <> ) "") (List.map String.trim (String.split_on_char '\n' out)) with
+    | [] -> Ok false
+    | [ p ] ->
+        let* has = is_ancestor t ~ancestor:p ~descendant:head in
+        if has then Ok false else contained_unlocked t ref_ ~head:p
+    | _ :: _ :: _ -> Error (pushed ^ " names several objects")
+
+let receive ?(push = true) ?waiting ?pushed:recorded t ~(ref_ : Task_branch.t) file =
   locked t @@ fun () ->
   let full = "refs/heads/" ^ (ref_ :> string) in
   (* Our decisions are refusals, on git's plain answer only (a non-zero
@@ -698,8 +713,15 @@ let receive ?(push = true) ?waiting t ~(ref_ : Task_branch.t) file =
                        cause = `Pushed_unknown;
                      })
             | None -> (
-                (* Perhaps there already, under another's push (k6k0dx2k). *)
-                match contained_unlocked t ref_ ~head with
+                (* Perhaps there already, under another's push (k6k0dx2k). Not
+                   under the task's own work, taken back since: a rewrite. *)
+                let there =
+                  let* there = contained_unlocked t ref_ ~head in
+                  match recorded with
+                  | Some pushed when there -> Result.map not (takes_back t ref_ ~pushed ~head)
+                  | _ -> Ok there
+                in
+                match there with
                 | Ok true -> Ok true
                 | Error e -> Error (not_in_mirror ("looking for it in what was pushed: " ^ e))
                 | Ok false ->

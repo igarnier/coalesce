@@ -228,7 +228,8 @@ type failure =
     be refs/heads/[ref_], then a fetch into the mirror, taken only as a
     fast-forward of the branch already pushed (the agent never rewrites
     what it exported; after a failed fetch, tried again and not refused;
-    [There] if the repository has it already),
+    [There] if the repository has it already, unless it goes back on
+    [pushed]),
     kept under refs/coalesce-pending/[ref_] (out of
     the refs a fetch resets), and {!push} unless [push] is false (the
     repository is waited for: then [In_mirror], not tried). The branch's
@@ -236,8 +237,14 @@ type failure =
 
     The caller fetches first ({!fetch}): only a fetch that failed leaves
     "not a fast-forward" to be tried again. Without one in this run, the
-    mirror is taken as up to date, and it is refused for good. *)
-val receive : ?push:bool -> ?waiting:string -> t -> ref_:Task_branch.t -> string -> (string * int, failure) result
+    mirror is taken as up to date, and it is refused for good.
+
+    [pushed]: the commit last recorded as pushed for the task, in full or
+    abbreviated. A head without it, though the repository still has it, took
+    back pushed work: refused, as any rewrite. Without [pushed] (nothing says
+    what was pushed: a host stopped before its first record, the link removed),
+    that can't be told from another's push on top, and it is [There]. *)
+val receive : ?push:bool -> ?waiting:string -> ?pushed:string -> t -> ref_:Task_branch.t -> string -> (string * int, failure) result
 
 (** A commit's parents, in the mirror ([sha] checked as a commit name
     first). *)
