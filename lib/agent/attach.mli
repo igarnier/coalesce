@@ -109,6 +109,22 @@ val channel : t -> string option
     (being reopened) or the channel has ended. *)
 val connection : t -> int option
 
+(** This attach's epoch, which its requests' ids start with. *)
+val epoch : t -> Epoch.t
+
+(** The highest seq this attach received. *)
+val received : t -> int
+
+(** The highest seq its reader has finished with: a message counts once the
+    reader asks for the next one, so neither one that is queued nor one being
+    handled does. With the control plane's [lastSeq] at or below it, no
+    response from before that read is still to come (0pfknnrn), also in a host
+    started again, which does not know what its earlier run acknowledged. That
+    relies on two things: each attach's [initialize] is answered before its
+    link is handed out, with a seq above everything from before the attach;
+    and a connection's frames come in ascending seq, the replay first. *)
+val handled : t -> int
+
 (** Send one message to the agent (numbered, and kept until a hello
     confirms it). *)
 val send : t -> json -> unit

@@ -672,18 +672,35 @@ let relink t task =
 (* The sandbox is the one the prompt went to only if its link is on that
    prompt's channel: the slot is the task's now, and may have changed. The
    connection up before the read and the same after it: while it is down,
-   the relay keeps a response that this host has not seen. *)
-let idle t task ~channel =
+   the relay keeps a response that this host has not seen.
+
+   The prompt's own attach has ended, or was another run's, before its turn is
+   awaited: with this one's hello, nothing sent on that one reaches the agent
+   any more. Checked all the same, by the epoch in its id. *)
+let idle t task ~prompt ~channel =
+  let of_attach a =
+    match Yojson.Safe.from_string prompt with
+    | `String id -> String.starts_with ~prefix:(Epoch.to_string (Attach.epoch a) ^ ":") id
+    | _ | (exception Yojson.Json_error _) -> false
+  in
   match slot_for t.ctx task with
   | None -> `Not_idle
   | Some slot -> (
       match (Hashtbl.find_opt t.links slot, Hashtbl.find_opt t.sandbox_of slot, Hashtbl.find_opt t.attached slot) with
-      | Some l, Some id, Some a when l.alive && l.conn = channel -> (
+      | Some l, Some id, Some a when l.alive && l.conn = channel && not (of_attach a) -> (
           match Attach.connection a with
           | None -> `Not_idle
           | Some n -> (
               match Control_plane.activity t.ctx.control id with
-              | `Activity { busy = Some false; _ } when Attach.connection a = Some n -> `Idle n
-              | `Activity { in_turn = Some true; _ } when Attach.connection a = Some n -> `In_turn
+              | `Activity _ when Attach.connection a <> Some n -> `Not_idle
+              | `Activity { prompts = Some p; _ } ->
+                  if p.channel <> channel then `Not_idle
+                  else if List.mem prompt p.unanswered then `In_turn
+                  else if Attach.handled a >= p.last_seq then `Never_comes
+                  else `Not_idle
+              (* An older image: what it says is the agent's, not the prompt's.
+                 A response may be in our own queue. *)
+              | `Activity { busy = Some false; in_turn = Some false; _ } when Attach.handled a = Attach.received a -> `Idle n
+              | `Activity { in_turn = Some true; _ } -> `In_turn
               | `Activity _ | `Not_found | `Failed _ -> `Not_idle))
       | _ -> `Not_idle)

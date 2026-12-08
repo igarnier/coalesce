@@ -35,7 +35,7 @@ type ctx = {
 
 (* How a turn left running (by an earlier run of the host, or on a link lost
    since, tdqbpbdv) ended: its response came; it was lost (its agent gone, or
-   given up at the timeout); or its agent is idle and no response came
+   given up at the timeout); or no response will come, its agent still there
    (p313z66r): received before and not recorded, or the prompt never reached
    it. *)
 type earlier_end = [ `Response | `Lost | `Idle ]
@@ -486,21 +486,23 @@ let turn_gate t s ~lead =
 (* One turn awaited: its response will come to us, as a stale one (perhaps as
    soon as we attach). It gets an owner, whether or not a session ever takes
    it: it ends by exactly one of its response (on_stale), its agent gone
-   (end_stale), its agent found idle, or the owner's timer, whichever comes
+   (end_stale), no response to come, or the owner's timer, whichever comes
    first.
 
-   Idle (p313z66r): the response never comes if an earlier run received it
+   No response to come (p313z66r): if an earlier run received it
    and stopped before recording it, or stopped before sending the prompt it
    had recorded; or if this run's prompt was sent while its connection was
-   down, the link then lost with it (tdqbpbdv). The relay sends what was not
-   acknowledged right after its hello, and the sandbox is busy until the
-   response is there to send: two reads in a row that say idle, on one
-   connection, and no response will come.
+   down, the link then lost with it (tdqbpbdv). One read tells, whatever the
+   agent's other sessions do (0pfknnrn, Attach_links.idle). With an older
+   image, only an idle agent does: the relay sends what was not acknowledged
+   right after its hello, and the sandbox is busy until the response is there
+   to send, so two reads in a row that say idle, on one connection.
 
    The timer (6wgzqw9w) counts from the last read that said the agent in a
-   turn: for one out of reach, or of which nothing is known, never for a long
-   turn, or one that waits for a permission. Counted by the reads, not the
-   clock: a machine that slept looks first. *)
+   turn (this one, if its image names the prompts): for one out of reach, or
+   of which nothing is known, never for a long turn, or one that waits for a
+   permission. Counted by the reads, not the clock: a machine that slept looks
+   first. *)
 let await_turn ?(give_back = ignore) t task ~prompt ~channel ~acks =
   let log = t.ctx.base.log and timeout, every = t.ctx.awaits in
   (* [last]: the connection of the last read, if it said idle; [unseen]: how
@@ -514,9 +516,10 @@ let await_turn ?(give_back = ignore) t task ~prompt ~channel ~acks =
       match
         (* Without its link, neither its response nor its tool calls come. *)
         (t.ctx.agents ()).relink task;
-        (t.ctx.agents ()).idle task ~channel
+        (t.ctx.agents ()).idle task ~prompt ~channel
       with
-      | `Idle n when last = Some n -> `Idle
+      | `Never_comes -> `Idle "its agent does not have it, and no response will come"
+      | `Idle n when last = Some n -> `Idle "its agent is idle and no response came"
       | `Idle n -> next (Some n)
       | `In_turn -> go None ~unseen:0.
       | `Not_idle -> next None
@@ -539,12 +542,12 @@ let await_turn ?(give_back = ignore) t task ~prompt ~channel ~acks =
             running test as any attach (no sandbox that should
             stay suspended is attached). *)
          ignore ((t.ctx.agents ()).link_for task);
-         let how : [ `Over | `Idle | `Timeout ] = Eio.Fiber.first (fun () -> ignore (Eio.Promise.await p); `Over) until_given_up in
+         let how : [ `Over | `Idle of string | `Timeout ] = Eio.Fiber.first (fun () -> ignore (Eio.Promise.await p); `Over) until_given_up in
          (match how with
          | _ when Eio.Promise.is_resolved p -> ()
          | `Over -> ()
-         | `Idle -> (
-             log (Printf.sprintf "%s: the turn left running: its agent is idle and no response came; given up" (Id.to_string task));
+         | `Idle why -> (
+             log (Printf.sprintf "%s: the turn left running: %s; given up" (Id.to_string task) why);
              (* Its own session settles what the turn delivered,
                 once resumed (run_session). With none, or a visit's,
                 nothing would: here, at once, as at the timeout. *)
@@ -779,10 +782,10 @@ let run_session t s ~earlier =
         link_end ~earlier:(if delivered = [] then `Untold else `Told) []
       end
       else if how = `Idle && s.kind = Own then begin
-        (* No request of it is pending, or its sandbox would be busy: a
-           question of ours still open is a leftover, and would have the
-           resume wait for its answer. First: nothing may come into the
-           queue between the look at it and the session's end. *)
+        (* In no turn, whatever the agent's other sessions do, so no request of
+           it is pending: a question of ours still open is a leftover, and
+           would have the resume wait for its answer. First: nothing may come
+           into the queue between the look at it and the session's end. *)
         Permissions.close_if_ours t.ctx.base ~sessions:t.ctx.sessions s.task ~why:"the turn it was asked in is over";
         let queued = drain s in
         List.iter (push s) queued;

@@ -71,14 +71,23 @@ val code_in : t -> root:Id.t -> Control_plane.record -> Seed_hold.known
     and its sandbox runs now. *)
 val relink : t -> Id.t -> unit
 
-(** Whether nothing of the task's agent runs, read now from the control
-    plane ({!Control_plane.val-activity}): [`Idle n] if its live link is on
-    [channel] and the read says so, [n] the connection it was read on
-    ({!Attach.connection}). [`In_turn], on the same conditions: it is in a
-    turn, of any of its sessions. [`Not_idle]: something else runs, or it
-    cannot be told (no such link, its connection down or reopened, a failed
-    read). *)
-val idle : t -> Id.t -> channel:string -> [ `Idle of int | `In_turn | `Not_idle ]
+(** What became of [prompt], a prompt's id as JSON, sent to the task's agent on
+    [channel] by an attach that has ended: read now from the control plane
+    ({!Control_plane.val-activity}), on the task's live link, if it is on that
+    channel.
+    - [`In_turn]: the agent has it, and has not answered.
+    - [`Never_comes]: the agent does not have it, and everything the relay gave
+      a seq to by then was handled here ({!Attach.handled}): its response was
+      received before, or it never arrived (0pfknnrn). One read is enough.
+    - [`Not_idle]: it cannot be told (no such link, its connection down or
+      reopened, a failed read, messages still to be handled, a sandbox that has
+      exited).
+
+    With an image that does not name the prompts, what is said is the agent's,
+    for all its sessions: [`In_turn], in a turn of any; [`Idle n], nothing of it
+    runs, read on the connection [n] ({!Attach.connection}); [`Not_idle] also
+    if something else runs. *)
+val idle : t -> Id.t -> prompt:string -> channel:string -> [ `Never_comes | `Idle of int | `In_turn | `Not_idle ]
 
 (** What [task]'s sandbox is for, as [me] sees the views: its own work
     ([Own]: a task of its own, or one it cannot see); for another's task,

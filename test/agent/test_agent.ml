@@ -1089,6 +1089,9 @@ type fake = {
   mutable remove : string -> unit;  (** a sandbox removed by hand, by id: its connection dropped, with no word of its agent's end *)
   mutable refuse_attach : int;  (** the next attaches refused for good (409), so many *)
   mutable refuse_exited : bool;  (** attaches refused as abscind's when the agent has exited (409, with its exitStatus) *)
+  mutable lose_prompt : string option;  (** a prompt that holds this never reaches the agent, as one sent while the connection was down *)
+  mutable prompts_said : [ `As_they_are | `Unsaid | `Other_channel ];
+      (** the prompts not answered, in its busy answers (abscind since wsc4z3wx): as they are, not named (an older image), or another channel's *)
   mutable lose_answer : string option;
       (** the host's answers to the agent's requests that hold this text are
           lost, as if it stopped before sending them *)
@@ -1148,7 +1151,7 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
      what each record says (its own). *)
   let info_egress = Option.value info_egress ~default:egress in
   let env = env () in
-  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; activity = `As_it_is; on_busy = ignore; drop = ignore; remove = ignore; refuse_attach = 0; refuse_exited = false; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; on_import = ignore; on_status = ignore; refuse_status = []; info_status = None; exit_ends = false } in
+  let fake = { sandboxes = []; calls = []; on_put = ignore; refuse_put = []; busy = []; busy_route = true; activity = `As_it_is; on_busy = ignore; drop = ignore; remove = ignore; refuse_attach = 0; refuse_exited = false; lose_prompt = None; prompts_said = `As_they_are; lose_answer = None; on_export = ignore; starting = []; kept = []; refuse_import = []; refuse_export = []; refuse_delete = []; refuse_suspend = []; on_import = ignore; on_status = ignore; refuse_status = []; info_status = None; exit_ends = false } in
   let teardown = ref None in
   Fun.protect ~finally:(fun () -> Option.iter Watchdog.disarm !teardown) @@ fun () ->
   Eio.Switch.run @@ fun sw ->
@@ -1332,6 +1335,9 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
                         | Some sub, Some line -> contains line sub
                         | _ -> false) ->
                   ()
+              | `Int _, (`Assoc _ as msg)
+                when member "method" msg = `String "session/prompt" && (match fake.lose_prompt with Some sub -> contains (j msg) sub | None -> false) ->
+                  ()
               | `Int n, (`Assoc _ as msg) when n > a.last_host ->
                   a.last_host <- n;
                   (* An answer to one of the agent's requests. *)
@@ -1448,7 +1454,19 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
             match b with
             | `Bool b when fake.activity <> `Unsaid ->
                 let turn = b && in_turn && fake.activity = `As_it_is in
-                `Assoc [ ("turnInProgress", `Bool turn); ("terminals", `Int 0); ("processes", `Int (if b && not turn then 1 else 0)) ]
+                (* The prompts, as they are; not with an answer that a test made.
+                   The last seq: those the relay gave, and those it will to what
+                   the agent said with no host attached (abscind's gives it as
+                   the agent says it). *)
+                let prompts =
+                  match Hashtbl.find_opt agents id with
+                  | Some a when fake.prompts_said <> `Unsaid && fake.activity = `As_it_is && not (List.mem_assoc id fake.busy) ->
+                      [ ("prompts", `List (Hashtbl.fold (fun p () l -> Yojson.Safe.from_string p :: l) a.prompts []));
+                        ("channel", `String (if fake.prompts_said = `Other_channel then "channel-other" else a.channel));
+                        ("lastSeq", `Int (a.seq + Eio.Stream.length a.lines)) ]
+                  | _ -> [ ("prompts", `Null); ("channel", `Null); ("lastSeq", `Null) ]
+                in
+                `Assoc ([ ("turnInProgress", `Bool turn); ("terminals", `Int 0); ("processes", `Int (if b && not turn then 1 else 0)) ] @ prompts)
             | _ -> `Null
           in
           let r = respond 200 (Some (`Assoc [ ("busy", b); ("activity", activity) ])) in
@@ -7183,7 +7201,7 @@ let test_host_owed_prompt () =
 
 (* bob's client, through a proxy to the test server, which answers 500 to a
    read of the project's tasks while [unread]. *)
-let tasks_proxy ~sw unread =
+let tasks_proxy ?(hold = ignore) ~sw unread =
   let net = Eio.Stdenv.net (env ()) and server, token = !last_server in
   let loopback port = `Tcp (Eio.Net.Ipaddr.V4.loopback, port) in
   let socket = Eio.Net.listen net ~sw ~reuse_addr:true ~backlog:64 (loopback 0) in
@@ -7192,6 +7210,7 @@ let tasks_proxy ~sw unread =
   let serve flow =
     let from = Eio.Buf_read.of_flow flow ~max_size:(1 lsl 20) in
     let line = Eio.Buf_read.line from in
+    hold line;
     if !unread && the_tasks line then
       Eio.Flow.copy_string "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}" flow
     else
@@ -12096,7 +12115,7 @@ type opening_rig = {
   connect : ?root:Id.t -> string -> Coalesce_agent.Sessions.link * (Coalesce_agent.Sessions.ending -> unit);
       (** another link to that agent, on that channel, the one asked for from
           now on; and its end, as the host sees it *)
-  agent_now : (unit -> [ `Idle of int | `In_turn | `Not_idle ]) ref;  (** what its control plane says of the agent *)
+  agent_now : (unit -> [ `Never_comes | `Idle of int | `In_turn | `Not_idle ]) ref;  (** what its control plane says of the agent *)
   ack_waits : unit Eio.Promise.t option ref;  (** what an acknowledgement waits for *)
 }
 
@@ -12168,7 +12187,7 @@ let opening_rig ?(opening_wait = Coalesce_agent.Starts.opening_wait) ?(awaits = 
   let agents : A.Agents.t =
     {
       protocol = (fun _ -> !making (); "THE PROTOCOL"); reviews = visits; answers = visits; link_for = (fun _ -> Some !current); owed_in = (fun _ -> !owed ()); relink = ignore;
-      idle = (fun _ ~channel:_ -> !agent_now ()); workdir = (fun _ -> Ok tmp); after_turn = (fun _ -> !after_turn ()); finished = (fun _ _ -> !finished ()); exclusive = { run = (fun _ f -> f ()) };
+      idle = (fun _ ~prompt:_ ~channel:_ -> !agent_now ()); workdir = (fun _ -> Ok tmp); after_turn = (fun _ -> !after_turn ()); finished = (fun _ _ -> !finished ()); exclusive = { run = (fun _ f -> f ()) };
     }
   in
   let agents () = agents in
@@ -13209,6 +13228,10 @@ let test_idle_first_prompt () =
   awaited "in its turn" 4;
   fake.busy <- [ (id, `Null) ];
   awaited "not known" 4;
+  fake.activity <- `Unsaid;
+  fake.busy <- [ (id, `Bool false) ];
+  awaited "its sandbox exited" 4;
+  fake.activity <- `As_it_is;
   fake.on_busy <- (fun i -> if i = id then fake.busy <- [ (id, `Bool (List.assoc_opt id fake.busy = Some (`Bool false))) ]);
   awaited "idle every other read" 6;
   fake.on_busy <- (fun i -> if i = id then fake.drop id);
@@ -13770,6 +13793,100 @@ let test_long_turn ~restart () =
   eventually "its response" (fun () -> l.since "the turn left running ended (end_turn)");
   eventually "all acknowledged" (fun () -> ok (C.inbox l.l_bob) = [])
 
+(* 0pfknnrn: two tasks of one agent, [b] in its turn. [a]'s prompt never
+   reached the agent, its connection down as it was sent, and its link is lost,
+   or the host restarted. [a] is told again with [b] still in its turn: the
+   control plane names the prompts that the agent has. Restarted, at the first
+   look, though the earlier run had acknowledged everything. An older image
+   does not name them: [a] is told again once [b]'s turn is over. *)
+let saved_in_flight file task =
+  match Yojson.Safe.from_file file with
+  | `Assoc t -> ( match List.assoc_opt (Id.to_string task) t with Some (`Assoc r) -> (match List.assoc_opt "prompt" r with Some (`String _) -> true | _ -> false) | _ -> false)
+  | _ | (exception _) -> false
+
+let with_two_tasks ~silent f =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let until = Filename.concat tmp "silent-until" in
+  let base, agent, state_file, _, has = sandboxed_fake ~tmp ~resume:true ~env:[ ("FAKE_ACP_SILENT_BEGIN", string_of_int silent); ("FAKE_ACP_SILENT_UNTIL", until) ] () in
+  with_control ~agent @@ fun fake control ->
+  let config = passing_often (sandboxed_config ~tmp { base with permissions = policy `Allow } control) in
+  Eio.Switch.run @@ fun sw ->
+  let stopper = ref ignore in
+  let run ?(client = bob_c) ~stale_every () =
+    let stop, u = Eio.Promise.create () in
+    run_host ~stale_every ~retry_every:0.3 ~sw ~client config stop;
+    stopper := Eio.Promise.resolve u
+  in
+  let restart ?client ~stale_every () =
+    !stopper ();
+    released admin bob;
+    run ?client ~stale_every ()
+  in
+  let ends () =
+    Out_channel.with_open_bin (until ^ ".new") (fun oc -> output_string oc "end");
+    Sys.rename (until ^ ".new") until
+  in
+  run ~stale_every:0.2 ();
+  let r = create admin "r" ~owner:bob in
+  let b = create admin "b" ~owner:bob ~parent:r in
+  eventually "b in its turn" (fun () -> has "silent begin fake-1" && saved_in_flight state_file b);
+  f ~sw ~fake ~admin ~r ~has ~in_flight:(saved_in_flight state_file) ~restart ~ends;
+  !stopper ()
+
+let test_lost_beside ~named ~restarted () =
+  with_two_tasks ~silent:1 @@ fun ~sw:_ ~fake ~admin ~r ~has ~in_flight ~restart ~ends ->
+  fake.lose_prompt <- Some "session/prompt";
+  let a = create admin "a" ~owner:bob ~parent:r in
+  eventually "a's prompt sent, and lost" (fun () -> in_flight a);
+  Eio.Time.sleep (clock ()) 0.5;
+  let m = Watchdog.mark () in
+  let told () = has "prompt fake-2: begin" in
+  let waits what =
+    Eio.Time.sleep (clock ()) 2.5;
+    Alcotest.(check bool) (what ^ ": a not told yet") false (told ())
+  in
+  fake.prompts_said <- (if not named then `Unsaid else if restarted then `As_they_are else `Other_channel);
+  let since = Eio.Time.now (clock ()) in
+  if restarted then begin
+    restart ~stale_every:5. ();
+    fake.lose_prompt <- None
+  end
+  else begin
+    fake.refuse_attach <- 3;
+    fake.drop ("abscind-demo-" ^ Id.to_string r);
+    eventually "its link lost" (fun () -> Watchdog.said_since m (Id.to_string a ^ ": its link lost in its turn, which is still awaited"));
+    fake.lose_prompt <- None;
+    waits (if named then "another channel's prompts" else "b in its turn")
+  end;
+  if named then fake.prompts_said <- `As_they_are else ends ();
+  eventually "a told again" told;
+  if named then Alcotest.(check bool) "b still in its turn" false (has "silent begin over");
+  if restarted then Alcotest.(check bool) "at the first look" true (Eio.Time.now (clock ()) -. since < 9.5)
+
+(* Its response queued behind a message whose handling waits (the other's
+   response, whose notifications the server is slow to acknowledge): not taken
+   for one that never comes, for many looks, and then its turn's end. *)
+let test_response_queued prompts_said () =
+  with_two_tasks ~silent:2 @@ fun ~sw ~fake ~admin ~r ~has ~in_flight ~restart ~ends ->
+  let a = create admin "a" ~owner:bob ~parent:r in
+  eventually "a in its turn too" (fun () -> has "silent begin fake-2" && in_flight a);
+  fake.prompts_said <- prompts_said;
+  let m = Watchdog.mark () in
+  let slow = ref false and held = ref false and gate, open_ = Eio.Promise.create () in
+  let hold line = if !slow && contains line "POST /api/v1/inbox/ack" then (held := true; Eio.Promise.await gate) in
+  restart ~client:(tasks_proxy ~hold ~sw (ref false)) ~stale_every:0.2 ();
+  eventually "both awaited" (fun () -> Watchdog.count_since m "waiting for the turn left running" = 2);
+  slow := true;
+  ends ();
+  eventually "a's response, being handled" (fun () -> !held);
+  ends ();
+  Eio.Time.sleep (clock ()) 2.5;
+  let given_up () = Watchdog.said_since m "given up" in
+  Alcotest.(check bool) "b's, queued: not given up" false (given_up ());
+  Eio.Promise.resolve open_ ();
+  eventually "both ended" (fun () -> Watchdog.count_since m "the turn left running ended (end_turn)" = 2);
+  Alcotest.(check bool) "none given up" false (given_up ())
+
 (* Busy with a process that it left running, or its control plane not saying
    with what: not known in a turn, and given up in the end. *)
 let test_not_in_turn activity () =
@@ -13906,7 +14023,7 @@ let test_idle_prompted case () =
   let m = Watchdog.mark () in
   let stop2, stopper2 = Eio.Promise.create () in
   run_host ~stale_every:0.2 ~retry_every:0.5 ~sw ~client:bob_c config stop2;
-  eventually "found idle" (fun () -> idle_said m);
+  eventually "found not to have it" (fun () -> Watchdog.said_since m "its agent does not have it, and no response will come; given up");
   (match case with
   | `Continue -> eventually "told to continue" (fun () -> has "left off")
   | `Message -> eventually "told the reply again" (fun () -> has "Blue.")
@@ -14001,7 +14118,10 @@ let test_attach_back_pressure () =
   ignore (A.receive link);
   Eio.Time.sleep clock 0.3;
   Alcotest.(check int) "one taken, one more read" 4 !acks;
+  (* Handled once the reader asks for the next (0pfknnrn). *)
+  Alcotest.(check int) "  taken, not handled yet" 0 (A.handled link);
   for _ = 1 to 9 do ignore (Eio.Time.with_timeout_exn clock 2. (fun () -> A.receive link)) done;
+  Alcotest.(check (pair int int)) "  the last taken: those before it handled" (9, 10) (A.handled link, A.received link);
   Eio.Time.sleep clock 0.3;
   Alcotest.(check int) "all read once taken" 10 !acks;
   A.close link;
@@ -16119,6 +16239,11 @@ let () =
           Alcotest.test_case "its link lost, its permission answered meanwhile" `Quick (test_own_lost_permission ~answered:true);
           Alcotest.test_case "a long turn, the host restarted (6wgzqw9w)" `Quick (test_long_turn ~restart:true);
           Alcotest.test_case "a long turn, its link lost" `Quick (test_long_turn ~restart:false);
+          Alcotest.test_case "a lost prompt, another's turn running (0pfknnrn)" `Quick (test_lost_beside ~named:true ~restarted:false);
+          Alcotest.test_case "a lost prompt, the host restarted" `Quick (test_lost_beside ~named:true ~restarted:true);
+          Alcotest.test_case "a lost prompt, an older image" `Quick (test_lost_beside ~named:false ~restarted:false);
+          Alcotest.test_case "a response queued, not handled yet" `Quick (test_response_queued `As_they_are);
+          Alcotest.test_case "a response queued, an older image" `Quick (test_response_queued `Unsaid);
           Alcotest.test_case "a turn left running: a process alone" `Quick (test_not_in_turn `Process);
           Alcotest.test_case "a turn left running: not said" `Quick (test_not_in_turn `Unsaid);
           Alcotest.test_case "a subtask's turn left running (pm20hk2z)" `Quick test_stale_of_subtask;

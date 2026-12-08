@@ -750,7 +750,8 @@ let () =
              id)
     | _ -> None)
 
-type activity = { busy : bool option; in_turn : bool option }
+type prompts = { unanswered : string list; channel : string; last_seq : int }
+type activity = { busy : bool option; in_turn : bool option; prompts : prompts option }
 
 let activity c id =
   match request c `GET ("/v1/sandboxes/" ^ enc id ^ "/busy") with
@@ -760,14 +761,16 @@ let activity c id =
       match json text with
       | Error e -> `Failed e
       | Ok j -> (
-          let in_turn =
-            match Yojson.Safe.Util.member "activity" j with
-            | `Assoc a -> ( match List.assoc_opt "turnInProgress" a with Some (`Bool b) -> Some b | _ -> None)
+          let said = match Yojson.Safe.Util.member "activity" j with `Assoc a -> a | _ -> [] in
+          let in_turn = match List.assoc_opt "turnInProgress" said with Some (`Bool b) -> Some b | _ -> None in
+          let prompts =
+            match (List.assoc_opt "prompts" said, List.assoc_opt "channel" said, List.assoc_opt "lastSeq" said) with
+            | Some (`List ids), Some (`String channel), Some (`Int last_seq) -> Some { unanswered = List.map Yojson.Safe.to_string ids; channel; last_seq }
             | _ -> None
           in
           match Yojson.Safe.Util.member "busy" j with
-          | `Bool b -> `Activity { busy = Some b; in_turn }
-          | `Null -> `Activity { busy = None; in_turn }
+          | `Bool b -> `Activity { busy = Some b; in_turn; prompts }
+          | `Null -> `Activity { busy = None; in_turn; prompts }
           | _ -> `Failed "busy: not a boolean or null"))
   | Ok (status, text) -> `Failed (error_of status text)
 

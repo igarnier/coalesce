@@ -303,11 +303,18 @@ type git_state = {
 
 val git_status : control -> string -> (git_state option, string) result
 
+(** Of one moment: the [session/prompt] requests its relay forwarded and has not
+    seen answered, by id, printed as JSON; its channel; and the last seq it
+    gave a frame for the host. *)
+type prompts = { unanswered : string list; channel : string; last_seq : int }
+
 (** What the sandbox's agent does, as the control plane answers it (abscind's
     [GET /v1/sandboxes/ID/busy]). [in_turn]: its relay forwarded a
     [session/prompt] it has not seen answered, whatever the session
-    ([activity.turnInProgress]); [None]: it does not say. *)
-type activity = { busy : bool option; in_turn : bool option }
+    ([activity.turnInProgress]); [None]: it does not say (with [busy] false, a
+    sandbox that has exited). [prompts]: [None] with an image from before
+    abscind's wsc4z3wx. *)
+type activity = { busy : bool option; in_turn : bool option; prompts : prompts option }
 
 (** Read live: {!val-busy}, with [in_turn]. *)
 val activity : control -> string -> [ `Activity of activity | `Not_found | `Failed of string ]

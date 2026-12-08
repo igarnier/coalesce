@@ -101,7 +101,9 @@ type t = {
           next hello, or an ack before it, must confirm some of it *)
   mutable progressed : bool;  (** something was confirmed since [confirming] was set *)
   mutable odd_ack_said : bool;  (** an ack out of range said, once a connection *)
-  incoming : (json option * int) Eio.Stream.t;  (** with each message's size, in bytes *)
+  incoming : (json option * int * int) Eio.Stream.t;  (** with each message's size, in bytes, and its seq *)
+  mutable reading : int;  (** the seq of the message the reader took last *)
+  mutable handled : int;  (** of the last one it has finished with *)
   mutable queued : int;  (** bytes of the messages in [incoming] *)
   max_queued : int;
   room : Eio.Condition.t;  (** [queued] went down *)
@@ -124,6 +126,9 @@ let resource t =
 
 let ending t = fst t.ending
 let channel t = t.state.channel
+let epoch t = t.config.epoch
+let received t = t.seen
+let handled t = t.handled
 let connection t = if t.ws = None || Eio.Promise.is_resolved (fst t.ending) then None else Some t.connection
 
 (* The sandbox's state left for the next attach; only by this one, if it
@@ -146,7 +151,7 @@ let finish t e =
   if not (Eio.Promise.is_resolved (fst t.ending)) then (
     Eio.Promise.resolve (snd t.ending) e;
     release_state t;
-    Eio.Stream.add t.incoming (None, 0);
+    Eio.Stream.add t.incoming (None, 0, 0);
     Option.iter (fun ws -> Websocket.close ws) t.ws;
     t.ws <- None;
     (* The connection itself, at once: a peer that ignores the close frame
@@ -251,12 +256,14 @@ let confirm t n =
 (** The next message from the agent; [None] once the channel has ended
     (see {!ending}). *)
 let receive t =
-  let m, n = Eio.Stream.take t.incoming in
+  t.handled <- t.reading;
+  let m, n, seq = Eio.Stream.take t.incoming in
+  t.reading <- max t.reading seq;
   t.queued <- t.queued - n;
   Eio.Condition.broadcast t.room;
   (* The end, for every later receive too (one None is queued at the end):
      put back, so a second receive does not block for ever. *)
-  if m = None then Eio.Stream.add t.incoming (None, 0);
+  if m = None then Eio.Stream.add t.incoming (None, 0, 0);
   m
 
 (* Bytes of the agent's messages held for the reader at most (hyvyfy85):
@@ -265,12 +272,12 @@ let receive t =
    whatever its size. *)
 let default_max_queued = 64 * 1024 * 1024
 
-let enqueue t m n =
+let enqueue t m n ~seq =
   while t.queued > 0 && t.queued + n > t.max_queued do
     Eio.Condition.await_no_mutex t.room
   done;
   t.queued <- t.queued + n;
-  Eio.Stream.add t.incoming (Some m, n)
+  Eio.Stream.add t.incoming (Some m, n, seq)
 
 (* The hello: the relay has our frames up to [last_host]; send the rest
    again, in order, before anything new. *)
@@ -358,7 +365,7 @@ let pump ?(on_hello = ignore) t ws =
                   (* Acknowledged once queued: while the queue is full, the
                      relay keeps it (no keep-alive to miss: the relay sends
                      no pings). *)
-                  Option.iter (fun m -> enqueue t m (String.length text)) (member "msg" frame);
+                  Option.iter (fun m -> enqueue t m (String.length text) ~seq) (member "msg" frame);
                   sending t (fun () ->
                       write t (Yojson.Safe.to_string (`Assoc [ ("ack", `Int seq) ]))));
                 loop ()
@@ -529,6 +536,8 @@ let connect ?(log = ignore) ?(patience = 120.) ?(steady = 10.) ?(hello_timeout =
       max_unconfirmed;
       confirming = false;
       incoming = Eio.Stream.create max_int;
+      reading = 0;
+      handled = 0;
       queued = 0;
       max_queued;
       room = Eio.Condition.create ();

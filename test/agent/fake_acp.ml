@@ -15,7 +15,7 @@
 let log_file = Sys.getenv "FAKE_ACP_LOG"
 let can_load = Sys.getenv_opt "FAKE_ACP_LOAD" = Some "1"
 let can_resume = Sys.getenv_opt "FAKE_ACP_RESUME" = Some "1"
-let silenced = ref false
+let silenced = ref 0
 let mcp_mode = Option.value (Sys.getenv_opt "FAKE_ACP_MCP") ~default:"acp"
 
 let log fmt =
@@ -352,18 +352,18 @@ let () =
           done;
           log "exiting in its turn";
           exit 3
-      (* FAKE_ACP_SILENT_BEGIN=1: the first "Begin." prompt is taken in
+      (* FAKE_ACP_SILENT_BEGIN=N: the first N "Begin." prompts are taken in
          silence, no update and no response (e9qa1d9t: an agent that shows
          no evidence of having taken it). *)
       | "session/prompt"
-        when Sys.getenv_opt "FAKE_ACP_SILENT_BEGIN" = Some "1"
-             && (not !silenced)
+        when !silenced < Option.value (Option.bind (Sys.getenv_opt "FAKE_ACP_SILENT_BEGIN") int_of_string_opt) ~default:0
              && (match member "prompt" params with Some (`List (b :: _)) -> contains (str (member "text" b)) "Begin." | _ -> false) ->
-          silenced := true;
+          incr silenced;
           log "silent begin %s" (str (member "sessionId" params));
           (* FAKE_ACP_SILENT_UNTIL=FILE: an update of its work, then in that
              turn until FILE is there, which says how it ends: "end", its
-             response; "exit", the agent exits in it (fgrk1yre). *)
+             response; "exit", the agent exits in it (fgrk1yre). Of two, the
+             second ends first, with the first FILE. *)
           Option.iter
             (fun f ->
               working (str (member "sessionId" params));

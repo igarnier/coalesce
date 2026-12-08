@@ -1680,7 +1680,7 @@ instruction to work on it; questions and answers go through the board
     sandboxes*). If the host restarts during that turn, the new host does
     not deliver them again. It acknowledges them when that turn ends, and
     handles them again only if the turn was lost (another agent, the
-    timeout, or an idle agent with no response, below).
+    timeout, or no response to come, below).
     The new host awaits that turn whether or not a session for its task
     resumes. It attaches to the sandbox, also when the task is done or in
     review by then: the agent's coalesce tools go through the host, so a
@@ -1694,23 +1694,29 @@ instruction to work on it; questions and answers go through the board
     The response may never come: the earlier host received it and stopped
     before recording it, or stopped before sending the prompt it had
     recorded. So the new host also asks the control plane, every 15
-    seconds, whether anything of that agent still runs (*busy*; a turn
-    waiting for a permission does). Two answers in a row that nothing does,
-    on one connection to the agent the prompt went to, end the wait. The
-    session is then resumed as after any restart: its first prompt if it
+    seconds, what became of that prompt (*busy*; 0pfknnrn), while it is
+    connected to the agent the prompt went to. If the prompt is not among
+    those the agent has not answered (`activity.prompts`), and the host has
+    handled every message up to the last one the relay had numbered by then
+    (`activity.lastSeq`), no response will come, and the wait ends, whatever
+    the agent's other sessions do. An image that does not name the prompts
+    says only whether anything of the agent runs (a turn waiting for a
+    permission does): there, two answers in a row that nothing does, on one
+    connection, end the wait. The session is then resumed as after any restart: its first prompt if it
     was never prompted, else told to continue, unless its own question
     waits on someone. Only then are the turn's notifications handled again,
     so the agent may be told something twice, and nothing is lost. An
     answer that cannot tell ends nothing, nor does a process the agent left
     running: the 30 minutes remain.
     The same answer says whether the agent is in a turn
-    (`activity.turnInProgress`: a prompt its relay forwarded and has not seen
+    (its prompt among `activity.prompts`, or without them
+    `activity.turnInProgress`: a prompt its relay forwarded and has not seen
     answered). While it does, on that connection, the 30 minutes start again
     (6wgzqw9w): a long turn, or one that waits for a permission, is not given
     up, as no ordinary turn is. They are for an agent out of reach, or of
-    which nothing is known. It is the agent's, not a session's: a turn whose
-    response is lost may be found over only after those of the other tasks in
-    its sandbox.
+    which nothing is known. With the prompts named, it is that very turn's.
+    Without them it is the agent's, not a session's: a turn whose response is
+    lost may be found over only after those of the other tasks in its sandbox.
 - **Integration** (local mode; with sandboxes, *Code out* below): after
   each turn the host looks at the session's task.
   Once it is done (`eff = done`, including through subtasks), the host
@@ -2598,9 +2604,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     that answer is used. A new request, with another id, always gets its
     own question, even with the same choices. The end comes as the response to
     the earlier host's prompt, an id of an earlier epoch, which the relay
-    delivers to the new host. It also ends if the agent goes, is found idle,
-    or has not been known to be in a turn for 30 minutes (*A restart in a
-    turn*, above).
+    delivers to the new host. It also ends if the agent goes, if no
+    response will come, or if the agent has not been known to be in a turn
+    for 30 minutes (*A restart in a turn*, above).
   - Then the session goes on as after any turn.
   - Another channel means another agent: the recorded turn is over.
 - **A link lost in the middle of a turn:** the agent goes when it exits,
@@ -2621,7 +2627,7 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   - Its response acknowledges what the turn delivered. If it ends without
     one, what this run told it is told again: its notifications, feedback, or
     a prompt that delivered neither. So is a prompt sent while the connection
-    was down, which never reached the agent: it is found idle.
+    was down, which never reached the agent: it is found not to have it.
 - **Working directory:** `/workspace`, the sandbox's workspace volume,
   where the code is. `--repo` and `--worktrees` do not apply.
 - **Problems:** what goes wrong for a sandbox, as the control plane
