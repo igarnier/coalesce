@@ -65,8 +65,8 @@ val slot_of : record -> slot option
 val pp_slot : Format.formatter -> slot -> unit
 
 (** Why a sandbox is recreated (on its volumes): it stopped by itself (a
-    crash) while it should run, or it carries a problem only a recreate
-    fixes (w22czbnj). *)
+    crash) while it should run, or it carries a problem the host
+    recreates it for (w22czbnj). *)
 type why =
   | Stopped
   | Problem of Problem_kind.recreatable

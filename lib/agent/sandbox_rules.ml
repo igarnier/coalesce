@@ -145,7 +145,7 @@ type problems = {
   egress_ok : record -> bool;
 }
 
-(* The record's problem only a recreate fixes, urgent ones first. *)
+(* The record's problem the host recreates it for, urgent ones first. *)
 let recreatable (r : record) =
   let ks =
     List.filter_map (fun p -> match Problem_kind.handling p.pkind with Recreate k -> Some k | Needs_person | Note_only -> None) r.problems

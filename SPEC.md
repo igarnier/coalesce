@@ -2329,7 +2329,7 @@ reconciler does the same when it writes the typed value (`shadow`).
   recreate". Meanwhile a session wanted there waits for a running sandbox.
   `coalesce agent sandboxes`, which keeps no
   record, recreates it each time, without bound. So is a running one
-  carrying a problem only a recreate fixes (*Problems* below). A
+  carrying a problem the host recreates it for (*Problems* below). A
   recreate always keeps the volumes (`?keepVolume=1`), a visit's too, so
   the agent's work and its session state survive. The agent's process is
   a new one: its sessions are resumed only as far as the agent can

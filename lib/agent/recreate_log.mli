@@ -16,8 +16,8 @@ type entry = {
 
 type t
 
-(** What a sandbox was recreated for: a problem only a recreate fixes, or
-    its egress, which the host does not accept (d1pma4vc). *)
+(** What a sandbox was recreated for: a problem the host recreates it
+    for, or its egress, which the host does not accept (d1pma4vc). *)
 type cause = Problem of Control_plane.Problem_kind.recreatable | Egress_not_accepted | Crashed
 
 (** The window: an hour. *)
