@@ -551,7 +551,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
       let epochs = Epoch.generator ~now:Unix.gettimeofday in
       (* The turns an earlier run left running, each with its owner. *)
       Runner.await_earlier_turns t.runner;
-      let on_stale ~task id msg = Runner.on_stale t.runner ~task id msg in
+      let on_stale ~root id msg = Runner.on_stale t.runner ~root id msg in
       (* The server's identity (bcne8w4x): whose sandboxes are ours. An
          older server gives none: nothing is ours, nothing is stopped or
          removed (the reconciler says so). *)
@@ -770,7 +770,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
             expects_push = Push_expected.expects push;
             open_acp =
               (fun ~task ~conn ~epoch ~send ~receive ~on_gone ->
-                Acp.over ~id_prefix:(Epoch.to_string epoch) ~on_stale:(on_stale ~task) ~on_gone ~sw ~send ~receive
+                Acp.over ~id_prefix:(Epoch.to_string epoch) ~on_stale:(on_stale ~root:task) ~on_gone ~sw ~send ~receive
                   ~on_update:(on_update ~conn) ~on_permission:(on_permission ~task:(Some task) ~conn)
                   ~on_mcp:(Session_open.on_mcp opening ~conn)
                   ~log:(agent_lines ~prefix:(Id.to_string task ^ ": agent: ") log)

@@ -900,11 +900,13 @@ let await_earlier_turns t =
   Host_state.iter t.ctx.state (fun task (a : Host_state.agent_state) ->
       Option.iter (fun prompt -> ignore (await_turn t task ~prompt ~channel:a.channel ~acks:a.acks)) a.prompt)
 
-(* The response to a turn left running, come as a stale one. *)
-let on_stale t ~task id (msg : Yojson.Safe.t) =
+(* The response to a turn left running, come as a stale one. [root] is its
+   link's: the turn may be of any task in that sandbox (pm20hk2z). *)
+let on_stale t ~root id (msg : Yojson.Safe.t) =
   let log = t.ctx.base.log in
   match Hashtbl.find_opt t.stale (Yojson.Safe.to_string id) with
   | Some e ->
+      let task = e.of_task in
       let stop =
         match msg with
         | `Assoc l -> (
@@ -925,7 +927,7 @@ let on_stale t ~task id (msg : Yojson.Safe.t) =
       Hashtbl.remove t.stale (Yojson.Safe.to_string id);
       ignore (Eio.Promise.try_resolve e.end_as `Response);
       settle_delivered t task ~ended:true
-  | None -> log (Printf.sprintf "%s: response to unknown request %s" (Id.to_string task) (Yojson.Safe.to_string id))
+  | None -> log (Printf.sprintf "%s: response to unknown request %s" (Id.to_string root) (Yojson.Safe.to_string id))
 
 (* A turn left running in the workstream of [root], still
    awaited. *)

@@ -12299,7 +12299,7 @@ let in_earlier_turn ?(prompted = true) admin bob_c rig =
   a
 
 let earlier_turn_ends rig a =
-  Coalesce_agent.Runner.on_stale rig.runner ~task:a (`String "p-1") (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ])
+  Coalesce_agent.Runner.on_stale rig.runner ~root:a (`String "p-1") (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ])
 
 (* bn0saf2x: what a session in such a turn is to be told cannot be made: it
    stays, and its feedback is told once the turn ends. Guarded (as at the
@@ -13498,7 +13498,7 @@ let test_turns_by_channel () =
   let seen = ref 0 in
   rig.after_turn := (fun () -> incr seen);
   (* [c]'s response and the link's loss in the same moment. *)
-  A.Runner.on_stale rig.runner ~task:c (`String "c") (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]);
+  A.Runner.on_stale rig.runner ~root:c (`String "c") (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]);
   link_ends rig;
   eventually "both ended" (fun () -> not (A.Sessions.mem rig.sessions c || A.Sessions.mem rig.sessions d));
   Alcotest.(check int) "that turn seen to its end, the visit's not" 1 !seen;
@@ -13642,7 +13642,7 @@ let test_own_lost_told ~what ~how () =
       let acknowledged, go = Eio.Promise.create () in
       rig.ack_waits := Some acknowledged;
       let answered =
-        Eio.Fiber.fork_promise ~sw (fun () -> A.Runner.on_stale rig.runner ~task:a prompt (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]))
+        Eio.Fiber.fork_promise ~sw (fun () -> A.Runner.on_stale rig.runner ~root:a prompt (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]))
       in
       Eio.Time.sleep (clock ()) 0.1;
       A.Runner.agent_gone rig.runner a ~why:"its agent is gone";
@@ -13705,7 +13705,7 @@ let test_visit_lost () =
     ignore (rig.connect ~root:a "c5");
     start ();
     Alcotest.(check int) (title ^ ": no other meanwhile") 1 (!(rig.opened) - before);
-    A.Runner.on_stale rig.runner ~task:a prompt (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]);
+    A.Runner.on_stale rig.runner ~root:a prompt (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]);
     start ();
     eventually (title ^ ": one after it") (fun () -> !(rig.opened) - before = 2);
     eventually (title ^ ": prompted") (fun () -> match A.Host_state.find rig.state a with Some { prompt = Some _; _ } -> true | _ -> false)
@@ -13776,6 +13776,26 @@ let test_not_in_turn activity () =
   with_turn_left ~stale_timeout:2. ~before_second:(fun fake _ -> fake.activity <- activity) @@ fun l ->
   eventually "given up" (fun () -> l.since "did not end; given up")
 
+(* A subtask's turn left running, its response on the link to its root's
+   sandbox: settled on the subtask, its notification acknowledged and its first
+   prompt known to be taken (pm20hk2z). *)
+let test_stale_of_subtask () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  Eio.Switch.run @@ fun sw ->
+  let module A = Coalesce_agent in
+  let rig = opening_rig ~sw ~tmp bob_c in
+  let r = create admin "r" ~owner:bob in
+  let c = create admin "c" ~owner:bob ~parent:r in
+  A.Host_state.set rig.state c (fun _ ->
+      Some { channel = "c1"; session = "c"; prompt = Some {|"c"|}; acks = [ "n1" ]; permission = None; tools_name = None; prompted = false });
+  A.Runner.await_earlier_turns rig.runner;
+  let m = Watchdog.mark () in
+  A.Runner.on_stale rig.runner ~root:r (`String "c") (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]);
+  Alcotest.(check (list string)) "its notification acknowledged" [ "n1" ] !(rig.acked);
+  Alcotest.(check (option bool)) "its first prompt taken" (Some true)
+    (Option.map (fun (a : A.Host_state.agent_state) -> a.prompted) (A.Host_state.find rig.state c));
+  Alcotest.(check bool) "said on it" true (Watchdog.said_since m (Id.to_string c ^ ": the turn left running ended"))
+
 (* How long such a turn is awaited, by what is known of its agent. *)
 let test_awaited_for () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
@@ -13821,7 +13841,7 @@ let test_awaited_for () =
   A.Runner.await_earlier_turns rig.runner;
   Eio.Time.sleep (clock ()) 2.5;
   Alcotest.(check (pair bool bool)) "both awaited" (true, true) (awaited b, awaited c);
-  A.Runner.on_stale rig.runner ~task:c (`String "c") (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]);
+  A.Runner.on_stale rig.runner ~root:c (`String "c") (`Assoc [ ("result", `Assoc [ ("stopReason", `String "end_turn") ]) ]);
   eventually "both over" (fun () -> not (awaited b || awaited c))
 
 (* Told to stop while its turn was awaited: told so, not resumed. *)
@@ -16101,6 +16121,7 @@ let () =
           Alcotest.test_case "a long turn, its link lost" `Quick (test_long_turn ~restart:false);
           Alcotest.test_case "a turn left running: a process alone" `Quick (test_not_in_turn `Process);
           Alcotest.test_case "a turn left running: not said" `Quick (test_not_in_turn `Unsaid);
+          Alcotest.test_case "a subtask's turn left running (pm20hk2z)" `Quick test_stale_of_subtask;
           Alcotest.test_case "how long a turn left running is awaited" `Quick test_awaited_for;
           Alcotest.test_case "told in a turn left running: notification, response" `Quick (test_own_lost_told ~what:`Notification ~how:`Response);
           Alcotest.test_case "told in a turn left running: notification, exit" `Quick (test_own_lost_told ~what:`Notification ~how:`Exit);

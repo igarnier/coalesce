@@ -153,9 +153,10 @@ val await_earlier_turns : t -> unit
     Nothing while the turn is awaited or the resume still to come. *)
 val release_delivered : t -> Id.t -> unit
 
-(** The response to such a turn, come as a stale one: its notifications
-    acknowledged. Ended otherwise, what this run told it is told again. *)
-val on_stale : t -> task:Id.t -> Yojson.Safe.t -> Yojson.Safe.t -> unit
+(** The response to such a turn, come as a stale one on the link to [root]'s
+    sandbox: the notifications of the task whose turn it was acknowledged.
+    Ended otherwise, what this run told it is told again. *)
+val on_stale : t -> root:Id.t -> Yojson.Safe.t -> Yojson.Safe.t -> unit
 
 (** Such a turn of [task]: ended, its agent gone. Never for a link lost
     alone, its agent perhaps still in it (fgrk1yre). *)
