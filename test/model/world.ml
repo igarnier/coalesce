@@ -930,31 +930,36 @@ module World (U : Under_test) = struct
           let records so = List.filter_map (function N.Record u -> Some u | _ -> None) (U.slot_needs so) in
           let destroy turn =
             step ();
-            let v = Id.Map.find r w.volumes in
             let destroyed =
               call w p Collect (fun () ->
-                  s1_at_collection w r v;
-                  (* S1's guard for strays (kx0m7ttm's step S2): no
-                     collection destroys a stray with commits of its own,
-                     found neither at the forge, in the mirror nor in the
-                     base, by the volume as it is (a person's reset may:
-                     S1's stated exception). A branch whose commits are all
-                     there loses nothing: a checkout whose task's work left
-                     the pushed head reads as no copy by the rule, and is
-                     still one in substance (the strays' own runs' seed
-                     6684). *)
-                  (let own t =
-                     let at m = Option.value (Id.Map.find_opt t m) ~default:[] in
-                     List.exists (fun c -> not (List.mem c (at w.forge) || List.mem c (at w.mirror) || List.mem c w.base)) (Option.value (Id.Map.find_opt t v.branches) ~default:[])
-                   in
-                   match List.filter own (Id.Set.elements (strays_in w r)) with
-                   | [] -> ()
-                   | t :: _ ->
-                       raise (Broken (Printf.sprintf "S1, a stray: the volume of %s collected holding a stray of %s with commits of its own" (Id.to_string r) (Id.to_string t))));
-                  if Id.Map.exists (fun id _ -> (tip_of w r v id).copy) v.branches then w.copies_collected <- w.copies_collected + 1;
-                  w.volumes <- Id.Map.remove r w.volumes;
-                  w.sandbox <- Id.Map.remove r w.sandbox;
-                  w.collected <- w.collected + 1)
+                  match Id.Map.find_opt r w.volumes with
+                  (* Taken since the re-read by a person's reset: nothing to
+                     destroy, nor to count. A real host takes the 404 as done
+                     (5p984qpk). *)
+                  | None -> ()
+                  | Some v ->
+                      s1_at_collection w r v;
+                      (* S1's guard for strays (kx0m7ttm's step S2): no
+                         collection destroys a stray with commits of its own,
+                         found neither at the forge, in the mirror nor in the
+                         base, by the volume as it is (a person's reset may:
+                         S1's stated exception). A branch whose commits are all
+                         there loses nothing: a checkout whose task's work left
+                         the pushed head reads as no copy by the rule, and is
+                         still one in substance (the strays' own runs' seed
+                         6684). *)
+                      (let own t =
+                         let at m = Option.value (Id.Map.find_opt t m) ~default:[] in
+                         List.exists (fun c -> not (List.mem c (at w.forge) || List.mem c (at w.mirror) || List.mem c w.base)) (Option.value (Id.Map.find_opt t v.branches) ~default:[])
+                       in
+                       match List.filter own (Id.Set.elements (strays_in w r)) with
+                       | [] -> ()
+                       | t :: _ ->
+                           raise (Broken (Printf.sprintf "S1, a stray: the volume of %s collected holding a stray of %s with commits of its own" (Id.to_string r) (Id.to_string t))));
+                      if Id.Map.exists (fun id _ -> (tip_of w r v id).copy) v.branches then w.copies_collected <- w.copies_collected + 1;
+                      w.volumes <- Id.Map.remove r w.volumes;
+                      w.sandbox <- Id.Map.remove r w.sandbox;
+                      w.collected <- w.collected + 1)
             in
             (* Only once the destroy is known done. *)
             if destroyed && U.collect_guarded then begin

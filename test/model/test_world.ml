@@ -238,6 +238,34 @@ let test_collect_race () =
   in
   Alcotest.(check bool) "without Collecting: lost at some step" true lost
 
+(* A person's reset at every step of the collecting pass (5p984qpk). Among
+   them, between the re-read and the destroy, which then finds nothing.
+   Where the reset took the volume, the mark is open at its turn + 1: the
+   pass's late [Collected] is refused, not taken for the next volume's. *)
+let test_collect_reset () =
+  let prefix = [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0 ] in
+  let make () = W.make [ (0, []) ] in
+  let before = passes_before_collecting make prefix 0 in
+  let by_reset = ref 0 in
+  List.iter
+    (fun k ->
+      let at what = Printf.sprintf "a reset at step %d: %s" k what in
+      let w = make () in
+      no_break (at "before") w (prefix @ before);
+      let turn () = match W.mark w 0 with Some s -> s.turn | None -> Alcotest.fail (at "no mark") in
+      let n = turn () in
+      no_break (at "the pass") w [ During_pass (0, k, [ Reset 0 ]); Pass 0 ];
+      if w.W.collected = 0 then begin
+        incr by_reset;
+        Alcotest.(check (pair int int)) (at "one reset, the mark's turn") (1, n + 1) (w.W.resets, turn ())
+      end;
+      Alcotest.(check bool) (at "no volume") true (collected w);
+      Alcotest.(check bool) (at "the mark open") true
+        (match W.mark w 0 with Some s -> not (Hosted.dirty s || Hosted.collecting s || Hosted.resetting s) | None -> false);
+      settles (at "P1") w ~rounds:4)
+    every_step;
+  Alcotest.(check bool) "some volumes taken by the reset" true (!by_reset > 0)
+
 (* SH-1 by its own records (plan 48e1b4f6): agent-a's root, worked in
    agent-a's sandbox, reassigned to agent-b while it runs, then done.
    Out of agent-a's scope, its sandbox is released (no turn there), its
@@ -785,6 +813,7 @@ let () =
           Alcotest.test_case "merged, more work, the branch deleted (P-2)" `Quick test_merged_then_more ] );
       ( "the collection (1a)",
         [ Alcotest.test_case "a turn at every step of the collecting pass" `Quick test_collect_race;
+          Alcotest.test_case "a reset at every step of the collecting pass (5p984qpk)" `Quick test_collect_reset;
           Alcotest.test_case "two hosts on one slot: the hand-off, its maker collects" `Quick test_two_hosts_collect;
           Alcotest.test_case "released out of its maker's scope (SH-1 by records)" `Quick test_released_out_of_scope;
           Alcotest.test_case "a stop at every step, finished" `Quick test_collect_stopped;
