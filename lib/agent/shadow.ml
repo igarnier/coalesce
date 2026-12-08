@@ -7,6 +7,11 @@ module C = Coalesce_client.Client
 module N = Host_needs
 open Control_plane
 
+(* A running sandbox whose status is not read: the passes in a row, whatever
+   the cause; and the reads that failed with the code ready, at the mark's
+   turn [at]. *)
+type unread = { passes : int; at : int; reads : int }
+
 type t = {
   file : string option;
   mutable unknown : string list;
@@ -19,7 +24,7 @@ type t = {
           come from no read of a running sandbox (its turns not known, its
           status unread, a clean one down) are not [read], so that the sweep
           never takes a slot nobody read for read. *)
-  unreadable : (Id.t, int) Hashtbl.t;  (** a running sandbox's status not read, passes in a row *)
+  unreadable : (Id.t, unread) Hashtbl.t;  (** until its status is read *)
   mutable sweep : Id.t option;  (** the slot the sweep wants made (SH-2), one at a time *)
   mutable sweep_tries : int;  (** passes the sweep has wanted it, not read *)
   skipped : (Id.t, int) Hashtbl.t;  (** swept without a read, given up for now: the pass it was *)
@@ -70,10 +75,17 @@ let create ~file ~state_read ~log =
 
 type hold = Hold | As_it_is | Free
 
+(* The reads of a status that fail before a running sandbox is let go, and one
+   that is down no longer started for them. *)
+let reads_max = 3
+
 (* SH-1's hold (7a): kept unless the last comparison found it releasable
    at the mark's turn now; a turn since makes it not releasable at once. A
    suspended one is started again only by a verdict that says so
-   (Host_needs.wakes, qvrt4rt7): until the next pass gives one, it is left. *)
+   (Host_needs.wakes, qvrt4rt7): until the next pass gives one, it is left.
+   None does while its status could not be read once it runs: the code not
+   ready, or [reads_max] reads failed at this turn. Started for that, it
+   would be released unread, suspended, and started again, without end. *)
 let keep t ~root ~turn ~suspended =
   (* No mark: read as turn 0, the turn a verdict on it is kept at. *)
   match Hashtbl.find_opt t.last root with
@@ -573,13 +585,29 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
           | _ -> ());
           let down = match so.sandbox with N.Seen (Suspended _ | Ended _) -> true | _ -> false in
           (match status with
-          (* Down, and nothing to start it for: released if clean; a dirty
-             one keeps the verdict it has, whole, the sweep's record in it. *)
-          | N.Not_asked when down ->
+          (* Down, and nothing to start it for, or no way to read it ([keep]):
+             released if clean; a dirty one keeps the verdict it has, whole,
+             the sweep's record in it. A suspended one not judged at this turn
+             is left so until the code is ready. *)
+          | N.Not_asked when down -> (
               let last = Hashtbl.find_opt t.last r in
               let rows = List.concat_map (fun (_, _, ns) -> ns) own_needs in
-              if N.wakes so ~rows ~compared:(Hashtbl.find_opt t.row_compared r = Some row_key) last then release false
-              else (match last with Some { at; releasable = true; _ } when at = mark_turn -> () | _ -> release ~read:false true)
+              let wakes = N.wakes so ~rows ~compared:(Hashtbl.find_opt t.row_compared r = Some row_key) last in
+              let not_ready = match code with Not_ready _ -> true | No_repository | Mirror _ -> false in
+              let given_up = match Hashtbl.find_opt t.unreadable r with Some u -> u.at = mark_turn && u.reads >= reads_max | None -> false in
+              if wakes && not (not_ready || given_up) then release false
+              else begin
+                if wakes then
+                  once t
+                    (Printf.sprintf "%s: down, with something to read, and not started for it: %s" (Id.to_string r)
+                       (if not_ready then "the project's code is not ready" else Printf.sprintf "its status not read %d times since its last turn" reads_max));
+                (* By its record: one that is suspended is seen as exited. *)
+                let suspended = match record_of r with Some x -> x.suspended <> None | None -> false in
+                match last with
+                | Some { at; releasable = true; _ } when at = mark_turn -> ()
+                | None | Some { releasable = true; _ } when wakes && not_ready && suspended -> ()
+                | _ -> release ~read:false true
+              end)
           (* Clean: released, unless its own members' rows still want the
              sandbox (W-3's export, a make) or a comparison not made for
              them yet (the world's rule). *)
@@ -597,9 +625,11 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
              today's handling (its problems, a recreate) is not stood in
              the way of. *)
           | N.Not_known why when record_of r <> None ->
-              let n = 1 + Option.value (Hashtbl.find_opt t.unreadable r) ~default:0 in
-              Hashtbl.replace t.unreadable r n;
-              if n >= 3 then begin
+              let u = Option.value (Hashtbl.find_opt t.unreadable r) ~default:{ passes = 0; at = mark_turn; reads = 0 } in
+              let failed = match code with Not_ready _ -> 0 | No_repository | Mirror _ -> 1 in
+              let n = u.passes + 1 in
+              Hashtbl.replace t.unreadable r { passes = n; at = mark_turn; reads = ((if u.at = mark_turn then u.reads else 0) + failed) };
+              if n >= reads_max then begin
                 once t (Printf.sprintf "%s: its status not read %d passes (%s): not held" (Id.to_string r) n why);
                 release ~read:false true
               end

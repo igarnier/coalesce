@@ -2281,6 +2281,9 @@ reconciler does the same when it writes the typed value (`shadow`).
   read there: a task's export, a comparison of a task not made with its values
   as they are, or a slot written in since it was last read, unless that read
   left only another owner's task unsettled and nothing of it has changed.
+  Nor is it started while it could not be read: the project's mirror not
+  ready, or its status not read three times since its last turn (a new turn,
+  or a restart of the host, tries again).
   Otherwise it stays as it is, for as long as a question waits; a host just
   started leaves a suspended one as it is until it has judged it. And
   a task's work that must be read or exported again from its kept volume

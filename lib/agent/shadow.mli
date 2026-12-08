@@ -102,7 +102,9 @@ type hold =
     another owner's unsettled member left. Before any comparison: kept.
     One that is suspended is started again only once a pass of this run
     found something to read there ({!Coalesce_api.Host_needs.wakes},
-    qvrt4rt7). *)
+    qvrt4rt7), and a way to read it: not while the project's code is not
+    ready, nor once its status failed to be read three times since its last
+    turn. A new turn, or a host started again, tries again. *)
 val keep : t -> root:Id.t -> turn:int option -> suspended:bool -> hold
 
 (** Whether the last pass found [root]'s slot collectable: the collector

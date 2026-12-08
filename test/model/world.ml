@@ -1019,6 +1019,8 @@ module World (U : Under_test) = struct
               if wants N.Compare then w.released_dirty <- w.released_dirty + 1;
               ignore (call w p Delete (fun () -> w.sandbox <- Id.Map.add r (if waits then Suspended else Absent) w.sandbox))
             end
+            (* Also after a start of it that failed above, where the host would
+               hold it: its volume is kept either way. *)
             else if suspended () && own && not waits then begin
               step ();
               ignore (call w p Delete (fun () -> w.sandbox <- Id.Map.add r Absent w.sandbox))

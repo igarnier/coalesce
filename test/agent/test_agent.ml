@@ -1923,6 +1923,79 @@ let test_shadow_source () =
   | `Kept _ | `Unfinished _ -> ());
   Alcotest.(check bool) "  not collected" false !destroyed
 
+(* qvrt4rt7 (coalesce-04's probe on 037685b): a sandbox whose status cannot be
+   read, a question waiting on its task. After each pass, what the hold says is
+   done to it, as the reconciler would: kept running (r), suspended (S), left
+   suspended (s), started again (R). The starts end:
+   1. the mirror not ready: none, and the first pass with it ready starts it;
+   2. its status refused: three reads a turn;
+   3. its status answered, in another run of the host: read once. *)
+let test_suspended_unread () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  with_control ~workspaces @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+  let git args =
+    let o = Buffer.create 64 in
+    match Eio.Process.run (Eio.Stdenv.process_mgr (env ())) ~stdout:(Eio.Flow.buffer_sink o) ~stderr:(Eio.Flow.buffer_sink (Buffer.create 16)) ("git" :: args) with
+    | () -> Ok (Buffer.contents o)
+    | exception e -> Error (Printexc.to_string e)
+  in
+  let code = match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
+  (match Coalesce_agent.Code.fetch code with Ok () -> () | Error e -> Alcotest.fail e);
+  let module Sh = Coalesce_agent.Shadow in
+  let ready = Sh.of_mirror code and not_ready = Sh.not_ready "the mirror failed" in
+  let a = create admin ~owner:bob "a" in
+  let key = "demo/" ^ Id.to_string a and id = "abscind-demo-" ^ Id.to_string a in
+  let turn expected = ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" a [ Turn { expected = Some expected } ])) in
+  S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+  turn 1;
+  let ws = Filename.concat workspaces id in
+  sh (Printf.sprintf "git init -q -b coalesce/%s %s && git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m w" (Id.to_string a) (q ws) (q ws));
+  let spec, running = List.assoc key fake.sandboxes in
+  let is fields = fake.sandboxes <- (key, (spec, fields)) :: List.remove_assoc key fake.sandboxes in
+  let down = ("suspended", `String "stop") :: List.map (function "state", _ -> ("state", `String "exited") | f -> f) running in
+  let lines = ref [] in
+  let host () = Sh.create ~file:None ~state_read:true ~log:(fun l -> lines := l :: !lines) in
+  let trace shadow code n =
+    String.concat ""
+      (List.init n (fun _ ->
+           Sh.pass shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false);
+           let suspended = is_suspended fake key in
+           let turn = Option.map (fun (s : Hosted.slot) -> s.turn) (task admin a).task.hosted.slot in
+           match (Sh.keep shadow ~root:a ~turn ~suspended, suspended) with
+           | Hold, true -> is running; "R"
+           | Hold, false -> "r"
+           | As_it_is, true -> "s"
+           | Free, true -> "s"
+           | (Free | As_it_is), false -> is down; "S"))
+  in
+  let said sub = List.length (List.filter (fun l -> contains l sub) !lines) in
+  (* 1. *)
+  let h = host () in
+  Alcotest.(check string) "not ready: let go, never started" "rrSsssssss" (trace h not_ready 10);
+  Alcotest.(check int) "  said once" 1 (said "not started for it: the project's code is not ready");
+  let h' = host () in
+  Alcotest.(check string) "  another run: left" "sss" (trace h' not_ready 3);
+  Alcotest.(check bool) "  as it is, not judged" true (Sh.keep h' ~root:a ~turn:(Some 2) ~suspended:true = As_it_is);
+  (* 2. *)
+  fake.refuse_status <- List.init 1000 (fun _ -> id);
+  Alcotest.(check string) "then ready, its status refused: three reads" "RSRSRSssss" (trace h ready 10);
+  Alcotest.(check int) "  said once" 1 (said "not started for it: its status not read 3 times");
+  turn 2;
+  Alcotest.(check string) "a turn since: three more" "RSRSRSssss" (trace h ready 10);
+  (* 3. *)
+  fake.refuse_status <- [];
+  Alcotest.(check string) "answered: not started for this turn" "sss" (trace h ready 3);
+  Alcotest.(check string) "another run: read once" "RSssss" (trace (host ()) ready 6);
+  Alcotest.(check bool) "  its slot clean" true (match (task admin a).task.hosted.slot with Some s -> not (Hosted.dirty s) | None -> false)
+
 (* B1b (P1): the control plane's busy read, before the git status. A turn
    running at the busy read that ends just after it (the fake's answer
    flips once read): nothing compared, though the status read after it
@@ -15956,6 +16029,7 @@ let () =
           Alcotest.test_case "agent sandboxes holds the lease (7b2)" `Quick test_sandboxes_lease;
           Alcotest.test_case "agent attach marks first (7b2b)" `Quick test_attach_marks_first;
           Alcotest.test_case "where the code is read (B1a)" `Quick test_shadow_source;
+          Alcotest.test_case "suspended, its status not readable (qvrt4rt7)" `Quick test_suspended_unread;
           Alcotest.test_case "busy before the status (B1b)" `Quick test_busy_order;
           Alcotest.test_case "the collection's budget counts what went ahead" `Quick test_collect_budget;
           Alcotest.test_case "the hand-off (before B2)" `Quick test_handoff;
