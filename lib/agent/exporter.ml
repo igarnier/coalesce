@@ -778,30 +778,39 @@ let export_tasks t ~root items =
 (* W-1 (80f2dfbq, B2b-2a): a task waiting at [head] in the mirror, the
    repository answering (the task rows decide it, the typed value the
    authority): that head pushed, if the mirror still keeps it (Code.push:
-   its pending ref there, or ahead of it; otherwise Not_in_mirror, and W-3 exports it again
-   from its volume), under its root's lock; recorded as that head and the
-   round its value names. No sandbox needed. *)
-let push_pending t (v : Task_view.t) head =
+   its pending ref there, or ahead of it; otherwise Not_in_mirror, and W-3
+   exports it again from its volume), under its root's lock; recorded as
+   that head and the round its value names. No sandbox needed. The task is
+   read again inside the lock, as [export_tasks] does: a pass decides its
+   rows before its exports and acts on them after, and an export since may
+   have recorded a later head, which keeps this one in the mirror
+   (coalesce-04 on a5ee655). *)
+let push_pending t (decided : Task_view.t) head =
   let ctx = t.ctx in
   match ctx.ws.code () with
   | None -> ()
   | Some c when due ctx -> (
       let idx = Workstreams.index ~me:ctx.ws.me (ctx.ws.views ()) in
-      let root = Sandbox_rules.root_of idx v.task.id in
+      let root = Sandbox_rules.root_of idx decided.task.id in
       let head = Hosted.head_to_string head in
-      let round = match v.task.hosted.work with Waiting { round; _ } -> Option.map (fun (r : Hosted.round) -> (r :> int)) round | _ -> None in
+      let round = match decided.task.hosted.work with Waiting { round; _ } -> Option.map (fun (r : Hosted.round) -> (r :> int)) round | _ -> None in
       Eio.Mutex.use_ro (lock t root) @@ fun () ->
-      match Code.push c ~ref_:(Code.Task_branch.of_task v.task.id) ~head with
-      | Ok (sha, n) -> record ctx c v ~root ~sha ~n ~round ~left_out:""
-      | Error (Refused e) -> refused ctx v ~round (Refused_ours { error = e; tip = Some head })
-      | Error (Rejected e) ->
-          reached ctx;
-          refused ctx v ~round (Rejected { error = e; tip = Some head })
-      | Error (Not_in_mirror { error; cause }) -> pending ctx c v ~stage:(Pending.Sandbox cause) ~error ~cause:`Task
-      | Error (In_mirror { head; error; tried }) ->
-          pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried)
-      (* Only a receive answers it, never a push. *)
-      | Error (Not_over_pending _) -> ())
+      match C.task ctx.ws.client ctx.ws.project decided.task.id with
+      | Error _ -> ()
+      | Ok v when v.task.hosted.work <> decided.task.hosted.work ->
+          ctx.ws.log (Printf.sprintf "%s: not pushed at %s: its typed work changed since that was decided (the next pass decides)" (Id.to_string v.task.id) head)
+      | Ok v -> (
+          match Code.push c ~ref_:(Code.Task_branch.of_task v.task.id) ~head with
+          | Ok (sha, n) -> record ctx c v ~root ~sha ~n ~round ~left_out:""
+          | Error (Refused e) -> refused ctx v ~round (Refused_ours { error = e; tip = Some head })
+          | Error (Rejected e) ->
+              reached ctx;
+              refused ctx v ~round (Rejected { error = e; tip = Some head })
+          | Error (Not_in_mirror { error; cause }) -> pending ctx c v ~stage:(Pending.Sandbox cause) ~error ~cause:`Task
+          | Error (In_mirror { head; error; tried }) ->
+              pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried)
+          (* Only a receive answers it, never a push. *)
+          | Error (Not_over_pending _) -> ()))
   | Some _ -> ()
 
 (* The repository's backoff, for the task rows (W-4: a push waiting is

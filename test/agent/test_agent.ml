@@ -10004,6 +10004,28 @@ let test_task_rows () =
   pass ();
   Alcotest.(check bool) "the ref ahead, its volume there: h1 exported" true (at_forge_at t h1 && forge_at t h1);
   no_false_note "  " t;
+  (* A row decided at h0, acted on once h1 is exported over it and waits
+     (coalesce-04 on a5ee655): nothing pushed nor written; h1 is, by its
+     own row. *)
+  let t = done_ "an old decision" in
+  let dir = sandbox t in
+  let h0 = tip dir t in
+  Sys.rename origin away;
+  pass ();
+  let decided = view t in
+  turn t;
+  commit dir 2;
+  let h1 = tip dir t in
+  pass ();
+  Alcotest.(check bool) "an old decision: waiting at h0, then at h1" true
+    ((match decided.task.hosted.work with Waiting { head = x; _ } -> Hosted.head_to_string x = h0 | _ -> false) && waiting_at t h1);
+  Sys.rename away origin;
+  Eio.Time.sleep (clock ()) 1.;
+  E.push_pending ex decided (Result.get_ok (Hosted.head_of_string h0));
+  Alcotest.(check bool) "  not acted on: nothing pushed, still waiting at h1" true ((not (on_forge t)) && waiting_at t h1 && pending t = Ok (Some h1));
+  reset t;
+  pass ();
+  Alcotest.(check bool) "  h1 pushed by its own row, its volume gone" true (at_forge_at t h1 && forge_at t h1);
   (* The push of h1 done, unrecorded. *)
   let t, _, h0, h1 = ahead "its own push unrecorded" in
   sh (Printf.sprintf "git -C %s push -q origin refs/coalesce-pending/coalesce/%s:refs/heads/coalesce/%s" (q mirror_dir) (Id.to_string t) (Id.to_string t));

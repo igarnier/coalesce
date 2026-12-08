@@ -174,6 +174,9 @@ let pr_after ~(pr : pr_source) (v : Task_view.t) (branch : Hosted.head option N.
 let member_forge ~(code : source) ~(fetched : (unit, string) result) ~(pr : Hosted.head option N.seen -> N.Pr_obs.t N.seen)
     ~(waiting : Hosted.head option) id : N.member_forge * N.Pr_obs.t N.seen =
   let b = Code.Task_branch.of_task id in
+  (* Read before the branch: a push that lands between the two reads is
+     then seen in both, never in neither. *)
+  let kept = match (waiting, code, fetched) with Some h, Mirror c, Ok () -> Code.keeps c b ~head:(Hosted.head_to_string h) | _ -> Ok false in
   let branch : Hosted.head option N.seen =
     match (code, fetched) with
     (* No repository: no task has a branch, at a forge or pending. *)
@@ -196,7 +199,7 @@ let member_forge ~(code : source) ~(fetched : (unit, string) result) ~(pr : Host
         let head = Hosted.head_to_string h in
         let within tip = Code.within c ~head ~tip:(Hosted.head_to_string tip) in
         let there =
-          let* mirror = Code.keeps c b ~head in
+          let* mirror = kept in
           let* in_branch = match tip with Some tip -> within tip | None -> Ok false in
           let* in_base = if in_branch then Ok true else Result.bind (Code.tip c) (fun tip -> Code.within c ~head ~tip) in
           Ok (mirror, in_base)

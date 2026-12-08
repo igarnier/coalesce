@@ -65,9 +65,10 @@ val export_tasks : t -> root:Id.t -> (Task_view.t * Hosted.head * int) list -> u
 val sweep_pending : t -> unit
 
 (** W-1 (80f2dfbq, B2b-2a; the task rows decide it): a task waiting at
-    [head] in the mirror, its pending ref pushed if the mirror still keeps
-    it at that head, when the repository's backoff allows, under its root's
-    lock; recorded as that head and the round its typed value names. *)
+    [head] in the mirror, that head pushed if the mirror still keeps it,
+    when the repository's backoff allows, under its root's lock; recorded
+    as that head and the round its typed value names. Nothing if its work,
+    read again, is no longer as the view given has it. *)
 val push_pending : t -> Task_view.t -> Hosted.head -> unit
 
 (** The repository's backoff, for the task rows (W-4). *)
