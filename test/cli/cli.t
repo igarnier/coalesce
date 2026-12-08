@@ -719,3 +719,31 @@ command it names.
   $ run coalesce admin validate --data lacking --project demo
   git cat-file: object <rev> is missing
   [5]
+
+The head whole, and an object of the cursor's revision missing: `admin
+validate` finds nothing, so `serve` says what to do instead. With the cursor
+moved away, it starts.
+
+  $ cp -r data behind
+  $ STORE=behind/projects/demo/store.git
+  $ blob=$(git -C $STORE rev-parse coalesce:coalesce.toml)
+  $ (cat good.toml; echo '# changed') > changed.toml
+  $ settings changed.toml
+  $ rm -f $STORE/objects/$(echo $blob | sed 's|^..|&/|')
+  $ run coalesce admin validate --data behind --project demo
+  ok
+  $ run $GUARD coalesce serve --data behind --listen 127.0.0.1:0
+  coalesce: the server is not started: the revisions of demo since the last published one cannot be read
+    demo: git cat-file: object <rev> is missing
+  To start from its head, move this file away: behind/projects/demo/cursor
+  The notifications for the revisions since the last published one may then be skipped.
+  [5]
+  $ mv behind/projects/demo/cursor cursor.away
+  $ $GUARD coalesce serve --data behind --listen 127.0.0.1:0 < /dev/null > behind.out 2> behind.log &
+  $ echo $! > serve.pid
+  $ for i in $(seq 100); do grep -q serving behind.log && break; sleep 0.1; done
+  $ grep -c serving behind.log
+  1
+  $ { kill $(cat serve.pid) && wait; } 2> /dev/null
+  $ [ "$(cat behind/projects/demo/cursor)" = "$(git -C $STORE rev-parse coalesce)" ] && echo "at the head"
+  at the head

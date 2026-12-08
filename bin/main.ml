@@ -1869,7 +1869,7 @@ let serve =
      try Eio_main.run (fun env -> Coalesce_server.Http_server.run ~secure_cookies ~allowed_hosts ~limits ~sizes env ~data ~host ~port)
      with
      | Coalesce_server.Datadir.Locked m -> die 1 "%s" m
-     | Coalesce_server.Publish.Broken l ->
+     | Coalesce_server.Publish.Broken (Not_opened l) ->
          (* Every one named (4sh91ayx). What a store's files hold is in the
             problems: escaped. *)
          let n = List.length l in
@@ -1877,6 +1877,13 @@ let serve =
            [ lit "coalesce: the server is not started: "; esc (string_of_int n); lit (if n = 1 then " project cannot be opened" else " projects cannot be opened") ];
          List.iter (fun (id, problem) -> eline [ lit "  "; esc id; lit ": "; esc problem ]) l;
          eline [ lit "Check one again with: coalesce admin validate --data "; esc data; lit " --project PROJECT" ];
+         raise (Exit_with 5)
+     | Coalesce_server.Publish.Broken (Not_caught_up { project; cursor; problem }) ->
+         (* Not the command above: the head may well be whole. *)
+         eline [ lit "coalesce: the server is not started: the revisions of "; esc project; lit " since the last published one cannot be read" ];
+         eline [ lit "  "; esc project; lit ": "; esc problem ];
+         eline [ lit "To start from its head, move this file away: "; esc cursor ];
+         eline [ lit "The notifications for the revisions since the last published one may then be skipped." ];
          raise (Exit_with 5)
 
 let admin_cmds =

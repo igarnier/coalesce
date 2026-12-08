@@ -1055,7 +1055,10 @@ let start_stopped data =
     Http_server.make_app ~sizes:Coalesce_core.Sizes.default (env ()) (Datadir.v data) ~hook_exe:(coalesce_exe ())
   with
   | _ -> Alcotest.fail "started"
-  | exception Coalesce_server.Publish.Broken l -> l
+  | exception Coalesce_server.Publish.Broken b -> b
+
+let not_opened data =
+  match start_stopped data with Not_opened l -> l | Not_caught_up { project; _ } -> Alcotest.failf "%s opened, not caught up" project
 
 let read_file f = In_channel.with_open_bin f In_channel.input_all
 let toml_of ~data project =
@@ -1088,7 +1091,7 @@ let test_broken_projects () =
   Sys.rename shed (shed ^ ".away");
   let cursor = Filename.concat data "projects/demo/cursor" in
   let before = read_file cursor in
-  (match List.sort compare (start_stopped data) with
+  (match List.sort compare (not_opened data) with
   | [ ("attic", p); ("shed", q) ] ->
       Alcotest.(check bool) ("the file named: " ^ p) true (contains ~sub:"invalid coalesce.toml" p);
       Alcotest.(check bool) ("the directory named: " ^ q) true (contains ~sub:"projects/shed/store.git" q)
@@ -1119,7 +1122,7 @@ let test_unusable_cursor () =
       broken := commit_directly ~data "demo" [ (Layout.project_file, Some "name = \n") ];
       Coalesce_server.App.sync_all (Option.get !app_ref));
   Alcotest.(check string) "the cursor at the broken revision" (!broken ^ "\n") (read_file cursor);
-  Alcotest.(check (list string)) "stopped, broken" [ "demo" ] (List.map fst (start_stopped data));
+  Alcotest.(check (list string)) "stopped, broken" [ "demo" ] (List.map fst (not_opened data));
   let starts_from_head what =
     with_server ~data (fun ~sw ~server ~token:_ ~data:_ ->
         let admin = client ~sw ~server !admin_token and bob_c = client ~sw ~server !bob_token in
@@ -1144,10 +1147,13 @@ let test_unusable_cursor () =
   let file = Filename.concat (store_dir data) (Printf.sprintf "objects/%s/%s" (String.sub blob 0 2) (String.sub blob 2 38)) in
   Sys.rename file (file ^ ".away");
   (match start_stopped data with
-  | [ ("demo", p) ] ->
-      Alcotest.(check bool) ("the object and the cursor named: " ^ p) true (contains ~sub:(blob ^ " is missing") p && contains ~sub:cursor p)
-  | _ -> Alcotest.fail "not demo alone");
-  Alcotest.(check string) "the cursor kept" (at ^ "\n") (read_file cursor)
+  | Not_caught_up c ->
+      Alcotest.(check (pair string string)) "demo, and its cursor's file" ("demo", cursor) (c.project, c.cursor);
+      Alcotest.(check bool) ("the object named: " ^ c.problem) true (contains ~sub:(blob ^ " is missing") c.problem)
+  | Not_opened _ -> Alcotest.fail "not opened");
+  Alcotest.(check string) "the cursor kept" (at ^ "\n") (read_file cursor);
+  Sys.rename cursor (cursor ^ ".away");
+  starts_from_head "the cursor moved away"
 
 (* Agent profiles (§9.2, Profiles): created, replaced and deleted by server
    admins, read by anyone; checked; named by agent principals, at creation

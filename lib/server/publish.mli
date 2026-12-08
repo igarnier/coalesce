@@ -10,9 +10,15 @@ open Coalesce_store
     notifications its state now contradicts retired (§6.3). *)
 val process : Server_state.t -> Registry.project -> Store.revision list -> unit
 
-(** Projects that stop the server's start, each with what is wrong with it
-    ({!Coalesce_store.Store.problem_of_exn}); 4sh91ayx, Ilias's choice. *)
-exception Broken of (string * string) list
+(** What stops the server's start (4sh91ayx, Ilias's choice), with what is
+    wrong ({!Coalesce_store.Store.problem_of_exn}). *)
+type broken =
+  | Not_opened of (string * string) list  (** every project whose store cannot be opened *)
+  | Not_caught_up of { project : string; cursor : string; problem : string }
+      (** its store opened, but not the revisions since its cursor, kept in
+          this file. Started without the file, it goes on from its head. *)
+
+exception Broken of broken
 
 (** On startup, first: every project's store opened, so that nothing is
     published by a start that stops. {!Broken} with all those that cannot

@@ -51,7 +51,9 @@ let process t (project : Registry.project) (revs : Store.revision list) =
     revs;
   if revs <> [] then retire_stale t project
 
-exception Broken of (string * string) list
+type broken = Not_opened of (string * string) list | Not_caught_up of { project : string; cursor : string; problem : string }
+
+exception Broken of broken
 
 let open_stores t =
   let broken =
@@ -69,7 +71,7 @@ let open_stores t =
             | None -> raise e))
       t.registry.projects
   in
-  if broken <> [] then raise (Broken broken)
+  if broken <> [] then raise (Broken (Not_opened broken))
 
 let catch_up_store t (project : Registry.project) store =
   let head = (Store.snapshot store).commit in
@@ -105,8 +107,7 @@ let catch_up t (project : Registry.project) =
       try catch_up_store t project store
       with e -> (
         match Store.problem_of_exn e with
-        | Some problem ->
-            raise (Broken [ (project.id, Printf.sprintf "the revisions since its cursor, %s: %s" (Datadir.cursor_file t.dd project.id) problem) ])
+        | Some problem -> raise (Broken (Not_caught_up { project = project.id; cursor = Datadir.cursor_file t.dd project.id; problem }))
         | None -> raise e))
 
 let sync_project t (project : Registry.project) =

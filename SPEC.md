@@ -1306,8 +1306,10 @@ rename it over the old one.
   not a commit of the store, or a revision whose `coalesce.toml` is invalid:
   a store broken while the server runs has its cursor there, and is repaired
   by a later revision): the cursor restarts from the head, said on stderr,
-  since notifications may be skipped. Git failing there otherwise stops the
-  start, the cursor kept and its file named.
+  since notifications may be skipped. Git failing there otherwise (an object
+  of those revisions missing) stops the start with 5, the cursor kept:
+  `coalesce serve` names its file, which, moved away, lets the server start
+  from the head, and says that notifications may then be skipped.
 - There is no index cache in v1. The index is rebuilt from the store at startup.
 - All access goes through one storage interface, so SQLite can replace these files if the volume of notifications ever requires it.
 
