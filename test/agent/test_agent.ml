@@ -5996,6 +5996,16 @@ let test_status_read () =
   sh (Printf.sprintf "git -C %s push -q origin --delete %s" (q work) (br b));
   (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
   Alcotest.(check bool) "  the branch deleted and pruned, its objects kept" true (Code.has_commit c over);
+  (* By git's gc too, once old (vysgc915): a commit only its deleted branch
+     had. *)
+  let alone = out (Printf.sprintf "%s commit-tree -p main -m alone 'main^{tree}'" git_c) in
+  sh (Printf.sprintf "git -C %s push -q origin %s:refs/heads/alone" (q work) alone);
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  sh (Printf.sprintf "git -C %s push -q origin --delete alone" (q work));
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  Alcotest.(check bool) "  another's branch pruned" true (Result.is_error (git [ "-C"; mirror; "rev-parse"; "--verify"; "--quiet"; "refs/heads/alone" ]));
+  sh (Printf.sprintf "find %s/objects -type f -exec touch -d '3 weeks ago' {} + && git -C %s gc --quiet" (q mirror) (q mirror));
+  Alcotest.(check bool) "  after a gc, three weeks old: its commit kept" true (Code.has_commit c alone);
   Alcotest.(check bool) "  then: no copy" false (copy ~tip:over (Some N.Pushed));
   sh (Printf.sprintf "git -C %s update-ref refs/coalesce-pending/%s %s" (q mirror) (br b) over);
   Alcotest.(check bool) "  the tip at the pending ref: a copy" true (copy ~tip:over (Some N.Pending));
@@ -10928,7 +10938,7 @@ let test_f2_prs () =
      deleted. Seen by a fetch before: the merge has the work, nothing said.
      Never fetched: said once, with no claim, and how to end its volume's
      keep. The base has neither (a squash). *)
-  let merged_over ~seen title =
+  let merged_over ?(by_hand = false) ~seen title =
     let t, b = exported title in
     let pass = run ~cadence:0. () in
     pass ();
@@ -10939,6 +10949,11 @@ let test_f2_prs () =
     if seen then pass ();
     pull.state <- "closed";
     pull.merged <- true;
+    (* As the follower marks it, once it said "Merged by hand". *)
+    if by_hand then
+      (match (task admin t).task.hosted.work with
+      | At_forge { head; _ } -> ignore (ok (C.As_host.update_hosted host "demo" t [ Hosted.Add_told (Pr_outcome (head, Merged)) ]))
+      | _ -> Alcotest.fail "not at the forge");
     sh (Printf.sprintf "git -C %s push -q origin --delete %s" (q work) b);
     pass ();
     pass ();
@@ -10950,7 +10965,9 @@ let test_f2_prs () =
   Alcotest.(check bool) "  nor marked" false (List.exists (function Hosted.Told.Branch_gone _ -> true | _ -> false) (Hosted.Told.elements (task admin t).task.hosted.told));
   let t, said = merged_over ~seen:false "Merged over, never fetched" in
   Alcotest.(check (pair int int)) "merged at a commit never fetched: said gone once, not deleted" (0, 1) (said "**Branch deleted**", said "**Branch gone**");
-  Alcotest.(check int) "  no claim, and how to let its volume go" 1 (said ("is not known here. If its sandbox still has a volume, it is kept; once you have looked, `coalesce agent reset " ^ Id.to_string t ^ "`"))
+  Alcotest.(check int) "  no claim, and how to let its volume go" 1 (said ("is not known here. If its sandbox still has a volume, it is kept; once you have looked, `coalesce agent reset " ^ Id.to_string t ^ "`"));
+  let _, said = merged_over ~by_hand:true ~seen:false "Merged over by hand, never fetched" in
+  Alcotest.(check int) "  the follower having said it merged: said all the same" 1 (said "**Branch gone**")
 
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not

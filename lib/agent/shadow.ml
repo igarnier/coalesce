@@ -787,9 +787,14 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
                        branch may then go: marked, not said twice. Moved
                        and conflict leave the branch where it is. F-3 is
                        said all the same: a push by another after it was
-                       closed is news (71mfyedm). *)
+                       closed is news (71mfyedm); and F-4 where the merge
+                       can't tell, the one note that says its volume is kept
+                       and how to let it go (vysgc915). *)
                     | N.Say (Branch_gone _ as sy)
-                      when (match v.task.hosted.work with
+                      when (match List.assoc_opt id own_obs with
+                           | Some { N.copies_at = Seen { forge = Merge_not_known; _ }; _ } -> false
+                           | _ -> true)
+                           && (match v.task.hosted.work with
                            | At_forge a ->
                                List.exists
                                  (function Hosted.Told.Pr_outcome (h, (Merged | Closed)) -> h = a.head | _ -> false)

@@ -166,7 +166,11 @@ let waits b = function
    those that waited behind a fetch that hung are answered at once, not
    hanging in turn. The error is given again word for word: a caller may
    put it in what it compares from one pass to the next. A cancelled fetch
-   raises, and leaves it as it was. *)
+   raises, and leaves it as it was.
+   Beside refs/heads, git updates refs/remotes/origin (the remote's own
+   refspec), which --prune leaves alone here: a deleted branch's commits stay
+   reachable, so git's gc never drops them, and a squash merge at one of them
+   can still be told (vysgc915). Not to be tidied away. *)
 let fetch_unlocked t =
   match (t.backoff, t.failing) with
   | Some b, Some f when waits b f.wait -> Error f.error

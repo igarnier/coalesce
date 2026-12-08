@@ -498,6 +498,9 @@ module World (U : Under_test) = struct
     | At_forge { head; _ } -> Some { N.mirror = false; forge = forge head }
     | Unknown | Nothing_to_push _ | Refused _ -> None
 
+  (* The base as it is now, also where a fetch failed, and a merge always
+     told ([Merge_not_known] never happens here): the host knows less, so it
+     does the same later or not at all. Only its own tests cover those. *)
   let is_merged w v = match copies w v with Some { forge = Merged; _ } -> true | _ -> false
 
   (* A reader of the members' forges (B2b-2c): a task waiting or at the

@@ -3389,7 +3389,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     not merged; merged at a commit the mirror lacks (pushed on top and
     squash-merged between two fetches, say), told as gone, with no claim
     about the work, that its volume, if any, is kept, and that `coalesce
-    agent reset` lets it go (vysgc915); still open, not known, or merged at
+    agent reset` lets it go (vysgc915), also where the host already said it
+    merged by hand; still open, not known, or merged at
     a head not read, nothing yet; with no forge
     configured, told as gone, with no claim about a merge (03c21c6,
     coalesce-e8's point 1). The watch ends once the work is merged, at
