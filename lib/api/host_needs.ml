@@ -29,19 +29,22 @@ type slot_observed = {
 
 and markless = { maybe : Id.Set.t; seen : Id.Set.t }
 
-and member_forge = { branch : head option seen; merged : head option; pending : head option seen }
+and member_forge = { branch : head option seen; merged : head option; waiting : copies seen }
+
+and copies = { mirror : bool; forge : at_forge }
+and at_forge = Has | Has_not | Merge_not_known
 
 (* L1 (80f2dfbq, the deep run's seed 659808004): work waiting at [h] whose
-   head is in neither the mirror (its pending ref) nor at the forge (nor
-   merged there), all three seen. The volume is the caller's to judge:
-   absent ([needs]), or read with no branch for the task ([comparison]).
-   The one test both doors call. *)
-let lost_from (w : Hosted.work) ~pending ~forge_branch ~merged =
+   head is neither in the mirror's pending ref nor at the forge (in its
+   branch, in the base, or merged), all seen. In them, not only at their
+   tips (wjpjt1p1): a stop between an export's move of the ref and its
+   record leaves the ref ahead of the value, and another may push on top
+   of a push that landed unrecorded, and merge it. The volume is the caller's to judge: absent ([needs]), or
+   read with no branch for the task ([comparison]). The one test both
+   doors call. *)
+let lost_from (w : Hosted.work) ~waiting =
   match w with
-  | Waiting { head; _ } -> (
-      match (pending, forge_branch) with
-      | Seen p, Seen f -> p <> Some head && f <> Some head && merged <> Some head
-      | _ -> false)
+  | Waiting _ -> waiting = Seen { mirror = false; forge = Has_not }
   | Unknown | Nothing_to_push _ | At_forge _ | Refused _ -> false
 
 (* Its outcome, the same from both doors: the work refused as lost, at its
@@ -175,7 +178,7 @@ type observed = {
   task : V1.Task_view.t;
   slot : slot_observed;
   forge_branch : head option seen;
-  pending_ref : head option seen;
+  waiting_at : copies seen;
   pr : Pr_obs.t seen;
   forge : [ `Answering | `Waited_for ];
   has_forge : bool;
@@ -294,8 +297,7 @@ let task_rows (o : observed) =
         | Not_known _ | Not_asked -> [])
     | Waiting w when Id.Set.is_empty o.slot.markless.maybe
                      && o.slot.sandbox = Seen (Absent { volume = false })
-                     && lost_from t.hosted.work ~pending:o.pending_ref ~forge_branch:o.forge_branch
-                          ~merged:(match o.pr with Seen (Merged { head; _ }) -> head | _ -> None) -> (
+                     && lost_from t.hosted.work ~waiting:o.waiting_at -> (
         (* L1, needs' door (W-6): not in the mirror, not at the forge nor
            merged there, and its slot has no volume: lost, recorded (a
            host's refusal, said by R-2 below). No markless volume in
@@ -308,25 +310,33 @@ let task_rows (o : observed) =
         let overdue = Timestamp.to_unix_seconds o.now -. Timestamp.to_unix_seconds w.since >= o.notice_after in
         let notice = if overdue then say o.task (Push_waiting w.head) (* W-2: adds up *) else [] in
         let act =
-          match o.pending_ref with
-          | Seen (Some h) when h = w.head -> (
+          match o.waiting_at with
+          | Seen { mirror = true; forge } when forge <> Has || o.forge_branch = Seen (Some w.head) -> (
               match o.forge with
-              (* W-1: the work in the mirror, the forge answering: push it. *)
+              (* W-1: the work in the mirror, the forge answering: push it,
+                 at its own head, the ref there or ahead of it. Not where
+                 the forge's branch is past it: refused, as behind. At its
+                 very head: pushed again, for the link its record writes
+                 (a push whose answer was lost). *)
               | `Answering -> [ Push w.head ]
               (* W-4: the forge waited for: nothing this pass. *)
               | `Waited_for -> [])
-          (* W-5: no longer in the mirror, and the forge has its very head,
-             or merged it: the push landed, its record lost (a stop between
-             the two);
-             recorded, with no export (its volume may be gone: the deep
-             run's seed 496071121, a reset after). *)
-          | Seen _ when o.forge_branch = Seen (Some w.head) || (match o.pr with Seen (Merged { head = Some h; _ }) -> h = w.head | _ -> false) ->
+          (* W-5: the forge has it, at its branch's tip or under another's
+             push, or merged: the push landed, its record lost (a stop
+             between the two); recorded, with no export (its volume may be
+             gone: the deep run's seed 496071121, a reset after). A branch
+             past it is then F-3's to say, or, by this host's own push
+             unrecorded, the comparison's to export (wjpjt1p1). *)
+          | Seen { forge = Has; _ } ->
               [ Record (Hosted.Set_work { expected = Waiting w; next = At_forge { head = w.head; round = w.round } }) ]
-          (* W-3: the mirror lost it, or holds another head (F6): export
+          (* Nowhere but perhaps in a merge not known, and no volume:
+             nothing to export, and not said lost (wjpjt1p1). *)
+          | Seen { forge = Merge_not_known; _ } when o.slot.sandbox = Seen (Absent { volume = false }) -> []
+          (* W-3: the mirror lost it, or holds work without it (F6): export
              again from the sandbox, read first: a branch gone from it is
              L1's, decided by that comparison. *)
           | Seen _ -> [ Make_sandbox; Compare; Export ]
-          (* W-4: the ref not known: nothing (judge nothing, 36d0471). *)
+          (* W-4: not known where it is: nothing (judge nothing, 36d0471). *)
           | Not_known _ | Not_asked -> []
         in
         act @ notice
@@ -412,7 +422,7 @@ let settled (w : Hosted.work) (f : member_forge) =
 (* The slot's rows (model 1.4). *)
 let slot_needs (s : slot_observed) =
   let not_known = function Not_known _ | Not_asked -> true | Seen _ -> false in
-  let forge id = match Id.Map.find_opt id s.forges with Some f -> Lazy.force f | None -> { branch = Not_asked; merged = None; pending = Not_asked } in
+  let forge id = match Id.Map.find_opt id s.forges with Some f -> Lazy.force f | None -> { branch = Not_asked; merged = None; waiting = Not_asked } in
   (* SH-4 and SH-5 hold a volume: with none and no sandbox (seen absent),
      there is nothing to hold, and the forge is not read for them (B2b-2c:
      a collected slot reads nothing). *)
@@ -613,7 +623,7 @@ let comparison ~me (s : slot_observed) =
                     let round = match m.effective_status with Eff.In_review -> Result.to_option (Hosted.round_of_int m.task.round) | _ -> None in
                     let w = m.task.hosted.work in
                     let mine = Handle.equal m.task.owner me in
-                    let lost = Id.Set.is_empty s.markless.maybe && lost_from w ~pending:f.pending ~forge_branch:f.branch ~merged:f.merged in
+                    let lost = Id.Set.is_empty s.markless.maybe && lost_from w ~waiting:f.waiting in
                     match compare ~lost w ~tip ~forge_branch ~round with
                     | `Same -> Some (c, clean)
                     | `Update next when mine ->

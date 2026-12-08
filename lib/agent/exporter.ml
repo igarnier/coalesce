@@ -777,8 +777,8 @@ let export_tasks t ~root items =
 
 (* W-1 (80f2dfbq, B2b-2a): a task waiting at [head] in the mirror, the
    repository answering (the task rows decide it, the typed value the
-   authority): its pending ref pushed, if the mirror still keeps it at
-   that head (Code.push; otherwise Not_in_mirror, and W-3 exports it again
+   authority): that head pushed, if the mirror still keeps it (Code.push:
+   its pending ref there, or ahead of it; otherwise Not_in_mirror, and W-3 exports it again
    from its volume), under its root's lock; recorded as that head and the
    round its value names. No sandbox needed. *)
 let push_pending t (v : Task_view.t) head =
@@ -905,7 +905,7 @@ let say t (v : Task_view.t) ~(pr : Host_needs.Pr_obs.t Host_needs.seen) (s : Hos
   | Branch_moved h, At_forge a ->
       post
         (Printf.sprintf
-           "**Branch moved** at the forge by someone else: %s is now at %s, not at %s, the head this host pushed. The work pushed is not what is there; nothing is merged from it until that is sorted out."
+           "**Branch moved** at the forge, not by a push this host recorded: %s is now at %s, not at %s, the head this host pushed. The work pushed is not what is there; nothing is merged from it until that is sorted out."
            ref_ (short h) (short a.head))
   (* F-4: gone, worded from the observed pull request. It is said on one
      read after the branch was seen gone, closed, none or merged at an

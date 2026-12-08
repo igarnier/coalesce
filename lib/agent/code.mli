@@ -92,6 +92,15 @@ val has_branch : t -> Task_branch.t -> (bool, string) result
     not among them; [Error] when git cannot tell. *)
 val pending_head : t -> Task_branch.t -> (string option, string) result
 
+(** Whether commit [head] is [tip] or in its history. [Error] when git
+    cannot tell, or the mirror lacks [tip]; lacking only [head]: it is not. *)
+val within : t -> head:string -> tip:string -> (bool, string) result
+
+(** Whether the mirror keeps [head] for [branch]'s push: its pending ref is
+    at [head], or ahead of it (wjpjt1p1: an export stopped between its move
+    of the ref and its record). [Error] when git cannot tell. *)
+val keeps : t -> Task_branch.t -> head:string -> (bool, string) result
+
 (** The mirror's pending refs (xg1zbkm4), each as its task and head; a
     ref under [refs/coalesce-pending/] that names no task's branch is not
     listed. *)
@@ -219,9 +228,10 @@ val parents : t -> string -> (string list, string) result
     a waiting push names kept. *)
 val restore_pending : t -> Task_branch.t -> was:string option -> head:string -> unit
 
-(** Push what the mirror keeps for [ref_], if it keeps it at [head]
-    (otherwise [Not_in_mirror]: the mirror was made again, or lost it), to
-    the repository, not forced; kept until it is pushed or refused. *)
+(** Push [head] to [ref_] at the repository, not forced, if the mirror
+    {!keeps} it (otherwise [Not_in_mirror]: the mirror was made again, or
+    lost it); kept until it is pushed or refused. A pending ref ahead of
+    [head] stays, whatever becomes of the push. *)
 val push : t -> ref_:Task_branch.t -> head:string -> (string * int, failure) result
 
 (** How git ended, from {!process_runner}'s error (its own first line):

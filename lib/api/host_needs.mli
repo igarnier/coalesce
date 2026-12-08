@@ -113,11 +113,25 @@ and markless = private { maybe : Id.Set.t; seen : Id.Set.t }
 and member_forge = {
   branch : head option seen;
   merged : head option;  (** its pull request merged, at that head (the forge's word for it); [None]: not merged, or at a head not said *)
-  pending : head option seen;
-      (** the mirror's pending ref for it (L1: a waiting head found in
-          neither the mirror nor the forge, with no branch in the volume
-          read, is lost); [Not_asked] where it is not read *)
+  waiting : copies seen;
+      (** where the head it waits at is (L1: found in neither, with no
+          branch in the volume read, it is lost); [Not_asked] for a task
+          that does not wait, or where it is not read *)
 }
+
+(** Where a head waiting for its push is, each "at that tip, or in its
+    history" (wjpjt1p1): [mirror], the mirror's pending ref of the task
+    (ahead of the value when a stop fell between an export's move of it
+    and its record); [forge], the repository. *)
+and copies = { mirror : bool; forge : at_forge }
+
+(** Whether the repository has a head: in the task's branch, in the base,
+    or in the head its pull request was merged at. [Merge_not_known]: in
+    neither branch, and the merge can't tell (the pull request not read,
+    its merged head not said, or a commit the mirror lacks: a squash merge,
+    its branch deleted). Then never lost, and pushed or exported all the
+    same: a task reopened after such a merge has new work. *)
+and at_forge = Has | Has_not | Merge_not_known
 
 (** No branch: no head, nothing ahead. *)
 val no_branch : tip
@@ -228,7 +242,7 @@ type observed = {
   task : V1.Task_view.t;
   slot : slot_observed;
   forge_branch : head option seen;  (** refs/heads/coalesce/<task> in the mirror just fetched; [None]: absent *)
-  pending_ref : head option seen;  (** refs/coalesce-pending/coalesce/<task> *)
+  waiting_at : copies seen;  (** where the head it waits at is; [Not_asked] unless it waits *)
   pr : Pr_obs.t seen;
   forge : [ `Answering | `Waited_for ];  (** the repository's wait *)
   has_forge : bool;  (** a forge to open pull requests on *)

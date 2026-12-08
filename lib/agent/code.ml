@@ -409,6 +409,36 @@ let pending_refs t =
          | _ -> None)
        (String.split_on_char '\n' out))
 
+(* [merge-base --is-ancestor], its "no" (exit 1) told from a failure. *)
+let is_ancestor t ~ancestor ~descendant =
+  match git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; ancestor; descendant ] with
+  | Ok _ -> Ok true
+  | Error e when ended e = Exited 1 -> Ok false
+  | Error e -> Error e
+
+(* Both looked for first, as [merge-base] fails on a commit the mirror
+   lacks: without [tip], nothing is known of its history; with it, the
+   mirror has all of it, and a commit it lacks is not there. *)
+let within t ~head ~tip =
+  let there sha =
+    match git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; sha ^ "^{commit}" ] with
+    | Ok _ -> Ok true
+    | Error e when ended e = Exited 1 -> Ok false
+    | Error e -> Error e
+  in
+  if head = tip then Ok true
+  else if not (commit_name head && commit_name tip) then Error (Printf.sprintf "not commit names: %s, %s" head tip)
+  else
+    let* known = there tip in
+    if not known then Error ("the mirror has no commit " ^ tip)
+    else
+      let* here = there head in
+      if here then is_ancestor t ~ancestor:head ~descendant:tip else Ok false
+
+let keeps t (ref_ : Task_branch.t) ~head =
+  let* p = pending_head t ref_ in
+  match p with None -> Ok false | Some tip -> within t ~head ~tip
+
 (* Whether [head] is in another ref of the mirror: the task's branch (as
    fetched from the forge) or the base. [merge-base --is-ancestor]: exit 0
    contained, exit 1 not; a branch the mirror lacks is not containing.
@@ -419,11 +449,7 @@ let pending_contained t id ~head =
     match git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; r ^ "^{commit}" ] with
     | Error e when ended e = Exited 1 -> Ok false
     | Error e -> Error e
-    | Ok _ -> (
-        match git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; head; r ] with
-        | Ok _ -> Ok true
-        | Error e when ended e = Exited 1 -> Ok false
-        | Error e -> Error e)
+    | Ok _ -> is_ancestor t ~ancestor:head ~descendant:r
   in
   let* in_branch = in_ref ("refs/heads/" ^ (Task_branch.of_task id :> string)) in
   if in_branch then Ok true else in_ref ("refs/heads/" ^ t.branch)
@@ -464,24 +490,28 @@ let kept_pushed (ref_ : Task_branch.t) ~tip =
     (String.sub tip 0 (min 12 (String.length tip)))
     (ref_ :> string)
 
-(* The push of what the mirror keeps for [ref_], at [head]: not forced. *)
+(* The push of [head], which the mirror keeps for [ref_]: not forced. The
+   commit itself, not the ref, which may be ahead of it (wjpjt1p1: moved by
+   an export stopped before its record); the ref then stays, deleted only
+   when it is at [head] (git's compare-and-swap). *)
 let push_unlocked t ~(ref_ : Task_branch.t) ~head =
   let full = "refs/heads/" ^ (ref_ :> string) and pending = pending_ref ref_ in
-  match git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; pending ^ "^{commit}" ] with
-  | Ok kept when String.trim kept = head -> (
-      match forge t [ "push"; "--porcelain"; "--quiet"; "--end-of-options"; "origin"; pending ^ ":" ^ full ] with
+  let drop () = ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending; head ]) in
+  match keeps t ref_ ~head with
+  | Ok true -> (
+      match forge t [ "push"; "--porcelain"; "--quiet"; "--end-of-options"; "origin"; head ^ ":" ^ full ] with
       | Ok _ ->
           answered t;
           (* Pushed: nothing after it can fail the export. The mirror's
              branch follows (the next fetch sets it anyway). *)
           ignore (git t [ "update-ref"; "--end-of-options"; full; head ]);
-          ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending ]);
+          drop ();
           Ok (head, count t head)
       | Error e -> (
           match refusal ~ref_ e with
           | Some why ->
               answered t;
-              ignore (git t [ "update-ref"; "-d"; "--end-of-options"; pending ]);
+              drop ();
               (* Perhaps for what another pushed since our last fetch, which
                  the mirror then lacks: fetched, so that the agent is given it
                  (hwxkwtg1). Promised only if the mirror has it. *)
@@ -495,8 +525,8 @@ let push_unlocked t ~(ref_ : Task_branch.t) ~head =
               in
               Error (Rejected ("the repository refused it: " ^ why ^ others))
           | None -> Error (In_mirror { head; error = "pushing it: " ^ e; tried = true })))
-  | Ok _ | Error _ ->
-      Error (not_in_mirror (Printf.sprintf "the mirror no longer keeps %s at %s: exported again" (ref_ :> string) head))
+  | Ok false -> Error (not_in_mirror (Printf.sprintf "the mirror no longer keeps %s at %s: exported again" (ref_ :> string) head))
+  | Error e -> Error (not_in_mirror (Printf.sprintf "whether the mirror keeps %s at %s: %s" (ref_ :> string) head e))
 
 let push t ~ref_ ~head = locked t @@ fun () -> push_unlocked t ~ref_ ~head
 let ahead t ~head = count t head
@@ -578,29 +608,34 @@ let receive ?(push = true) ?waiting t ~(ref_ : Task_branch.t) file =
        would put the mirror's only copy of it out of every ref. Refused,
        nothing moved: the waiting head is pushed as it is. *)
     (* Only the head the typed value says waits ([waiting]; F3 of the
-       review of B2b-2's plan): a pending ref at any other head is stale
-       (a give-up, a lift, a value moved on), and may be overwritten. *)
+       review of B2b-2's plan): a pending ref without it is stale (a
+       give-up, a lift, a value moved on), and may be overwritten. One
+       ahead of it keeps it too (wjpjt1p1: an export stopped before its
+       record): the new head must contain the waiting one, not what
+       nothing recorded. *)
     let* () =
-      match pending_head t ref_ with
-      | Error e -> Error (not_in_mirror ("reading its pending ref: " ^ e))
-      | Ok None -> Ok ()
-      | Ok (Some p) when p = head || waiting <> Some p -> Ok ()
-      | Ok (Some p) -> (
-          match git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; p; head ] with
-          | Ok _ -> Ok ()
-          | Error e when ended e <> Exited 1 -> Error (not_in_mirror ("comparing it with the waiting head: " ^ e))
-          | Error _ ->
-              Error
-                (Not_over_pending
-                   {
-                     pending = p;
-                     error =
-                       Printf.sprintf
-                         "not a fast-forward of %s as already exported (%s, waiting in the mirror for its push): that work \
-                          was rewritten. Nothing is moved; the waiting work is pushed as it is, and new commits go on top \
-                          of it"
-                         (ref_ :> string) (String.sub p 0 (min 12 (String.length p)));
-                   }))
+      match waiting with
+      | None -> Ok ()
+      | Some p -> (
+          match keeps t ref_ ~head:p with
+          | Error e -> Error (not_in_mirror ("reading its pending ref: " ^ e))
+          | Ok false -> Ok ()
+          | Ok true -> (
+              match within t ~head:p ~tip:head with
+              | Ok true -> Ok ()
+              | Error e -> Error (not_in_mirror ("comparing it with the waiting head: " ^ e))
+              | Ok false ->
+                  Error
+                    (Not_over_pending
+                       {
+                         pending = p;
+                         error =
+                           Printf.sprintf
+                             "not a fast-forward of %s as already exported (%s, waiting in the mirror for its push): that \
+                              work was rewritten. Nothing is moved; the waiting work is pushed as it is, and new commits \
+                              go on top of it"
+                             (ref_ :> string) (String.sub p 0 (min 12 (String.length p)));
+                       })))
     in
     (* Kept for the push out of refs/heads (a fetch resets those), and
        only from the tip just compared. *)

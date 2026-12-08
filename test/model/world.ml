@@ -512,6 +512,15 @@ module World (U : Under_test) = struct
   (* A member's forge forced. *)
   let force w = if not (forge_reader w) then w.forces_unread <- w.forces_unread + 1
 
+  (* Where a waiting task's head is, at the ref's tip or under it (the
+     host's Shadow.member_forge); what was merged is in the base. *)
+  let copies w (v : Coalesce_api.V1.Task_view.t) =
+    match v.task.hosted.work with
+    | Waiting { head; _ } ->
+        let has m = List.exists (fun c -> head_of c = head) (Option.value (Id.Map.find_opt v.task.id m) ~default:[]) in
+        Some { N.mirror = has w.mirror; forge = (if has w.forge || Id.Map.find_opt v.task.id w.merged = Some head || List.exists (fun c -> head_of c = head) w.base then Has else Has_not) }
+    | _ -> None
+
   (* [listed]: the control plane's listing answered; [fetched]: the
      mirror's fetch did (R5): else those inputs are not known. *)
   (* [me]: the host whose listing this is (a0eb41a). Its own sandbox and
@@ -575,7 +584,10 @@ module World (U : Under_test) = struct
         {
           N.branch = (if fetched then Seen (forge_head w id) else Not_known "fetch failed");
           merged = Id.Map.find_opt id w.merged;
-          pending = (if fetched then Seen (match Id.Map.find_opt id w.mirror with Some (c :: _) -> Some (head_of c) | _ -> None) else Not_known "fetch failed");
+          waiting =
+            (match Option.bind (Id.Map.find_opt id views) (copies w) with
+            | None -> Not_asked
+            | Some c -> if fetched then Seen c else Not_known "fetch failed");
         })
       ()
 
@@ -623,7 +635,7 @@ module World (U : Under_test) = struct
       task;
       slot;
       forge_branch = fetched_or (forge_head w id);
-      pending_ref = fetched_or (match Id.Map.find_opt id w.mirror with Some (c :: _) -> Some (head_of c) | _ -> None);
+      waiting_at = (match copies w task with None -> N.Not_asked | Some c -> fetched_or c);
       pr;
       forge = `Answering;
       has_forge = false;
@@ -635,21 +647,24 @@ module World (U : Under_test) = struct
 
   exception Stopped
 
-  (* X5: push the pending ref, then record (model 4.3). *)
+  (* X5: push [h], at the pending ref or under it, then record (model
+     4.3). The ref goes only when it is at [h]. *)
   let push w p id h step =
-    match Id.Map.find_opt id w.mirror with
-    | Some (c :: _ as branch) when head_of c = h ->
+    let kept = Option.value (Id.Map.find_opt id w.mirror) ~default:[] in
+    let rec from = function c :: _ as l when head_of c = h -> l | _ :: l -> from l | [] -> [] in
+    match from kept with
+    | _ :: _ as branch ->
         step ();
         if call w p Push (fun () ->
                w.forge <- Id.Map.add id branch w.forge;
                w.pushes <- (id, h) :: w.pushes) then begin
-          w.mirror <- Id.Map.remove id w.mirror;
+          if branch = kept then w.mirror <- Id.Map.remove id w.mirror;
           let t = State.get w.state id in
           let round = match t.hosted.work with Waiting { round; _ } -> round | _ -> None in
           step ();
           ignore (write w p id [ Set_work { expected = t.hosted.work; next = At_forge { head = h; round } } ])
         end
-    | _ -> ()
+    | [] -> ()
 
   (* X3: the pending ref, Waiting, the push, At_forge. *)
   let export w p r id step in_export =
@@ -1498,7 +1513,7 @@ module World (U : Under_test) = struct
               let settled id =
                 let v = view w id in
                 (not (N.has_export_work v))
-                || N.settled (State.get w.state id).hosted.work { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged; pending = Not_asked }
+                || N.settled (State.get w.state id).hosted.work { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged; waiting = Not_asked }
               in
               (* Its maker's host no longer has the slot among its roots
                  (the root another's now): another principal's sandbox,
@@ -1565,7 +1580,7 @@ module World (U : Under_test) = struct
             (* Settled as the collection reads it: the forge seen at its head,
                or merged there (a person's push over it is not: the deep
                runs' seeds 661685593, 492929934). *)
-            else if List.exists (fun id -> not (N.settled (work id) { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged; pending = Not_asked })) ids
+            else if List.exists (fun id -> not (N.settled (work id) { N.branch = Seen (forge_head w id); merged = Id.Map.find_opt id w.merged; waiting = Not_asked })) ids
             then Some "a member not settled"
             else if not (List.for_all safe ids) then Some "commits of a task whose typed work says otherwise"
             else None

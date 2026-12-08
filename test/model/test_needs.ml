@@ -91,8 +91,8 @@ let slot ?(sandbox = N.Seen (N.Sandbox_obs.Live { problems = [] })) ?(status = N
     ~forges:(Id.Map.of_list (List.map (fun (i, f) -> (id i, f)) forges))
     ()
 
-let obs ?sandbox ?(forge_branch = N.Not_asked) ?(pending_ref = N.Not_asked) ?(pr = N.Not_asked) ?(forge = `Answering) ?(has_forge = true) task : N.observed =
-  { task; slot = slot ?sandbox (); forge_branch; pending_ref; pr; forge; has_forge; now; notice_after = N.push_notice_after }
+let obs ?sandbox ?(forge_branch = N.Not_asked) ?(waiting_at = N.Not_asked) ?(pr = N.Not_asked) ?(forge = `Answering) ?(has_forge = true) task : N.observed =
+  { task; slot = slot ?sandbox (); forge_branch; waiting_at; pr; forge; has_forge; now; notice_after = N.push_notice_after }
 
 let show_need : N.need -> string = function
   | Keep_volume -> "keep" | Work_in_sandbox -> "work" | Session _ -> "session" | Compare -> "compare" | Make_sandbox -> "make"
@@ -116,35 +116,50 @@ let test_u () =
 
 let test_w () =
   let w ?(since = now) () = view ~hosted:(with_work (Waiting { head = hd 'a'; round = None; since })) () in
-  check "W-1: in the mirror, the forge answering: push" [ "push" ] (N.needs (obs ~pending_ref:(N.Seen (Some (hd 'a'))) (w ())));
-  check "W-2: overdue: said, with W-1" [ "push"; "say waiting" ] (N.needs (obs ~pending_ref:(N.Seen (Some (hd 'a'))) (w ~since:(ago 21.) ())));
+  let at mirror forge = N.Seen { N.mirror; forge } in
+  let kept = at true N.Has_not and nowhere = at false N.Has_not in
+  check "W-1: in the mirror, the forge answering: push" [ "push" ] (N.needs (obs ~waiting_at:kept (w ())));
+  (match N.needs (obs ~waiting_at:kept ~forge_branch:(N.Seen (Some (hd 'b'))) (w ())) with
+  | [ Push h ] -> Alcotest.(check bool) "  at the head waiting" true (h = hd 'a')
+  | _ -> Alcotest.fail "  a push");
+  check "W-2: overdue: said, with W-1" [ "push"; "say waiting" ] (N.needs (obs ~waiting_at:kept (w ~since:(ago 21.) ())));
   check "W-2: said once" [ "push" ]
-    (N.needs (obs ~pending_ref:(N.Seen (Some (hd 'a')))
+    (N.needs (obs ~waiting_at:kept
        (view ~hosted:(told [ Push_waiting (hd 'a') ] (with_work (Waiting { head = hd 'a'; round = None; since = ago 30. }))) ())));
-  check "W-3: the mirror lost it: read, then export" [ "make"; "compare"; "export" ] (N.needs (obs ~pending_ref:(N.Seen None) (w ())));
-  check "W-3: the mirror at another head" [ "make"; "compare"; "export" ] (N.needs (obs ~pending_ref:(N.Seen (Some (hd 'b'))) (w ())));
-  (* W-5: the push landed, its record lost: at the forge, or merged
-     there; recorded, no export. *)
-  check "W-5: not in the mirror, the forge at its head: recorded" [ "record set_work" ]
-    (N.needs (obs ~pending_ref:(N.Seen None) ~forge_branch:(N.Seen (Some (hd 'a'))) (w ())));
-  check "W-5: merged at its head: recorded" [ "record set_work" ]
-    (N.needs (obs ~pending_ref:(N.Seen None) ~pr:(N.Seen (Merged { url = ""; head = Some (hd 'a') })) (w ())));
-  check "  the forge at another head: W-3" [ "make"; "compare"; "export" ]
-    (N.needs (obs ~pending_ref:(N.Seen None) ~forge_branch:(N.Seen (Some (hd 'b'))) (w ())));
-  check "W-4: the forge waited for" [] (N.needs (obs ~forge:`Waited_for ~pending_ref:(N.Seen (Some (hd 'a'))) (w ())));
-  check "W-4: the ref not known" [] (N.needs (obs ~pending_ref:(N.Not_known "fetch failed") (w ())));
+  check "W-3: the mirror lost it: read, then export" [ "make"; "compare"; "export" ] (N.needs (obs ~waiting_at:nowhere (w ())));
+  (* W-5: the push landed, its record lost: the forge has it, at its
+     branch's tip, under another's push, or merged (wjpjt1p1); recorded,
+     no export, in the mirror or not. At its very head and in the mirror:
+     pushed again, for its record's link. *)
+  let recorded what o =
+    match N.needs o with
+    | [ Record (Set_work { next = At_forge { head; _ }; _ }) ] -> Alcotest.(check bool) what true (head = hd 'a')
+    | l -> check what [ "record at the forge" ] l
+  in
+  recorded "W-5: not in the mirror, the forge at its head" (obs ~waiting_at:(at false N.Has) ~forge_branch:(N.Seen (Some (hd 'a'))) (w ()));
+  recorded "W-5: the forge past it" (obs ~waiting_at:(at false N.Has) ~forge_branch:(N.Seen (Some (hd 'b'))) (w ()));
+  recorded "W-5: the forge past it, in the mirror too" (obs ~waiting_at:(at true N.Has) ~forge_branch:(N.Seen (Some (hd 'b'))) (w ()));
+  recorded "W-5: merged, the branch gone, no volume" (obs ~sandbox:(absent false) ~waiting_at:(at false N.Has) ~forge_branch:(N.Seen None) (w ()));
+  check "  in the mirror, the forge at its very head: pushed again" [ "push" ]
+    (N.needs (obs ~waiting_at:(at true N.Has) ~forge_branch:(N.Seen (Some (hd 'a'))) (w ())));
+  check "W-4: the forge waited for" [] (N.needs (obs ~forge:`Waited_for ~waiting_at:kept (w ())));
+  check "W-4: not known where it is" [] (N.needs (obs ~waiting_at:(N.Not_known "fetch failed") (w ())));
+  check "W-4: not known, no volume: not lost" [] (N.needs (obs ~sandbox:(absent false) ~waiting_at:(N.Not_known "fetch failed") (w ())));
   (* L1, needs' door (W-6): not in the mirror, not at the forge, no
-     volume: lost, recorded; a volume there, not read: W-3 reads it; the
-     forge not known: W-3, nothing decided. *)
-  let gone = obs ~sandbox:(absent false) ~pending_ref:(N.Seen None) ~forge_branch:(N.Seen None) (w ()) in
+     volume: lost, recorded; a volume there, not read: W-3 reads it. *)
+  let gone = obs ~sandbox:(absent false) ~waiting_at:nowhere ~forge_branch:(N.Seen None) (w ()) in
   check "W-6: nowhere, no volume: lost, recorded" [ "record set_work" ] (N.needs gone);
   (match N.needs gone with
   | [ Record (Set_work { next = Refused { head = Some h; refusal = Lost }; _ }) ] -> Alcotest.(check bool) "  refused, lost, at its head" true (h = hd 'a')
   | _ -> Alcotest.fail "  refused, lost");
   check "W-6: a volume, not read: W-3 reads it" [ "make"; "compare"; "export" ]
-    (N.needs (obs ~sandbox:(absent true) ~pending_ref:(N.Seen None) ~forge_branch:(N.Seen None) (w ())));
-  check "W-6: the forge not known: W-3" [ "make"; "compare"; "export" ]
-    (N.needs (obs ~sandbox:(absent false) ~pending_ref:(N.Seen None) (w ())));
+    (N.needs (obs ~sandbox:(absent true) ~waiting_at:nowhere ~forge_branch:(N.Seen None) (w ())));
+  check "W-6: in the mirror, no volume: pushed" [ "push" ] (N.needs (obs ~sandbox:(absent false) ~waiting_at:kept ~forge_branch:(N.Seen None) (w ())));
+  (* A merge not known (wjpjt1p1): never lost; pushed or exported as if
+     there were none (a task reopened after a squash merge). *)
+  check "a merge not known, no volume: nothing" [] (N.needs (obs ~sandbox:(absent false) ~waiting_at:(at false N.Merge_not_known) (w ())));
+  check "  in the mirror: pushed" [ "push" ] (N.needs (obs ~sandbox:(absent false) ~waiting_at:(at true N.Merge_not_known) (w ())));
+  check "  a volume: W-3" [ "make"; "compare"; "export" ] (N.needs (obs ~sandbox:(absent true) ~waiting_at:(at false N.Merge_not_known) (w ())));
   (* R-2: lost, said once. *)
   let lost = Hosted.Refused { head = Some (hd 'a'); refusal = Lost } in
   check "R-2: lost: said" [ "say work lost" ] (N.needs (obs (view ~hosted:(with_work lost) ())));
@@ -219,7 +234,7 @@ let test_sh () =
   let root ?mark () = view ~i:"r" ~hosted:(Hosted.with_slot mark Hosted.empty) () in
   let dirty = root ~mark:(sl 2 1) () and clean = root ~mark:(sl 2 2) () in
   let at i = view ~i ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () in
-  let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = None; pending = N.Not_asked } in
+  let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = None; waiting = N.Not_asked } in
   let status running = N.Seen { N.tips = Id.Map.empty; turn_running = running } in
   check "SH-1: dirty, running: hold, compare" [ "keep"; "compare" ] (N.slot_needs (slot ~root:dirty ()));
   check "SH-1: dirty, a turn running: hold only" [ "keep" ] (N.slot_needs (slot ~root:dirty ~status:(status true) ()));
@@ -231,9 +246,9 @@ let test_sh () =
   check "SH-4: a member unsettled: hold" [ "keep" ]
     (N.slot_needs (slot ~root:clean ~members:[ view ~i:"m" () ] ~forges:[ ("m", seen_at) ] ()));
   check "SH-4: a member at the forge seen elsewhere: hold" [ "keep" ]
-    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen (Some (hd 'b')); merged = None; pending = N.Not_asked }) ] ()));
+    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen (Some (hd 'b')); merged = None; waiting = N.Not_asked }) ] ()));
   check "SH-5: a forge branch not known: hold" [ "keep" ]
-    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch"; merged = None; pending = N.Not_asked }) ] ()));
+    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch"; merged = None; waiting = N.Not_asked }) ] ()));
   check "SH-5: the sandbox not known: hold" [ "keep" ] (N.slot_needs (slot ~root:clean ~sandbox:(N.Not_known "listing") ()));
   (* Held without its member's forge, done and at the forge, which would
      decide nothing (3czxy4ty). *)
@@ -253,9 +268,9 @@ let test_sh () =
           ~forges:[ ("m", seen_at) ] ()));
   check "SH-6: settled: nothing" [] (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", seen_at) ] ()));
   check "SH-4: merged at another head: hold" [ "keep" ]
-    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen None; merged = Some (hd 'b'); pending = N.Not_asked }) ] ()));
+    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen None; merged = Some (hd 'b'); waiting = N.Not_asked }) ] ()));
   check "SH-6: merged: nothing" []
-    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen None; merged = Some (hd 'a'); pending = N.Not_asked }) ] ()))
+    (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Seen None; merged = Some (hd 'a'); waiting = N.Not_asked }) ] ()))
 
 
 (* The collection (model 2.3, SH-0): on a collecting mark, never dirty, so
@@ -264,7 +279,7 @@ let test_sh0 () =
   let collecting = Option.get (Hosted.slot_collecting (Result.get_ok (Hosted.slot_of_ints ~turn:2 ~compared:(Some 2) ~occupants:(Some { at = 2; tasks = Id.Set.empty })))) in
   let root = view ~i:"r" ~hosted:(Hosted.with_slot (Some collecting) Hosted.empty) () in
   let at = view ~i:"m" ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () in
-  let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = None; pending = N.Not_asked } in
+  let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = None; waiting = N.Not_asked } in
   let settled ?sandbox ?status () = slot ?sandbox ?status ~root ~members:[ at ] ~forges:[ ("m", seen_at) ] () in
   Alcotest.(check (option int)) "collecting at its turn" (Some 2) (N.collecting_at (settled ()));
   Alcotest.(check bool) "collecting: not dirty" false (N.dirty (settled ()));
@@ -275,9 +290,9 @@ let test_sh0 () =
   check "SH-0a: reopened since: hold, given up" [ "keep"; "record not_collected" ]
     (N.slot_needs (slot ~root ~members:[ { at with effective_status = Eff.In_progress } ] ~forges:[ ("m", seen_at) ] ()));
   check "SH-0a: a fetch not known: the hold alone, not given up" [ "keep" ]
-    (N.slot_needs (slot ~root ~members:[ at ] ~forges:[ ("m", { N.branch = N.Not_known "fetch"; merged = None; pending = N.Not_asked }) ] ()));
+    (N.slot_needs (slot ~root ~members:[ at ] ~forges:[ ("m", { N.branch = N.Not_known "fetch"; merged = None; waiting = N.Not_asked }) ] ()));
   Alcotest.(check bool) "SH-0a: a fetch not known: not collectable" false
-    (N.collectable (slot ~root ~members:[ at ] ~forges:[ ("m", { N.branch = N.Not_known "fetch"; merged = None; pending = N.Not_asked }) ] ()));
+    (N.collectable (slot ~root ~members:[ at ] ~forges:[ ("m", { N.branch = N.Not_known "fetch"; merged = None; waiting = N.Not_asked }) ] ()));
   check "SH-0a: the sandbox not known: the hold alone" [ "keep" ] (N.slot_needs (settled ~sandbox:(N.Not_known "listing") ()));
   check "SH-0b: neither volume nor sandbox: recorded collected, not lost" [ "record collected" ]
     (N.slot_needs (settled ~sandbox:(absent false) ()));
@@ -290,7 +305,7 @@ let test_sh0 () =
   let o = obs ~sandbox:live (view ()) in
   check "U-1 while collecting: nothing" [] (N.needs { o with slot = N.Testing.unchecked ~root o.slot });
   (* W-3 while collecting: no export with no sandbox asked. *)
-  let o = obs ~pending_ref:(N.Seen None) (view ~hosted:(with_work (Waiting { head = hd 'a'; round = None; since = now })) ()) in
+  let o = obs ~waiting_at:(N.Seen { N.mirror = false; forge = N.Has_not }) (view ~hosted:(with_work (Waiting { head = hd 'a'; round = None; since = now })) ()) in
   check "W-3 while collecting: nothing" [] (N.needs { o with slot = N.Testing.unchecked ~root o.slot })
 
 (* ---------- The comparison as a whole, and collectable ---------- *)
@@ -304,7 +319,7 @@ let test_comparison () =
     { v with task = { v.task with owner } }
   in
   let status ?(running = false) tips = N.Seen { N.tips = Id.Map.of_list (List.map (fun (i, t) -> (id i, t)) tips); turn_running = running } in
-  let at_a (v : Coalesce_api.V1.Task_view.t) = (String.sub (Id.to_string v.task.id) 0 1, { N.branch = N.Seen (Some (hd 'a')); merged = None; pending = N.Not_asked }) in
+  let at_a (v : Coalesce_api.V1.Task_view.t) = (String.sub (Id.to_string v.task.id) 0 1, { N.branch = N.Seen (Some (hd 'a')); merged = None; waiting = N.Not_asked }) in
   let run ?(members = []) ?forges st =
     let forges = match forges with Some f -> f | None -> List.map at_a members in
     N.comparison ~me (slot ~root ~members ~forges ~status:st ())
@@ -320,7 +335,7 @@ let test_comparison () =
   (* Its forge branch not known (the repository away; coalesce-e8 on
      B2b-1): judged all the same, with no forge branch. Unknown, commits
      ahead: exported (K-4's adoption does not apply), dirty. *)
-  let unknown_forge = [ ("m", { N.branch = N.Not_known "fetch failed"; merged = None; pending = N.Not_known "fetch failed" }) ] in
+  let unknown_forge = [ ("m", { N.branch = N.Not_known "fetch failed"; merged = None; waiting = N.Not_known "fetch failed" }) ] in
   let c = run ~members:[ member "m" ] ~forges:unknown_forge (status [ ("m", tip ~head:(hd 'a') 2) ]) in
   Alcotest.(check (triple string int int)) "its forge branch not known: exported, no adoption, dirty" ("dirty", 1, 0)
     (mark c, List.length c.exports, List.length c.updates);
@@ -383,7 +398,7 @@ let test_releasable () =
     { v with task = { v.task with owner } }
   in
   let status ?(running = false) tips = N.Seen { N.tips = Id.Map.of_list (List.map (fun (i, t) -> (id i, t)) tips); turn_running = running } in
-  let at_a i = (i, { N.branch = N.Seen (Some (hd 'a')); merged = None; pending = N.Not_asked }) in
+  let at_a i = (i, { N.branch = N.Seen (Some (hd 'a')); merged = None; waiting = N.Not_asked }) in
   let at = Hosted.At_forge { head = hd 'a'; round = None } in
   let rel ?(root = root 3 2) ~members ?forges st =
     let forges = match forges with Some f -> f | None -> List.map (fun (v : Coalesce_api.V1.Task_view.t) -> at_a (String.sub (Id.to_string v.task.id) 0 1)) members in
@@ -406,15 +421,15 @@ let test_releasable () =
      Settled at its tip: released; Unknown with commits: its export due,
      held. *)
   Alcotest.(check bool) "a forge branch not known, settled: released" true
-    (rel ~members:[ member ~work:at "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch failed"; merged = None; pending = N.Not_asked }) ] (status [ ("m", tip ~head:(hd 'a') 2) ]));
+    (rel ~members:[ member ~work:at "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch failed"; merged = None; waiting = N.Not_asked }) ] (status [ ("m", tip ~head:(hd 'a') 2) ]));
   Alcotest.(check bool) "  Unknown with commits: its export due, held" false
-    (rel ~members:[ member "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch failed"; merged = None; pending = N.Not_asked }) ] (status [ ("m", tip ~head:(hd 'a') 2) ]));
+    (rel ~members:[ member "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch failed"; merged = None; waiting = N.Not_asked }) ] (status [ ("m", tip ~head:(hd 'a') 2) ]));
   (* W1 (seed 39): the markless guard on its own member is not what waits
      on others: held. *)
   let members l = Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) l) in
   let live = N.Seen (N.Sandbox_obs.Live { problems = [] }) in
   let so = N.Testing.unchecked_slot ~markless:(N.Testing.markless ~maybe:(Id.Set.singleton (id "q")) ~seen:Id.Set.empty) ~root:(root 3 2) ~members:(members [ member "m" ]) ~sandbox:live ~status:(status [])
-      ~forges:(Id.Map.of_list [ (id "m", { N.branch = N.Seen None; merged = None; pending = N.Not_asked }) ]) () in
+      ~forges:(Id.Map.of_list [ (id "m", { N.branch = N.Seen None; merged = None; waiting = N.Not_asked }) ]) () in
   let c = N.comparison ~me so in
   Alcotest.(check bool) "an own member under the markless guard: something unsettled" true (c.unsettled <> []);
   Alcotest.(check bool) "  not released" false (N.releasable so c);
@@ -423,7 +438,7 @@ let test_releasable () =
   let others_m = member ~owner:other ~work:at "m" in
   let read ?(root = root 3 2) ?(m = others_m) ?(forge = N.Seen (Some (hd 'a'))) () =
     N.Testing.unchecked_slot ~root ~members:(members [ m ]) ~sandbox:live ~status:(status [ ("m", tip ~head:(hd 'b') 2) ])
-      ~forges:(Id.Map.of_list [ (id "m", { N.branch = forge; merged = None; pending = N.Not_asked }) ]) ()
+      ~forges:(Id.Map.of_list [ (id "m", { N.branch = forge; merged = None; waiting = N.Not_asked }) ]) ()
   in
   let so = read () in
   let lr = N.last_read so (N.comparison ~me so) in
@@ -440,7 +455,7 @@ let test_releasable () =
      deep run's seed 326627177). *)
   let mine_open = { (member "n") with effective_status = Eff.In_progress } in
   let with_n n = N.Testing.unchecked_slot ~root:(root 3 2) ~members:(members [ others_m; n ]) ~sandbox:live ~status:(status [ ("m", tip ~head:(hd 'b') 2) ])
-      ~forges:(Id.Map.of_list [ (id "m", { N.branch = N.Seen (Some (hd 'a')); merged = None; pending = N.Not_asked }); (id "n", { N.branch = N.Seen None; merged = None; pending = N.Not_asked }) ]) () in
+      ~forges:(Id.Map.of_list [ (id "m", { N.branch = N.Seen (Some (hd 'a')); merged = None; waiting = N.Not_asked }); (id "n", { N.branch = N.Seen None; merged = None; waiting = N.Not_asked }) ]) () in
   let so2 = with_n mine_open in
   let lr2 = N.last_read so2 (N.comparison ~me so2) in
   Alcotest.(check bool) "  an own member open: nothing changed, not again" false (N.sweep_again so2 lr2);
@@ -450,7 +465,7 @@ let test_releasable () =
   (* A markless guard stands: not released (it says nothing here, and
      lifts); its set changed since the read: again. *)
   let with_markless u = N.Testing.unchecked_slot ~markless:(N.Testing.markless ~maybe:u ~seen:Id.Set.empty) ~root:(root 3 2) ~members:(members [ others_m ]) ~sandbox:live ~status:(status [ ("m", tip ~head:(hd 'b') 2) ])
-      ~forges:(Id.Map.of_list [ (id "m", { N.branch = N.Seen (Some (hd 'a')); merged = None; pending = N.Not_asked }) ]) () in
+      ~forges:(Id.Map.of_list [ (id "m", { N.branch = N.Seen (Some (hd 'a')); merged = None; waiting = N.Not_asked }) ]) () in
   let su = with_markless (Id.Set.singleton (id "q")) in
   Alcotest.(check bool) "  another's unsettled, a markless guard standing: kept" false (N.releasable su (N.comparison ~me su));
   let s0 = with_markless Id.Set.empty in
@@ -458,7 +473,7 @@ let test_releasable () =
   Alcotest.(check bool) "  the markless slots changed since the read: again" true (N.sweep_again su lr0);
   Alcotest.(check bool) "  a member added since: again" true
     (N.sweep_again (N.Testing.unchecked_slot ~root:(root 3 2) ~members:(members [ others_m; mine_open; member "p" ]) ~sandbox:live ~status:(status [])
-       ~forges:(Id.Map.of_list [ (id "m", { N.branch = N.Seen (Some (hd 'a')); merged = None; pending = N.Not_asked }); (id "n", { N.branch = N.Seen None; merged = None; pending = N.Not_asked }) ]) ()) lr2)
+       ~forges:(Id.Map.of_list [ (id "m", { N.branch = N.Seen (Some (hd 'a')); merged = None; waiting = N.Not_asked }); (id "n", { N.branch = N.Seen None; merged = None; waiting = N.Not_asked }) ]) ()) lr2)
 
 (* A sandbox that is down, started again to be read or not (qvrt4rt7). *)
 let test_wakes () =
@@ -470,7 +485,7 @@ let test_wakes () =
   in
   let mk ?(branch = hd 'a') ?(status = N.Not_asked) ?(sandbox = N.Seen (N.Sandbox_obs.Ended { problems = [] })) mark =
     N.Testing.unchecked_slot ~root:(view ~i:"r" ~hosted:(Hosted.with_slot (Some mark) Hosted.empty) ()) ~members:(Id.Map.singleton m.task.id m) ~sandbox ~status
-      ~forges:(Id.Map.singleton m.task.id { N.branch = N.Seen (Some branch); merged = None; pending = N.Not_asked }) ()
+      ~forges:(Id.Map.singleton m.task.id { N.branch = N.Seen (Some branch); merged = None; waiting = N.Not_asked }) ()
   in
   let clean = mk (sl 3 3) and dirty = mk (sl 3 2) in
   let wakes ?(rows = []) ?(compared = false) ?last s = N.wakes s ~rows ~compared last in
@@ -518,7 +533,7 @@ let test_sweep_inputs () =
     N.Testing.unchecked_slot ~strays ~markless ~root:(view ~i:"r" ~hosted:(Hosted.with_slot (Some mark) Hosted.empty) ())
       ~members:(Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) ms))
       ~sandbox:live ~status:(N.Seen { N.tips = Id.Map.singleton (id "m") (tip ~head:(hd 'b') 2); turn_running = false })
-      ~forges:(Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, { N.branch; merged; pending = N.Not_asked })) ms)) ()
+      ~forges:(Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, { N.branch; merged; waiting = N.Not_asked })) ms)) ()
   in
   let base = mk () in
   let lr = N.last_read base (N.comparison ~me base) in
@@ -546,21 +561,21 @@ let test_collectable () =
   let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared) ~occupants:(Some { at = turn; tasks = Id.Set.empty })) in
   let clean = view ~i:"r" ~hosted:(Hosted.with_slot (Some (sl 2 2)) Hosted.empty) () in
   let at = view ~i:"m" ~hosted:(with_work (At_forge { head = hd 'a'; round = None })) () in
-  let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = None; pending = N.Not_asked } in
+  let seen_at = { N.branch = N.Seen (Some (hd 'a')); merged = None; waiting = N.Not_asked } in
   Alcotest.(check bool) "clean, settled: collectable" true (N.collectable (slot ~root:clean ~members:[ at ] ~forges:[ ("m", seen_at) ] ()));
   Alcotest.(check bool) "dirty: not" false
     (N.collectable (slot ~root:(view ~i:"r" ~hosted:(Hosted.with_slot (Some (sl 3 2)) Hosted.empty) ()) ~members:[ at ] ~forges:[ ("m", seen_at) ] ()));
   Alcotest.(check bool) "a member unsettled: not" false
     (N.collectable (slot ~root:clean ~members:[ view ~i:"m" () ] ~forges:[ ("m", seen_at) ] ()));
   Alcotest.(check bool) "not known: not" false
-    (N.collectable (slot ~root:clean ~members:[ at ] ~forges:[ ("m", { N.branch = N.Not_known "x"; merged = None; pending = N.Not_asked }) ] ()));
+    (N.collectable (slot ~root:clean ~members:[ at ] ~forges:[ ("m", { N.branch = N.Not_known "x"; merged = None; waiting = N.Not_asked }) ] ()));
   (* 7b2: a sandbox made for a ready task (its Turn first, A11), compared
      clean before its first prompt (an empty volume, nothing recorded):
      its open member holds it (SH-4: no export work, never settled), so
      it is not collected and made again in a loop. *)
   let ready = view ~i:"m" ~eff:Eff.In_progress () in
   Alcotest.(check bool) "a ready task's fresh sandbox, compared clean: not" false
-    (N.collectable (slot ~root:clean ~members:[ ready ] ~forges:[ ("m", { N.branch = N.Seen None; merged = None; pending = N.Not_asked }) ] ()))
+    (N.collectable (slot ~root:clean ~members:[ ready ] ~forges:[ ("m", { N.branch = N.Seen None; merged = None; waiting = N.Not_asked }) ] ()))
 
 (* The occupants (model 1.2, 1.3): recorded by every comparison that read
    the status with no turn running, the slot clean or not; members made by
@@ -571,7 +586,7 @@ let test_occupants () =
   let root = view ~i:"r" ~eff:Eff.In_progress ~hosted:(Hosted.with_slot (Some (sl 3 2)) Hosted.empty) () in
   let views l = Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) l) in
   let tips l = N.Seen { N.tips = Id.Map.of_list (List.map (fun (i, t) -> (id i, t)) l); turn_running = false } in
-  let seen_a _ = { N.branch = N.Seen (Some (hd 'a')); merged = None; pending = N.Not_asked } in
+  let seen_a _ = { N.branch = N.Seen (Some (hd 'a')); merged = None; waiting = N.Not_asked } in
   let theirs = let v = view ~i:"c" () in { v with task = { v.task with owner = other } } in
   let sh = N.slot_of ~markless:N.no_markless ~root ~views:(views [ root; theirs ]) ~sandbox:(N.Seen (N.Sandbox_obs.Live { problems = [] })) ~forge:seen_a in
   (* Another owner's task, not a member by the rule, with commits in the
@@ -621,7 +636,7 @@ let test_occupancy () =
   in
   let views l = Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) l) in
   let tips l = N.Seen { N.tips = Id.Map.of_list (List.map (fun (i, t) -> (id i, t)) l); turn_running = false } in
-  let seen_none _ = { N.branch = N.Seen None; merged = None; pending = N.Not_asked } in
+  let seen_none _ = { N.branch = N.Seen None; merged = None; waiting = N.Not_asked } in
   let live = N.Seen (N.Sandbox_obs.Live { problems = [] }) in
   let slot ?(markless = N.no_markless) ~root ~by_rule ~all status = N.slot_of ~markless ~root ~by_rule:(views by_rule) ~views:(views all) ~sandbox:live ~status ~forge:seen_none () in
   (* P3: C under R2 by the rule, unpinned, recorded on R1's mark: R1's. *)

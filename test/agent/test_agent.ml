@@ -2382,12 +2382,7 @@ let test_shadow_observed () =
   sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
   sh (Printf.sprintf "git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
   let env = env () in
-  let git args =
-    let o = Buffer.create 64 in
-    match Eio.Process.run (Eio.Stdenv.process_mgr env) ~stdout:(Eio.Flow.buffer_sink o) ~stderr:(Eio.Flow.buffer_sink (Buffer.create 16)) ("git" :: args) with
-    | () -> Ok (Buffer.contents o)
-    | exception e -> Error (Printexc.to_string e)
-  in
+  let git = Coalesce_agent.Code.process_runner ~process_mgr:(Eio.Stdenv.process_mgr env) ~isolated:false in
   let code = match Coalesce_agent.Code.mirror ~git ~dir:(Filename.concat tmp "mirror.git") ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in
   (match Coalesce_agent.Code.fetch code with Ok () -> () | Error e -> Alcotest.fail e);
   let host = C.As_host.of_client bob_c in
@@ -2408,7 +2403,7 @@ let test_shadow_observed () =
     Sh.observed ~code:(Sh.of_mirror code) ~fetched:(lazy (Alcotest.fail "the fetch forced for an Unknown task")) ~forge:`Waited_for ~has_forge:true ~now
       ~slot:(slot ()) (view ())
   in
-  Alcotest.(check bool) "Unknown: no fetch, its forge not asked" true (o.forge_branch = N.Not_asked && o.pending_ref = N.Not_asked);
+  Alcotest.(check bool) "Unknown: no fetch, its forge not asked" true (o.forge_branch = N.Not_asked && o.waiting_at = N.Not_asked);
   (* Waiting (its rows read the forge), for the fields below. *)
   ignore
     (ok
@@ -2417,7 +2412,8 @@ let test_shadow_observed () =
   (* No repository: no branch, nothing pending, no pull request; the
      caller's own values passed through. *)
   let o = observe codeless ~fetched:(Ok ()) in
-  Alcotest.(check bool) "no repository: forge branch and pending seen, none" true (o.forge_branch = N.Seen None && o.pending_ref = N.Seen None);
+  Alcotest.(check bool) "no repository: no branch, the waiting head nowhere (seen)" true
+    (o.forge_branch = N.Seen None && o.waiting_at = N.Seen { N.mirror = false; forge = N.Has_not });
   Alcotest.(check bool) "  no forge asked: not asked" true (o.pr = N.Not_asked);
   Alcotest.(check bool) "  the caller's: waited for, a forge, now, the task and its slot" true
     (o.forge = `Waited_for && o.has_forge && o.now = now && Id.equal o.task.task.id t && Id.equal o.slot.root.task.id t);
@@ -2428,14 +2424,15 @@ let test_shadow_observed () =
   ignore (ok (C.As_host.edit_task host "demo" t { Op.empty_patch with set_fields = [ ("host.pr_outcome", "closed") ] }));
   let pr : Sh.pr_source = fun ?gone:_ _ ~head -> if Hosted.head_to_string head = h then N.Seen (N.Pr_obs.Merged { url = "u"; head = Some head }) else N.Not_known "another head" in
   let o = Sh.observed ~pr ~code:(Sh.of_mirror code) ~fetched:(Lazy.from_val (Ok ())) ~forge:`Waited_for ~has_forge:true ~now ~slot:(slot ()) (view ()) in
-  Alcotest.(check bool) "a mirror: no branch, none pending (seen)" true (o.forge_branch = N.Seen None && o.pending_ref = N.Seen None);
+  Alcotest.(check bool) "a mirror: no branch, not kept; merged at that head (seen)" true
+    (o.forge_branch = N.Seen None && o.waiting_at = N.Seen { N.mirror = false; forge = N.Has });
   Alcotest.(check bool) "  the observed pull request, at its head (merged)" true
     (match o.pr with N.Seen (N.Pr_obs.Merged { head = Some m; _ }) -> Hosted.head_to_string m = h | _ -> false);
   (* Not ready, or a failed fetch: not known. *)
   let o = observe (Sh.not_ready "no mirror") ~fetched:(Ok ()) in
-  Alcotest.(check bool) "not ready: not known" true (match (o.forge_branch, o.pending_ref) with N.Not_known _, N.Not_known _ -> true | _ -> false);
+  Alcotest.(check bool) "not ready: not known" true (match (o.forge_branch, o.waiting_at) with N.Not_known _, N.Not_known _ -> true | _ -> false);
   let o = observe (Sh.of_mirror code) ~fetched:(Error "the forge is away") in
-  Alcotest.(check bool) "a failed fetch: not known" true (match (o.forge_branch, o.pending_ref) with N.Not_known _, N.Not_known _ -> true | _ -> false)
+  Alcotest.(check bool) "a failed fetch: not known" true (match (o.forge_branch, o.waiting_at) with N.Not_known _, N.Not_known _ -> true | _ -> false)
 
 (* 7b2: [agent sandboxes] writing holds the principal's lease, refused
    while an agent host holds it. *)
@@ -6480,7 +6477,7 @@ let test_pr_watch () =
   let vt = v () in
   let slot =
     N.Testing.unchecked_slot ~root:vt ~members:(Id.Map.singleton t vt) ~sandbox:(N.Seen (N.Sandbox_obs.Absent { volume = true })) ~status:N.Not_asked
-      ~forges:(Id.Map.singleton t { N.branch = N.Seen None; merged = Sh.merged_of ~pr vt; pending = N.Seen None })
+      ~forges:(Id.Map.singleton t { N.branch = N.Seen None; merged = Sh.merged_of ~pr vt; waiting = N.Not_asked })
       ()
   in
   Alcotest.(check bool) "  SH-4 settled on the merge: collectable" true (N.collectable slot);
@@ -9969,6 +9966,82 @@ let test_task_rows () =
   pass ();
   Alcotest.(check bool) "  the new work exported over the stale ref" true (pending f = Ok (Some hf1) && waiting_at f hf1);
   Sys.rename away origin;
+  (* 6b. wjpjt1p1: an export stopped between its move of the pending ref,
+     or its push, and its record: the value waits at h0, the ref is at h1,
+     on top of it. The work is in the mirror or at the forge: pushed or
+     recorded at h0, never said lost nor refused. *)
+  let ahead title =
+    let t = done_ title in
+    let dir = sandbox t in
+    let h0 = tip dir t in
+    Sys.rename origin away;
+    pass ();
+    Alcotest.(check bool) (title ^ ": waiting at h0") true (waiting_at t h0);
+    turn t;
+    commit dir 2;
+    let b = "coalesce/" ^ Id.to_string t in
+    sh (Printf.sprintf "git -C %s fetch -q %s refs/heads/%s:refs/coalesce-pending/%s" (q mirror_dir) (q dir) b b);
+    Sys.rename away origin;
+    (* Past the push's own wait (push_retry). *)
+    Eio.Time.sleep (clock ()) 1.;
+    (t, dir, h0, tip dir t)
+  in
+  let no_false_note what t =
+    Alcotest.(check int) (what ^ ": not said lost") 0 (List.length (entries_with admin t ~sub:"**Work lost**"));
+    Alcotest.(check bool) (what ^ ": not refused") true (match work t with Refused _ -> false | _ -> true)
+  in
+  let forge_at t h = Sys.command (Printf.sprintf "test \"$(git -C %s rev-parse refs/heads/coalesce/%s)\" = %s" (q origin) (Id.to_string t) h) = 0 in
+  let reset t = gone t; no_volume t in
+  let t, _, h0, h1 = ahead "the ref ahead, reset" in
+  reset t;
+  pass ();
+  Alcotest.(check bool) "the ref ahead, its volume gone: h0 pushed" true (at_forge_at t h0 && forge_at t h0);
+  Alcotest.(check bool) "  the ref left at h1" true (pending t = Ok (Some h1));
+  pass ();
+  no_false_note "  " t;
+  let t, _, _, h1 = ahead "the ref ahead, the volume there" in
+  pass ();
+  pass ();
+  Alcotest.(check bool) "the ref ahead, its volume there: h1 exported" true (at_forge_at t h1 && forge_at t h1);
+  no_false_note "  " t;
+  (* The push of h1 done, unrecorded. *)
+  let t, _, h0, h1 = ahead "its own push unrecorded" in
+  sh (Printf.sprintf "git -C %s push -q origin refs/coalesce-pending/coalesce/%s:refs/heads/coalesce/%s" (q mirror_dir) (Id.to_string t) (Id.to_string t));
+  reset t;
+  pass ();
+  pass ();
+  Alcotest.(check bool) "its own push of h1 unrecorded: recorded at h0" true (at_forge_at t h0 && forge_at t h1);
+  Alcotest.(check int) "  the move said, as not recorded by this host" 1 (List.length (entries_with admin t ~sub:"not by a push this host recorded"));
+  no_false_note "  " t;
+  (* The push of h0 done, unrecorded, another's commit on top of it (which
+     takes the file away again: merged below, the next cases add it). *)
+  let landed title =
+    let t = done_ title in
+    let dir = sandbox t in
+    let h0 = tip dir t in
+    Sys.rename origin away;
+    pass ();
+    Sys.rename away origin;
+    let b = "coalesce/" ^ Id.to_string t in
+    sh (Printf.sprintf "git -C %s push -q origin refs/coalesce-pending/%s:refs/heads/%s" (q mirror_dir) b b);
+    drop_pending t;
+    sh (Printf.sprintf "cd %s && git fetch -q origin %s && git checkout -q --detach FETCH_HEAD && git rm -q colour && git -c user.name=t -c user.email=t@t commit -q -m theirs && git push -q origin HEAD:refs/heads/%s"
+          (q work_dir) b b);
+    Alcotest.(check bool) (title ^ ": waiting at h0") true (waiting_at t h0);
+    Eio.Time.sleep (clock ()) 1.;
+    (t, h0)
+  in
+  let t, h0 = landed "another's on top" in
+  pass ();
+  pass ();
+  Alcotest.(check bool) "another's push on top, the volume there: recorded at h0" true (at_forge_at t h0);
+  no_false_note "  " t;
+  let t, h0 = landed "merged, another's on top" in
+  sh (Printf.sprintf "cd %s && git push -q origin HEAD:refs/heads/main && git push -q origin --delete coalesce/%s" (q work_dir) (Id.to_string t));
+  reset t;
+  pass ();
+  Alcotest.(check bool) "merged with another's on top: recorded at h0" true (at_forge_at t h0);
+  no_false_note "  " t;
   (* 7. The six tasks' shape (cd446e07 §6, B2b-2b): done before the typed
      value, host.export recorded, no typed work, no sandbox nor volume:
      nothing made, exported, pushed or written, at two passes. *)
@@ -15133,12 +15206,18 @@ let test_code_receive_refusals () =
   Alcotest.(check (result (option string) string)) "pending_head: kept, at its head" (Ok (Some head)) (Code.pending_head c ref_);
   (* The shadow's forge observation reads it the same way (L5). *)
   let task = Id.of_string_exn "aaaa0001" in
-  let pending () = (Coalesce_agent.Shadow.member_forge ~code:(Coalesce_agent.Shadow.of_mirror c) ~fetched:(Ok ()) ~merged:None task).pending in
-  Alcotest.(check bool) "member_forge: pending at its head" true (pending () = Coalesce_api.Host_needs.Seen (Some (Result.get_ok (Hosted.head_of_string head))));
-  Alcotest.(check bool) "member_forge: no mirror, not known" true
-    (match (Coalesce_agent.Shadow.member_forge ~code:(Coalesce_agent.Shadow.not_ready "no mirror") ~fetched:(Ok ()) ~merged:None task).pending with Not_known _ -> true | _ -> false);
-  Alcotest.(check bool) "member_forge: a failed fetch, not known" true
-    (match (Coalesce_agent.Shadow.member_forge ~code:(Coalesce_agent.Shadow.of_mirror c) ~fetched:(Error "x") ~merged:None task).pending with Not_known _ -> true | _ -> false);
+  let module N = Coalesce_api.Host_needs in
+  let typed h = Result.get_ok (Hosted.head_of_string h) in
+  let copies ?(code = Coalesce_agent.Shadow.of_mirror c) ?(fetched = Ok ()) ?(pr = N.Not_asked) h =
+    match (fst (Coalesce_agent.Shadow.member_forge ~code ~fetched ~pr:(fun _ -> pr) ~waiting:(Some (typed h)) task)).waiting with
+    | N.Not_asked -> "not asked"
+    | Not_known _ -> "not known"
+    | Seen { mirror; forge } ->
+        (if mirror then "kept, " else "not kept, ") ^ (match forge with Has -> "at the forge" | Has_not -> "not at the forge" | Merge_not_known -> "a merge not known")
+  in
+  Alcotest.(check string) "member_forge: kept at its head" "kept, not at the forge" (copies head);
+  Alcotest.(check string) "member_forge: no mirror, not known" "not known" (copies ~code:(Coalesce_agent.Shadow.not_ready "no mirror") head);
+  Alcotest.(check string) "member_forge: a failed fetch, not known" "not known" (copies ~fetched:(Error "x") head);
   (match Code.push c ~ref_ ~head with
   | Error (Code.In_mirror _) -> ()
   | Ok _ -> Alcotest.fail "pushed to no repository"
@@ -15157,7 +15236,46 @@ let test_code_receive_refusals () =
   Alcotest.(check string) "at the forge" head (pushed ());
   Alcotest.(check bool) "nothing kept after" false (pending_kept ());
   Alcotest.(check (result (option string) string)) "pending_head: none after the push" (Ok None) (Code.pending_head c ref_);
-  Alcotest.(check bool) "member_forge: none after the push" true (pending () = Coalesce_api.Host_needs.Seen None);
+  Alcotest.(check string) "member_forge: at the forge after the push" "not kept, at the forge" (copies head);
+  (* The pending ref ahead of the head waiting (wjpjt1p1: an export stopped
+     before its record): both kept; the head waiting pushed alone, the ref
+     left; a rewrite without it refused, nothing moved. *)
+  let taken ?waiting name =
+    match Code.receive ~push:false ?waiting c ~ref_ (bundle name "main..coalesce/aaaa0001") with
+    | Error (Code.In_mirror { head; _ }) -> head
+    | Ok _ -> Alcotest.fail "pushed, not asked to"
+    | Error f -> Alcotest.fail (failure f)
+  in
+  commit "one";
+  let h1 = taken "one" in
+  commit "two";
+  let h2 = taken ~waiting:h1 "two" in
+  let lacking = String.make 40 'd' in
+  let keeps h = Code.keeps c ref_ ~head:h in
+  Alcotest.(check (list (result bool string))) "keeps: at the ref, under it, a commit the mirror lacks" [ Ok true; Ok true; Ok false ] [ keeps h2; keeps h1; keeps lacking ];
+  Alcotest.(check bool) "within: a tip the mirror lacks, not known" true (Result.is_error (Code.within c ~head:h1 ~tip:lacking));
+  Alcotest.(check string) "  kept under the ref" "kept, not at the forge" (copies h1);
+  sh (Printf.sprintf "cd %s && git branch -q ahead && git reset -q --hard %s" (q work) head);
+  commit "rewritten";
+  (match Code.receive ~push:false ~waiting:h1 c ~ref_ (bundle "rewritten" "main..coalesce/aaaa0001") with
+  | Error (Code.Not_over_pending { pending; _ }) -> Alcotest.(check string) "a rewrite without the waiting head: refused" h1 pending
+  | Ok _ -> Alcotest.fail "a rewrite pushed"
+  | Error f -> Alcotest.fail (failure f));
+  Alcotest.(check (result (option string) string)) "  nothing moved" (Ok (Some h2)) (Code.pending_head c ref_);
+  (match Code.push c ~ref_ ~head:h1 with Ok (sha, _) -> Alcotest.(check string) "the head waiting pushed" h1 sha | Error f -> Alcotest.fail (failure f));
+  Alcotest.(check string) "  it alone" h1 (pushed ());
+  Alcotest.(check (result (option string) string)) "  the ref left ahead" (Ok (Some h2)) (Code.pending_head c ref_);
+  Alcotest.(check string) "  kept, and at the forge" "kept, at the forge" (copies h1);
+  Alcotest.(check string) "  under the forge's branch" "not kept, at the forge" (sh (Printf.sprintf "git -C %s update-ref -d refs/coalesce-pending/coalesce/aaaa0001" (q mirror_dir)); copies head);
+  (* Not in the branch nor the base: its merge decides, if known. *)
+  let merged h = N.Seen (N.Pr_obs.Merged { url = "u"; head = h }) in
+  Alcotest.(check (list string)) "a merge: at a head over it, at one without it, at one the mirror lacks, at none said, not read"
+    [ "not kept, at the forge"; "not kept, not at the forge"; "not kept, a merge not known"; "not kept, a merge not known"; "not kept, a merge not known" ]
+    [ copies ~pr:(merged (Some (typed h2))) h2; copies ~pr:(merged (Some (typed h1))) h2; copies ~pr:(merged (Some (typed lacking))) h2; copies ~pr:(merged None) h2;
+      copies ~pr:(N.Not_known "away") h2 ];
+  sh (Printf.sprintf "cd %s && git push -q %s ahead:main" (q work) (q origin));
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  Alcotest.(check string) "in the base" "not kept, at the forge" (copies h2);
   (* Whether the mirror has a branch, positively (d9v64j5b). *)
   Alcotest.(check (result bool string)) "a branch there" (Ok true) (Code.has_branch c ref_);
   Alcotest.(check (result bool string)) "a branch not there" (Ok false) (Code.has_branch c (Code.Task_branch.of_task (Id.of_string_exn "bbbb0002")));
@@ -15168,6 +15286,7 @@ let test_code_receive_refusals () =
   (match Code.pending_head c ref_ with
   | Error _ -> ()
   | Ok _ -> Alcotest.fail "pending_head: a broken mirror read as known");
+  Alcotest.(check bool) "keeps: a broken mirror, not known" true (Result.is_error (Code.keeps c ref_ ~head));
   match Code.has_branch c ref_ with
   | Error _ -> ()
   | Ok x -> Alcotest.failf "a broken mirror says %b" x
@@ -15238,12 +15357,15 @@ let test_fetch_backoff () =
   Eio_main.run @@ fun _ ->
   let now = ref 1000. and runs = ref 0 and logged = ref [] in
   let head = String.make 40 'a' in
+  let pending = "refs/coalesce-pending/coalesce/abcd1234" in
   let refused branch = "exited (code 1), running command: git push\nno\n[stdout]\n!\trefs/x:refs/heads/" ^ branch ^ "\t[remote rejected] (no)\n" in
   let fetch = ref (fun () -> Ok "") and push = ref (fun () -> Ok "") in
   let git args =
     if List.mem "fetch" args then (incr runs; !fetch ())
     else if List.mem "push" args then !push ()
     else if List.mem "rev-parse" args then Ok head
+    (* What the mirror keeps for the push below: [head]. *)
+    else if List.mem "for-each-ref" args && List.mem pending args then Ok (pending ^ " " ^ head ^ "\n")
     else Ok ""
   in
   let dir = Filename.concat (Filename.temp_dir "coalesce-backoff" "") "mirror.git" in

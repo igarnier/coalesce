@@ -121,6 +121,39 @@ let test_lost_empty_volume () =
   settles "P1" w ~rounds:4;
   lost_is_refused "an empty volume" w
 
+(* Not lost (wjpjt1p1): a head waiting is kept by a pending ref ahead of it
+   (an export stopped before its record: the deep runs' seeds 1016547850
+   and 39121544, shrunk), and at the forge under another's push, merged or
+   not. Pushed or recorded at its own head, "lost" never said. *)
+let test_not_lost () =
+  let is c = function Hosted.At_forge { head; _ } -> head = head_of c | _ -> false in
+  let check_at what w c =
+    settles (what ^ ": P1") w ~rounds:6;
+    Alcotest.(check bool) (what ^ ": at the forge, at its own head") true (is c (W.work w 0));
+    Alcotest.(check bool) (what ^ ": not said lost") false
+      (List.exists (function Hosted.Told.Work_lost _ -> true | _ -> false) (Hosted.Told.elements (State.get w.W.state (W.task w 0)).hosted.told))
+  in
+  let waiting = [ Complete 0; Turn_start 0; Fail_next (0, Push, Refused); Commit (0, 0); Turn_end 0; Pass 0 ] in
+  let ahead = waiting @ [ Stop_in_export (0, 1); Turn_start 0; Commit (0, 0); Turn_end 0; Pass 0 ] in
+  let run what actions c =
+    let w = W.make [ (0, []) ] in
+    no_break what w actions;
+    check_at what w c
+  in
+  run "the ref ahead, a reset" (ahead @ [ Reset 0 ]) 0;
+  run "the ref ahead, a reset (seed 39121544)"
+    [ Turn_start 0; Commit (0, 0); Stop_in_export (0, 2); Complete 0; Turn_end 0; Pass 0; Turn_start 0; Commit (0, 0); Stop_in_export (0, 1); Turn_end 0;
+      Pass 0; Reset 0 ]
+    0;
+  (* The comparison's door: a fresh volume read, with no branch of it. *)
+  run "the ref ahead, a fresh volume" (ahead @ [ Reset 0; Turn_start 0; Turn_end 0 ]) 0;
+  (* The volume still there: the later commit is exported as usual. *)
+  run "the ref ahead, the volume there" ahead 1;
+  let landed = [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Stop_after (0, 7); Pass 0; Forge_push 0 ] in
+  run "landed unrecorded, another's on top" landed 0;
+  run "landed unrecorded, another's on top, a reset" (landed @ [ Reset 0 ]) 0;
+  run "landed unrecorded, merged with another's on top, a reset" (landed @ [ Merge_and_delete 0; Reset 0 ]) 0
+
 (* The deep run's seed 326627177: agent-a's root pinned to agent-b's,
    its sandbox made there by agent-a's host, released for agent-b's root
    (waiting on others), then agent-a's task done. The sweep's record held
@@ -861,6 +894,7 @@ let () =
           Alcotest.test_case "released once told (R1)" `Quick test_released_once_told;
           Alcotest.test_case "lost, no volume (L1, seed 659808004)" `Quick test_lost_no_volume;
           Alcotest.test_case "lost, an empty volume read (L1)" `Quick test_lost_empty_volume;
+          Alcotest.test_case "not lost: kept ahead, or under another's push (wjpjt1p1)" `Quick test_not_lost;
           Alcotest.test_case "a reset's give-up refused, still under way" `Quick test_reset_give_up_failing;
           Alcotest.test_case "a push landed, its record lost, then a reset (W-5)" `Quick test_push_landed_record_lost;
           Alcotest.test_case "the mirror lost while waiting" `Quick test_mirror_lost;

@@ -226,12 +226,12 @@ The `[hosted]` table's keys:
   - `nothing_to_push`: with `head`, the sandbox branch's tip it was judged at (absent: no such branch);
   - `waiting`: exported into the host's mirror, the push not done yet, with `head`, `since`, and `round` for a review round;
   - `at_forge`: this host pushed `head`, for review `round` if any;
-  - `refused`: with `refusal` (`ours` or `repository`, with `refusal_text`; or `given_up`, with `given_up_by`; or `lost`, alone: the work waiting at `head` found in none of the mirror, the forge and its sandbox's volume, said once as `work_lost:<head>`), and the `head` refused if any.
+  - `refused`: with `refusal` (`ours` or `repository`, with `refusal_text`; or `given_up`, with `given_up_by`; or `lost`, alone: the work waiting at `head` found in none of the mirror, the repository (the task's branch, the base, what was merged) and its sandbox's volume, at a tip or in its history, said once as `work_lost:<head>`), and the `head` refused if any.
 - `turn`, on a workstream's root only: the turns started in its sandbox; with it, `compared`, the last turn a comparison covered (at most `turn`; absent: none since the mark was made, which reads as dirty), and `occupants`, the tasks with commits ahead in its volume as the last status read saw them, copies left out (a branch of a task pinned to another root whose tip is reachable from the host mirror's ref for its waiting or pushed work: the pending ref, or the task's branch as fetched from the forge after a fetch that answered; a checkout to read it, whose commits that ref keeps; kx0m7ttm, S1) (absent: never recorded; `[]`: recorded empty), with `occupants_at`, the turn they were read at. `compared` needs the occupants, read at or after it, so a clean mark's (`compared = turn`) were read at its turn. With them, `collecting = true` while the sandbox's volume is being collected, only when `compared = turn` (absent otherwise), or `resetting = true` while a person's reset of it is under way (`coalesce agent reset`), on a mark dirty or clean (absent otherwise); never both.
 - `session`: the agent's session, to resume.
 - `pin`: the root whose sandbox holds the work.
 - `verdicts`: the host's verdicts on pushed rounds' pull requests, as `<round>:<verdict>`, with verdict `wrong_branch`, `moved` or `conflict`; at most one per round.
-- `told`: what was said once, each as `<kind>[:<argument>]`. A head argument is a full object id; a round is at least 1; another argument is a word of `[a-z0-9_-]`. The kinds: `pushed:<head>`, `push_waiting:<head>`, `pr_failed:<head>`, `branch_moved:<head>` (the task's branch at the forge moved by someone else, to that head) and `branch_gone:<head>` (the branch gone, its work at that head; the two replace `forge_outcome`, which no store held, 71mfyedm), `earlier_work:<head>`, `start_held:<word>`, `lost[:<head>]`, `unsettled_member[:<head>]`, `sandbox:<state>` (`refused`, `failed`, `unreadable` or `conflict`: any other word refused, 80f2dfbq B4c-2), `push_awaited:<round>`, `visit_given_up:<round>`, `work_lost:<head>`, and since 80f2dfbq's B4 `pr_outcome:<head>:<word>` (what became of the pull request at the head the host pushed: `merged`, `closed`, `moved` or `conflict`; `moved` and `conflict` are said once per round pushed: a `set_work` that records another round takes them back) and `rewritten_under:<head>` (the branch rewritten under the head waiting in the host's mirror), and since kx0m7ttm's S2, on a slot's root, `stray:<task>` (its volume holds a stray of that task: a branch with commits over the base and no copy, of a task pinned to another root, or unpinned and recorded in another volume too, this not its root by the rule; one note per stray; at most 16 `stray` marks on a root, an `add_told` past that refused: a volume with 16 strays or fewer has one each, with more 15) and `strays_more` (the 16th stray and beyond, one mark, its note saying how to list them), both taken back on a read of the sandbox that no longer finds them (they replace `held_across`, which no store held), and `sandbox_problem:<key>` (a sandbox problem told, the key after the first colon: at most 256 bytes of UTF-8, no control character; at most 16 on a task, an `add_told` past that refused, 80f2dfbq B4c-2). The set stays bounded: a work's change drops the marks about another head, and a round's the visitors' of earlier rounds (O14); `earlier_work`, `lost` and `unsettled_member` are one each, a new one replacing the old.
+- `told`: what was said once, each as `<kind>[:<argument>]`. A head argument is a full object id; a round is at least 1; another argument is a word of `[a-z0-9_-]`. The kinds: `pushed:<head>`, `push_waiting:<head>`, `pr_failed:<head>`, `branch_moved:<head>` (the task's branch at the forge moved to that head, not by a push the host recorded) and `branch_gone:<head>` (the branch gone, its work at that head; the two replace `forge_outcome`, which no store held, 71mfyedm), `earlier_work:<head>`, `start_held:<word>`, `lost[:<head>]`, `unsettled_member[:<head>]`, `sandbox:<state>` (`refused`, `failed`, `unreadable` or `conflict`: any other word refused, 80f2dfbq B4c-2), `push_awaited:<round>`, `visit_given_up:<round>`, `work_lost:<head>`, and since 80f2dfbq's B4 `pr_outcome:<head>:<word>` (what became of the pull request at the head the host pushed: `merged`, `closed`, `moved` or `conflict`; `moved` and `conflict` are said once per round pushed: a `set_work` that records another round takes them back) and `rewritten_under:<head>` (the branch rewritten under the head waiting in the host's mirror), and since kx0m7ttm's S2, on a slot's root, `stray:<task>` (its volume holds a stray of that task: a branch with commits over the base and no copy, of a task pinned to another root, or unpinned and recorded in another volume too, this not its root by the rule; one note per stray; at most 16 `stray` marks on a root, an `add_told` past that refused: a volume with 16 strays or fewer has one each, with more 15) and `strays_more` (the 16th stray and beyond, one mark, its note saying how to list them), both taken back on a read of the sandbox that no longer finds them (they replace `held_across`, which no store held), and `sandbox_problem:<key>` (a sandbox problem told, the key after the first colon: at most 256 bytes of UTF-8, no control character; at most 16 on a task, an `add_told` past that refused, 80f2dfbq B4c-2). The set stays bounded: a work's change drops the marks about another head, and a round's the visitors' of earlier rounds (O14); `earlier_work`, `lost` and `unsettled_member` are one each, a new one replacing the old.
 
 A key a state does not use (a `since` with `at_forge`, say) is an error. So is a head that is not a full object id.
 
@@ -2993,23 +2993,34 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     restarted during a long outage on the sandbox's side says it once
     more (coalesce-e8 on 5a6e6a6). What is retried is the task
     rows' decision, on the typed value (§3.1):
-    - waiting in the mirror at its head, the repository answering (W-1):
+    - waiting, the mirror keeping it and the repository not having it,
+      the repository answering (W-1):
       pushed again from there alone, no sandbox needed, and recorded as
       exactly that head and round (a task whose branch moved past the
       waiting head meanwhile, a new round say, is exported again by the
       comparison, K-5: into the mirror over the waiting one, its head
       carrying the old one's commits, so one push records the new
       round);
-    - waiting, the mirror no longer keeping it at that head (made again,
-      say), the repository answering (W-3): exported again at that head
+    - waiting, the mirror no longer keeping it (made again, say), the
+      repository answering (W-3): exported again at that head
       from its sandbox, made again on its kept volume by the sweep
       (*Sandboxes*) when it has none; at a tip that no longer contains it,
       nothing (lost, by L1, once its volume is gone too);
     - waiting, in neither the mirror nor the repository, its volume gone
       (W-6): refused as lost, said once (R-2: the note **Work lost**; a
       person's lift takes it back);
-    - the push landed with its record lost (W-5): recorded, nothing
-      pushed.
+    - waiting, the repository having it: the push landed with its record
+      lost (W-5): recorded, nothing pushed.
+
+    The mirror keeps a head when its ref for that push is at it or
+    contains it: a stop between an export's move of the ref and its record
+    leaves the ref ahead. The head recorded is then pushed, and the ref
+    stays. The repository has a head when the task's branch, the base
+    branch or the head its pull request was merged at is that head or
+    contains it: someone may have pushed on top of it. A merge that can't
+    tell (the pull request not read, or merged at a commit the mirror
+    lacks) keeps the work from being called lost, and from nothing else
+    (wjpjt1p1).
 
     Two waits, in memory: the repository's, one for every push (a forge
     down fails them all), grown by a push that could not reach it and

@@ -28,8 +28,8 @@ type pr_source = ?gone:bool -> Coalesce_api.V1.Task_view.t -> head:Hosted.head -
 val no_pr : pr_source
 
 (** Merged by a person, at the head the observed pull request was merged
-    at, for a task waiting or at the forge: what SH-4's [settled] and L1
-    read as merged. *)
+    at, for a task waiting or at the forge: what SH-4's [settled] reads as
+    merged. *)
 val merged_of : ?gone:bool -> pr:pr_source -> Coalesce_api.V1.Task_view.t -> Hosted.head option
 
 (** Where a pass reads the project's code (80f2dfbq, B1a):
@@ -56,19 +56,26 @@ val not_ready : string -> source
 (** The mirror, if any. *)
 val mirror_of : source -> Code.t option
 
-(** A member's forge observation for a comparison: its branch at the
-    forge and its pending ref in the mirror (L1), from [code]'s mirror once
-    [fetched]; [merged] as given. No repository: no branch, nothing
-    pending (seen). Not known when the source is not ready or after a
-    failed fetch. The one host function for it: every field the world
-    fills, this fills too. *)
+(** A member's forge observation: its branch at the forge, its pull
+    request as [pr] answers once the branch is read (given back too), with
+    the head it was merged at, and, for a task waiting at [waiting], where
+    that head is (L1), from [code]'s mirror once [fetched]. No repository:
+    no branch, the waiting head nowhere (seen). Not known when the source
+    is not ready or after a failed fetch. The one host function for it:
+    every field the world fills, this fills too. *)
 val member_forge :
-  code:source -> fetched:(unit, string) result -> merged:Hosted.head option -> Id.t -> Coalesce_api.Host_needs.member_forge
+  code:source ->
+  fetched:(unit, string) result ->
+  pr:(Hosted.head option Coalesce_api.Host_needs.seen -> Coalesce_api.Host_needs.Pr_obs.t Coalesce_api.Host_needs.seen) ->
+  waiting:Hosted.head option ->
+  Id.t ->
+  Coalesce_api.Host_needs.member_forge * Coalesce_api.Host_needs.Pr_obs.t Coalesce_api.Host_needs.seen
 
 (** A task's observation for its needs (80f2dfbq, B2a; cc15e6d4, item 2):
     the one host function that fills {!Coalesce_api.Host_needs.observed},
     as {!member_forge} fills a member's forge. Its forge branch and
-    pending ref are {!member_forge}'s; its pull request today's fields'
+    where its waiting head is are {!member_forge}'s; its pull request today's
+    fields'
     ([host.pr], [host.pr_outcome]: merged at the head pushed, closed, open
     while a URL is recorded, else none open), until B3; the repository's
     wait ([forge]) and whether a forge is configured ([has_forge]) the
