@@ -901,32 +901,30 @@ let say t (v : Task_view.t) ~(pr : Host_needs.Pr_obs.t Host_needs.seen) (s : Hos
                "The work is pushed: branch %s (%d commit%s over %s, head %s) in %s. To review it:\n\n    git fetch %s %s\n    git log -p %s..FETCH_HEAD"
                ref_ n (if n = 1 then "" else "s") (Code.branch c) (short h) (Code.url c) (Code.url c) ref_ (Code.branch c))
       | None -> false)
-  (* F-3, F-4: the forge's branch moved by another, or gone; worded from
-     the observed pull request. *)
-  | Forge_outcome h, At_forge a ->
-      if h <> a.head then
-        post
-          (Printf.sprintf
-             "**Branch moved** at the forge by someone else: %s is now at %s, not at %s, the head this host pushed. The work pushed is not what is there; nothing is merged from it until that is sorted out."
-             ref_ (short h) (short a.head))
-      else (
-        (* F-4 is said on a pull request read after the branch was seen
-           gone, closed, none or merged at an older head (a merge at the
-           head pushed ends the watch, never said here), or with no forge
-           configured (03c21c6, coalesce-e8's point 1). *)
-        match pr with
-        (* Not known: never said so by F-4 (Host_needs waits); worded
-           with no claim, should it be (coalesce-e8's nit 1 on 76a6188). *)
-        | Not_asked | Not_known _ ->
-            post
-              (Printf.sprintf
-                 "**Branch gone** at the forge: %s, pushed at %s, is no longer there; whether it was merged is not known here."
-                 ref_ (short h))
-        | Seen _ ->
-            post
-              (Printf.sprintf
-                 "**Branch deleted** at the forge: %s, pushed at %s, is gone; its work at %s was not merged. If that was not meant, ask for the work to be exported again."
-                 ref_ (short h) (short h)))
+  (* F-3: the forge's branch moved by another. *)
+  | Branch_moved h, At_forge a ->
+      post
+        (Printf.sprintf
+           "**Branch moved** at the forge by someone else: %s is now at %s, not at %s, the head this host pushed. The work pushed is not what is there; nothing is merged from it until that is sorted out."
+           ref_ (short h) (short a.head))
+  (* F-4: gone, worded from the observed pull request. It is said on one
+     read after the branch was seen gone, closed, none or merged at an
+     older head (a merge at the head pushed ends the watch, never said
+     here), or with no forge configured (03c21c6, coalesce-e8's point 1). *)
+  | Branch_gone h, At_forge _ -> (
+      match pr with
+      (* Not known: never said so by F-4 (Host_needs waits); worded
+         with no claim, should it be (coalesce-e8's nit 1 on 76a6188). *)
+      | Not_asked | Not_known _ ->
+          post
+            (Printf.sprintf
+               "**Branch gone** at the forge: %s, pushed at %s, is no longer there; whether it was merged is not known here."
+               ref_ (short h))
+      | Seen _ ->
+          post
+            (Printf.sprintf
+               "**Branch deleted** at the forge: %s, pushed at %s, is gone; its work at %s was not merged. If that was not meant, ask for the work to be exported again."
+               ref_ (short h) (short h)))
   (* SH-3, on the root: a dirty slot's volume gone outside the host. *)
   | Lost _, _ ->
       post

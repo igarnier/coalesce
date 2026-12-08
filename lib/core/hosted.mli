@@ -133,7 +133,12 @@ module Told : sig
     | Pushed of head
     | Push_waiting of head
     | Pr_failed of head
-    | Forge_outcome of head  (** merged by hand, closed, moved by another *)
+    | Branch_moved of head
+        (** the task's branch at the forge moved by another, to that head.
+            Once the agent has taken that head in, it is the work's own, and
+            says nothing of the branch being gone: hence its own mark
+            (71mfyedm) *)
+    | Branch_gone of head  (** the task's branch gone from the forge, its work at that head *)
     | Earlier_work of head
         (** what became of the task's earlier work at that head, told to
             its agent at a start: the session that has it in its history

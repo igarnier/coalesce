@@ -751,8 +751,10 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
                     (* F-4 where the follower already said the pull
                        request merged or closed at that head (B4b), whose
                        branch may then go: marked, not said twice. Moved
-                       and conflict leave the branch where it is. *)
-                    | N.Say (Forge_outcome _ as sy)
+                       and conflict leave the branch where it is. F-3 is
+                       said all the same: a push by another after it was
+                       closed is news (71mfyedm). *)
+                    | N.Say (Branch_gone _ as sy)
                       when (match v.task.hosted.work with
                            | At_forge a ->
                                List.exists

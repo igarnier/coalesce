@@ -191,7 +191,8 @@ let has_export_work (v : V1.Task_view.t) = Hosted.export_work v.effective_status
 type saying =
   | Pushed of head
   | Push_waiting of head
-  | Forge_outcome of head
+  | Branch_moved of head
+  | Branch_gone of head
   | Lost of head option
   | Unsettled_member of head option
   | Stray of Id.t
@@ -202,7 +203,8 @@ type saying =
 let told_key : saying -> Hosted.Told.key = function
   | Pushed h -> Pushed h
   | Push_waiting h -> Push_waiting h
-  | Forge_outcome h -> Forge_outcome h
+  | Branch_moved h -> Branch_moved h
+  | Branch_gone h -> Branch_gone h
   | Lost h -> Lost h
   | Unsettled_member h -> Unsettled_member h
   | Stray t -> Stray t
@@ -245,12 +247,14 @@ let stray_sayings found =
    outcome is final (80f2dfbq, B4a; Ilias's answer 1 to d6aeafe2): merged
    at the head pushed, as observed (the work is in the base: a later move
    or deletion of its branch tells nobody anything), or F-4 said (its
-   branch gone). Then its forge is not read for its rows. *)
+   branch gone). Then its forge is not read for its rows. F-3's mark does
+   not end it, though it can name the work's own head: another's push,
+   said, then taken in by the agent (71mfyedm). *)
 let watch_ended (v : V1.Task_view.t) ~(pr : Pr_obs.t seen) =
   match v.task.hosted.work with
   | At_forge a -> (
       (match pr with Seen (Merged { head = Some h; _ }) -> h = a.head | _ -> false)
-      || Hosted.Told.mem (Forge_outcome a.head) v.task.hosted.told)
+      || Hosted.Told.mem (Branch_gone a.head) v.task.hosted.told)
   | _ -> false
 
 let dirty (s : slot_observed) =
@@ -333,7 +337,7 @@ let task_rows (o : observed) =
         let pushed = say o.task (Pushed a.head) (* F-1: adds up *) in
         match o.forge_branch with
         (* F-3: moved by another: said once, alone. *)
-        | Seen (Some h) when h <> a.head -> say o.task (Forge_outcome h)
+        | Seen (Some h) when h <> a.head -> say o.task (Branch_moved h)
         (* F-4: the branch gone, decided by a read of its pull request made
            after the branch was seen gone (03c21c6, coalesce-e8's point 1:
            a merge must not be taken for a deletion). Merged at its head
@@ -343,9 +347,9 @@ let task_rows (o : observed) =
            configured: said once, with no claim about a merge. *)
         | Seen None -> (
             match o.pr with
-            | Seen (Closed _ | None_open) -> pushed @ say o.task (Forge_outcome a.head)
-            | Seen (Merged { head = Some h; _ }) when h <> a.head -> pushed @ say o.task (Forge_outcome a.head)
-            | Not_asked -> pushed @ say o.task (Forge_outcome a.head)
+            | Seen (Closed _ | None_open) -> pushed @ say o.task (Branch_gone a.head)
+            | Seen (Merged { head = Some h; _ }) when h <> a.head -> pushed @ say o.task (Branch_gone a.head)
+            | Not_asked -> pushed @ say o.task (Branch_gone a.head)
             | Seen (Open _ | Merged _) | Not_known _ -> pushed)
         | Seen (Some _) | Not_known _ | Not_asked ->
             (* F-2: at its head, a forge, none open: find or open it. *)

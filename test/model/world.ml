@@ -1630,6 +1630,9 @@ module World (U : Under_test) = struct
           if Id.Map.exists (fun r _ -> gap r) w.volumes then w.handoff <- Id.Set.add id w.handoff;
           let ghost = Id.Map.fold (fun r vol acc -> if held_said r then acc else match Id.Map.find_opt id vol.ghost with Some g -> g @ acc | None -> acc) w.volumes [] in
           let forge = Option.value (Id.Map.find_opt id w.forge) ~default:[] in
+          (* F-3 and F-4 said. Once F-4 is, the watch is over: a push to the
+             branch after it is told nobody (71mfyedm). *)
+          let moved_said h = Hosted.Told.mem (Branch_moved h) v.task.hosted.told and gone_said h = Hosted.Told.mem (Branch_gone h) v.task.hosted.told in
           let ok =
             match v.task.hosted.work with
             (* No work: its commits, if any, all in the base or at the
@@ -1642,8 +1645,8 @@ module World (U : Under_test) = struct
                 || Id.Map.find_opt id w.merged = Some head
                 || (* the forge moved or deleted by a person: said once *)
                 match forge_head w id with
-                | Some h when h <> head -> Hosted.Told.mem (Forge_outcome h) v.task.hosted.told
-                | None -> Hosted.Told.mem (Forge_outcome head) v.task.hosted.told
+                | Some h when h <> head -> moved_said h || gone_said head
+                | None -> gone_said head
                 | Some _ -> false)
             (* A person's give-up; no refusal for good is generated (S2). *)
             | Refused { refusal = Given_up _; _ } -> true
@@ -1673,8 +1676,8 @@ module World (U : Under_test) = struct
              (model 1.4's F-4). *)
           let outcome_said =
             match (v.task.hosted.work, forge_head w id) with
-            | At_forge { head; _ }, None -> Hosted.Told.mem (Forge_outcome head) v.task.hosted.told
-            | At_forge { head; _ }, Some h when h <> head -> Hosted.Told.mem (Forge_outcome h) v.task.hosted.told
+            | At_forge { head; _ }, None -> gone_said head
+            | At_forge { head; _ }, Some h when h <> head -> moved_said h || gone_said head
             | _ -> false
           in
           (* A merge at the head pushed is never told as a deletion (F-4
@@ -1684,7 +1687,7 @@ module World (U : Under_test) = struct
             ok
             &&
             match v.task.hosted.work with
-            | At_forge { head; _ } when Id.Map.find_opt id w.merged = Some head -> not (Hosted.Told.mem (Forge_outcome head) v.task.hosted.told)
+            | At_forge { head; _ } when Id.Map.find_opt id w.merged = Some head -> not (gone_said head)
             | _ -> true
           in
           let ok =

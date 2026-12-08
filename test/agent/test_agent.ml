@@ -10752,7 +10752,7 @@ let test_f2_prs () =
   pass11 ();
   Alcotest.(check int) "merged inside the cadence, its branch deleted: not said deleted" 0 (List.length (entries_with admin mi ~sub:"**Branch deleted**"));
   Alcotest.(check bool) "  no deletion marked" false
-    (List.exists (function Hosted.Told.Forge_outcome _ -> true | _ -> false) (Hosted.Told.elements (task admin mi).task.hosted.told));
+    (List.exists (function Hosted.Told.(Branch_moved _ | Branch_gone _) -> true | _ -> false) (Hosted.Told.elements (task admin mi).task.hosted.told));
   (* 12. Open and kept, then closed unmerged and its branch deleted inside
      the cadence: read once after the branch went, said deleted once. *)
   let cl, bcl = exported "Closed inside the cadence" in
@@ -10782,7 +10782,31 @@ let test_f2_prs () =
   pass13 ();
   pass13 ();
   Alcotest.(check bool) "open, its branch gone: read once" true (r1 > r && pr_reads () = r1);
-  Alcotest.(check int) "  nothing said" 0 (List.length (entries_with admin op ~sub:"**Branch deleted**"))
+  Alcotest.(check int) "  nothing said" 0 (List.length (entries_with admin op ~sub:"**Branch deleted**"));
+  (* 14. Closed and told so by the follower (its mark); then another pushes
+     to the branch, which is said (71mfyedm); then it is deleted, which the
+     closing told already: marked, not said. *)
+  let mv, bmv = exported "Closed, then pushed to" in
+  let pass14 = run ~cadence:0. () in
+  pass14 ();
+  pass14 ();
+  let first = head_of bmv in
+  let h s = Result.get_ok (Hosted.head_of_string s) in
+  let pull = List.find (fun (p : Fake_github.pull) -> p.branch = bmv) github.pulls in
+  pull.head <- first;
+  pull.state <- "closed";
+  ignore (ok (C.As_host.update_hosted host "demo" mv [ Hosted.Add_told (Pr_outcome (h first, Closed)) ]));
+  sh (Printf.sprintf "%s checkout -q %s && %s commit -q --allow-empty -m theirs && git -C %s push -q origin %s && %s checkout -q main" git_c bmv git_c (q work) bmv git_c);
+  let second = head_of bmv in
+  pass14 ();
+  pass14 ();
+  Alcotest.(check int) "closed, then pushed to by another: said once" 1 (List.length (entries_with admin mv ~sub:"**Branch moved**"));
+  Alcotest.(check bool) "  marked" true (Hosted.Told.mem (Branch_moved (h second)) (task admin mv).task.hosted.told);
+  sh (Printf.sprintf "git -C %s push -q origin --delete %s" (q work) bmv);
+  pass14 ();
+  pass14 ();
+  Alcotest.(check int) "  then deleted: not said again" 0 (List.length (entries_with admin mv ~sub:"**Branch deleted**"));
+  Alcotest.(check bool) "  but marked" true (Hosted.Told.mem (Branch_gone (h first)) (task admin mv).task.hosted.told)
 
 (* The code before any session (6b8368a): while the attach's seeding is
    held, a subtask assigned in the same workstream (handled at once, not

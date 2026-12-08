@@ -249,10 +249,10 @@ val has_export_work : V1.Task_view.t -> bool
 type saying =
   | Pushed of head
   | Push_waiting of head
-  | Forge_outcome of head
-      (** the forge's branch moved by another (F-3: the other's head) or
-          gone (F-4: the work's own head); a branch moved then deleted is
-          said twice, by design *)
+  | Branch_moved of head
+      (** the forge's branch moved by another (F-3), to that head; a branch
+          moved then deleted is said twice, by design *)
+  | Branch_gone of head  (** the forge's branch gone (F-4), the work at that head *)
   | Lost of head option  (** a dirty slot's volume gone outside the host *)
   | Unsettled_member of head option  (** another owner's member, unsettled in this sandbox *)
   | Stray of Id.t

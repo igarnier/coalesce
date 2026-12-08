@@ -1102,7 +1102,7 @@ let test_hosted () =
   let hd c = Result.get_ok (Hosted.head_of_string (String.make 40 c)) in
   let r n = Result.get_ok (Hosted.round_of_int n) and kind s = Result.get_ok (Hosted.kind_of_string s) in
   let keys : Hosted.Told.key list =
-    [ Pushed (hd 'a'); Push_waiting (hd 'b'); Pr_failed (hd 'c'); Forge_outcome (hd 'd'); Earlier_work (hd 'e');
+    [ Pushed (hd 'a'); Push_waiting (hd 'b'); Pr_failed (hd 'c'); Branch_moved (hd 'd'); Branch_gone (hd 'd'); Earlier_work (hd 'e');
       Start_held (kind "seed"); Lost None; Lost (Some (hd 'f')); Unsettled_member None; Unsettled_member (Some (hd '1'));
       Sandbox Refused; Push_awaited (r 2); Visit_given_up (r 3); Work_lost (hd '2');
       (* B4's: what became of a pull request, the rewrite under a waiting
@@ -1143,11 +1143,11 @@ let test_hosted () =
         let round = i + 1 in
         let t = upd ~round t (Set_work { expected = t.Hosted.work; next = At_forge { head = h'; round = Some (r round) } }) in
         List.fold_left (fun t k -> upd ~round t (Add_told k)) t
-          [ Pushed h'; Pr_outcome (h', Moved); Pr_outcome (h', Closed); Pr_failed h'; Forge_outcome h';
+          [ Pushed h'; Pr_outcome (h', Moved); Pr_outcome (h', Closed); Pr_failed h'; Branch_moved h'; Branch_gone h';
             Earlier_work h; Lost (Some h); Unsettled_member (Some h); Push_awaited (r round); Visit_given_up (r round); Sandbox Refused ])
       Hosted.empty (List.init 50 Fun.id)
   in
-  Alcotest.(check bool) "bounded over 50 pushes and rounds" true (List.length (Hosted.Told.elements final.told) <= 11);
+  Alcotest.(check bool) "bounded over 50 pushes and rounds" true (List.length (Hosted.Told.elements final.told) <= 12);
   (* A session that changes drops the earlier work's mark (B5b): the
      session running was told nothing; the same session written again
      (a resume) keeps it. *)

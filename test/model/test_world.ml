@@ -418,8 +418,52 @@ let test_forge_gone_in_review () =
   settles "P1: the round waits on a person" w ~rounds:4;
   let t = State.get w.W.state (W.task w 0) in
   Alcotest.(check bool) "F-4 said once" true
-    (match t.hosted.work with At_forge { head; _ } -> Hosted.Told.mem (Forge_outcome head) t.hosted.told | _ -> false);
+    (match t.hosted.work with At_forge { head; _ } -> Hosted.Told.mem (Branch_gone head) t.hosted.told | _ -> false);
   Alcotest.(check bool) "the round not recorded" true (round_of w 0 <> t.round)
+
+(* The watch over a pushed branch (71mfyedm). F-3's mark names the head
+   another pushed; the agent then takes it in, and the work is recorded
+   there: the watch goes on all the same (coalesce-04's A, B and C). Over
+   once F-4 is said, a push after it told nobody (the deep runs' seeds
+   920352354 and 1073256990, shrunk). *)
+let test_branch_watch () =
+  let told w k = Hosted.Told.mem k (State.get w.W.state (W.task w 0)).hosted.told in
+  let work_head w = match W.work w 0 with At_forge { head; _ } -> head | _ -> Alcotest.fail "not at the forge" in
+  let forge_head w = match W.forge_head w (W.task w 0) with Some h -> h | None -> Alcotest.fail "no branch" in
+  let taken_in what ?(review = []) () =
+    let w = W.make [ (0, []) ] in
+    no_break (what ^ ": pushed") w [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Pass 0; Pass 0 ];
+    let first = work_head w in
+    no_break (what ^ ": another's push, taken in") w
+      ([ Forge_push 0; Pass 0; Reopen 0 ] @ review @ [ Turn_start 0; Checkout (0, 0); Turn_end 0; Complete 0; Pass 0; Pass 0; Pass 0 ]);
+    Alcotest.(check bool) (what ^ ": the work at the other's head, said moved") true
+      (work_head w <> first && work_head w = forge_head w && told w (Branch_moved (work_head w)));
+    w
+  in
+  let w = taken_in "A" () in
+  no_break "A: deleted" w [ Forge_delete 0; Pass 0; Pass 0 ];
+  Alcotest.(check bool) "A: said gone" true (told w (Branch_gone (work_head w)));
+  settles "A: P1" w ~rounds:6;
+  let w = taken_in "B" () in
+  no_break "B: another push" w [ Forge_push 0; Pass 0; Pass 0 ];
+  Alcotest.(check bool) "B: said moved again" true (told w (Branch_moved (forge_head w)));
+  settles "B: P1" w ~rounds:6;
+  let w = taken_in "C" ~review:[ Ask_review 0 ] () in
+  no_break "C: sent back, submitted again unchanged" w [ Send_back 0; Complete 0; Pass 0; Pass 0; Pass 0 ];
+  settles "C: P1" w ~rounds:6;
+  Alcotest.(check int) "C: its round recorded" (State.get w.W.state (W.task w 0)).round (round_of w 0);
+  List.iter
+    (fun (what, run) ->
+      let w = W.make [ (0, []) ] in
+      no_break what w run;
+      settles (what ^ ": P1") w ~rounds:6;
+      Alcotest.(check (pair bool bool)) (what ^ ": gone said, the later push not") (true, false)
+        (told w (Branch_gone (work_head w)), told w (Branch_moved (forge_head w))))
+    [
+      ("merged and deleted, then pushed",
+       [ Turn_start 0; Commit (0, 0); Turn_end 0; Complete 0; Pass 0; Forge_push 0; Merge_and_delete 0; Pass 0; Forge_push 0 ]);
+      ("deleted, then replaced", [ Turn_start 0; Complete 0; Commit (0, 0); Turn_end 0; Pass 0; Forge_delete 0; Pass 0; Forge_replace 0 ]);
+    ]
 
 (* A cancelled member whose tip moved: unknown (core's edge allows it on a
    task without export work), the mark written: not compared for ever. *)
@@ -838,7 +882,8 @@ let () =
           Alcotest.test_case "a cancelled member, its tip moved" `Quick test_cancelled_moved;
           Alcotest.test_case "sent back, a turn commits, submitted again" `Quick test_sent_back;
           Alcotest.test_case "sent back, submitted again unchanged" `Quick test_resubmitted_unchanged;
-          Alcotest.test_case "in review, its pushed head gone from the forge" `Quick test_forge_gone_in_review ] );
+          Alcotest.test_case "in review, its pushed head gone from the forge" `Quick test_forge_gone_in_review;
+          Alcotest.test_case "the watch over a branch another moved (71mfyedm)" `Quick test_branch_watch ] );
       ( "occupants and the pin (1a, 2a, 3a)",
         [ Alcotest.test_case "seed 346: reassigned after its commit" `Quick test_seed_346;
           Alcotest.test_case "another's occupant found through the mark" `Quick test_found_through_the_mark;

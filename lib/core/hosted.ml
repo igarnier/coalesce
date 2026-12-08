@@ -118,7 +118,8 @@ module Told = struct
     | Pushed of head
     | Push_waiting of head
     | Pr_failed of head
-    | Forge_outcome of head
+    | Branch_moved of head
+    | Branch_gone of head
     | Earlier_work of head
     | Start_held of kind
     | Lost of head option
@@ -139,7 +140,8 @@ module Told = struct
     | Pushed h -> "pushed:" ^ h
     | Push_waiting h -> "push_waiting:" ^ h
     | Pr_failed h -> "pr_failed:" ^ h
-    | Forge_outcome h -> "forge_outcome:" ^ h
+    | Branch_moved h -> "branch_moved:" ^ h
+    | Branch_gone h -> "branch_gone:" ^ h
     | Earlier_work h -> "earlier_work:" ^ h
     | Start_held k -> "start_held:" ^ k
     | Lost None -> "lost"
@@ -172,7 +174,8 @@ module Told = struct
       | "pushed" -> head (fun h -> Pushed h)
       | "push_waiting" -> head (fun h -> Push_waiting h)
       | "pr_failed" -> head (fun h -> Pr_failed h)
-      | "forge_outcome" -> head (fun h -> Forge_outcome h)
+      | "branch_moved" -> head (fun h -> Branch_moved h)
+      | "branch_gone" -> head (fun h -> Branch_gone h)
       | "earlier_work" -> head (fun h -> Earlier_work h)
       | "start_held" -> kind (fun k -> Start_held k)
       | "lost" -> head_opt (fun h -> Lost h)
@@ -522,7 +525,7 @@ let prune ~round ~prev next told =
        work records the task's current round (Owed.pushed), so this prune
        comes first. *)
     | Pr_outcome (_, (Moved | Conflict)) when work_round prev <> work_round next -> false
-    | Pushed h | Push_waiting h | Pr_failed h | Forge_outcome h | Work_lost h | Pr_outcome (h, _) | Rewritten_under h -> head = Some h
+    | Pushed h | Push_waiting h | Pr_failed h | Branch_moved h | Branch_gone h | Work_lost h | Pr_outcome (h, _) | Rewritten_under h -> head = Some h
     | Push_awaited r | Visit_given_up r -> r >= round
     (* Bounded where they are added ([add_told]: one each), or by their
        kinds. *)

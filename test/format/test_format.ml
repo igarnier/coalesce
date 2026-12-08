@@ -105,7 +105,7 @@ let minimal extra =
 let test_told_live () =
   let a40 = String.make 40 'a' and b40 = String.make 40 'b' in
   let told =
-    [ "pushed:" ^ a40; "push_waiting:" ^ a40; "pr_failed:" ^ a40; "forge_outcome:" ^ b40; "earlier_work:" ^ b40;
+    [ "pushed:" ^ a40; "push_waiting:" ^ a40; "pr_failed:" ^ a40; "branch_moved:" ^ b40; "branch_gone:" ^ b40; "earlier_work:" ^ b40;
       "start_held:collecting"; "lost"; "unsettled_member:" ^ b40; "sandbox:refused"; "push_awaited:2"; "visit_given_up:2";
       "work_lost:" ^ a40; "pr_outcome:" ^ a40 ^ ":moved"; "pr_outcome:" ^ a40 ^ ":closed"; "rewritten_under:" ^ a40 ]
   in
@@ -210,11 +210,12 @@ let random_hosted rs =
     | _ -> Refused { head = None; refusal = Given_up (pick rs handles) }
   in
   let key () : Hosted.Told.key =
-    match Random.State.int rs 11 with
+    match Random.State.int rs 12 with
     | 0 -> Pushed (head ())
     | 1 -> Push_waiting (head ())
     | 2 -> Pr_failed (head ())
-    | 3 -> Forge_outcome (head ())
+    | 3 -> Branch_moved (head ())
+    | 10 -> Branch_gone (head ())
     | 4 -> Earlier_work (head ())
     | 5 -> Start_held (kind "seed-failed")
     | 6 -> Lost (opt head)
