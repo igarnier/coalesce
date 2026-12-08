@@ -837,8 +837,10 @@ let sweep_pending t =
       | Ok refs ->
           let views = ctx.ws.views () in
           let idx = Workstreams.index ~me:ctx.ws.me views in
-          (* A shortcut only, from the views: our own task waiting at its
-             pending ref, which W-1 pushes. A kept one waits for no push. *)
+          (* A shortcut only, from the views, and for the pending ref only: our
+             own task waiting, which W-1 pushes. A kept ref is judged by the
+             invariant alone, whatever the value says: it may wait at one
+             (Code.keeps). *)
           let waiting_ours id =
             match Id.Map.find_opt id views with
             | Some v -> Handle.equal v.task.owner ctx.ws.me && Task.status v.task <> Task.Cancelled && (match v.task.hosted.work with Waiting _ -> true | _ -> false)

@@ -16108,6 +16108,8 @@ let test_code_last_copy () =
   (* A value still waiting at a kept head (stopped before its record): the
      mirror keeps it, and pushes it. *)
   Alcotest.(check (result bool string)) "kept: not lost" (Ok true) (Code.keeps c ref_ ~head:a);
+  Alcotest.(check bool) "a head without it: not taken over it" true (match export ~waiting:a "main" with _, Error (Not_over_pending { pending; _ }) -> pending = a | _ -> false);
+  is "nothing moved" [ ("pending", b3); ("kept", a); ("kept", b2) ];
   Sys.remove hook;
   Alcotest.(check bool) "pushed from its kept name" true (match Code.push c ~ref_ ~head:a with Ok (h, _) -> h = a | Error _ -> false);
   is "the others stay" [ ("pending", b3); ("kept", a); ("kept", b2) ];
