@@ -25,6 +25,9 @@ type config = {
   client : Coalesce_client.Client.t;
   project : string;
   scope : Id.t option;  (** the subtree the agent works on; [None]: the whole project *)
+  round : int option;
+      (** a review's session: the round of [scope] it reviews, sent with its
+          verdict there (4dpmaecz); the agent does not say it *)
   on_event : event -> unit;
 }
 

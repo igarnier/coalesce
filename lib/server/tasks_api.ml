@@ -459,7 +459,9 @@ let task_action t (req : request) caller ~role project store id action =
     | "reopen", `POST -> Op.Reopen { task = id; reason = body (required_text "reason") }
     | "cancel", `POST -> Op.Cancel { task = id; reason = body (required_text "reason") }
     | "review", `POST ->
-        let verdict, said = body (fun j -> (J.req "verdict" J.get_string j, J.default "body" J.get_string "" j)) in
+        let verdict, said, round =
+          body (fun j -> (J.req "verdict" J.get_string j, J.default "body" J.get_string "" j, J.opt_field "round" J.get_int j))
+        in
         message := said;
         let approve =
           match verdict with
@@ -467,7 +469,7 @@ let task_action t (req : request) caller ~role project store id action =
           | "request_changes" -> false
           | v -> fail (Api_error.bad_request ~field:"verdict" ("approve or request_changes, not " ^ v))
         in
-        Op.Review { task = id; approve }
+        Op.Review { task = id; approve; round }
     | ("give_up" | "lift"), `POST ->
         (* O15, O16: a person's (core refuses an agent). Which person: the
            one behind the task's owner (its sponsor, for an agent's task;

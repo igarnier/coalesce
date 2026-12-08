@@ -397,7 +397,17 @@ let () =
             in
             let id = String.sub text i 8 in
             let fails = Option.value ~default:0 (Option.bind (Sys.getenv_opt "FAKE_ACP_FAIL_REVIEWS") int_of_string_opt) in
-            if Sys.getenv_opt "FAKE_ACP_NO_VERDICT" <> None then log "no verdict"
+            let round_1 = contains text "submitted for review (round 1)" in
+            (* FAKE_ACP_HOLD_ROUND_1: round 1's review goes on until this file
+               is there. *)
+            (match Sys.getenv_opt "FAKE_ACP_HOLD_ROUND_1" with
+            | Some file when round_1 ->
+                log "holding round 1";
+                while not (Sys.file_exists file) do
+                  Option.iter (fun l -> !dispatch (Yojson.Safe.from_string l)) (read_line ~deadline:(Unix.gettimeofday () +. 0.1) ())
+                done
+            | _ -> ());
+            if Sys.getenv_opt "FAKE_ACP_NO_VERDICT" <> None || (round_1 && Sys.getenv_opt "FAKE_ACP_SILENT_ROUND_1" <> None) then log "no verdict"
             else if !failed_reviews < fails then begin
               incr failed_reviews;
               log "review prompt failed";

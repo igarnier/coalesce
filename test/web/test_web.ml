@@ -907,6 +907,44 @@ let test_task_operations () =
   Alcotest.(check bool) "prompt closed" true ((page h).reason = None);
   Alcotest.(check (option string)) "no error" None (page h).error
 
+(* A verdict names its round (4dpmaecz): the one shown at the click; changes
+   requested, the one shown when the prompt opened, whatever was loaded while
+   the person wrote. Refused, what was typed stays. *)
+let test_verdict_round () =
+  let refuse = ref false in
+  let h =
+    open_a
+      ~writes:(fun _ ->
+        if !refuse then json 409 {|{"error":{"code":"conflict","message":"round 2 is under review now","details":{"reason":"precondition","field":"round"}}}|}
+        else json 200 {|{"revision":"r3","task":null}|})
+      ()
+  in
+  let load round =
+    let c = Option.get (page h).ctx in
+    task_msg h (Task_page.Loaded (Ok { c with task = { c.task with task = { c.task.task with round } } }))
+  in
+  let sent () = List.filter (String.starts_with ~prefix:"POST") (log h) in
+  let review body = [ "POST /api/v1/projects/demo/tasks/aaaa0001/review " ^ body ] in
+  load 2;
+  h.log <- [];
+  task_msg h (Task_page.Act Task_page.Approve);
+  settle h;
+  Alcotest.check strings "approve: the round shown" (review {|{"verdict":"approve","round":2}|}) (sent ());
+  load 1;
+  h.log <- [];
+  refuse := true;
+  task_msg h (Task_page.Ask_reason Task_page.Request_changes);
+  task_msg h (Task_page.Reason_input "Darker.");
+  load 2;
+  task_msg h Task_page.Reason_confirm;
+  task_msg h Task_page.Reason_confirm;
+  settle h;
+  Alcotest.check strings "changes: the round shown when it opened, sent once"
+    (review {|{"verdict":"request_changes","body":"Darker.","round":1}|})
+    (sent ());
+  Alcotest.(check bool) "refused: said" true ((page h).error <> None);
+  Alcotest.(check bool) "  what was typed kept" true ((page h).reason = Some (Task_page.Request_changes, "Darker."))
+
 (* Prerequisites: a direct one can be removed; one is added by its id or a
    unique prefix (aaaa0001 waits for ffff0006). *)
 let test_task_prereqs () =
@@ -2248,6 +2286,7 @@ let () =
           Alcotest.test_case "edit" `Quick test_task_edit;
           Alcotest.test_case "edit conflict" `Quick test_task_edit_conflict;
           Alcotest.test_case "operations" `Quick test_task_operations;
+          Alcotest.test_case "a verdict names its round (4dpmaecz)" `Quick test_verdict_round;
           Alcotest.test_case "log and artifacts" `Quick test_task_log;
           Alcotest.test_case "mentions: the token, the members, the pick (e6mqzxka)" `Quick test_mentions;
           Alcotest.test_case "the composers' mention suggestions" `Quick test_composer_mentions;

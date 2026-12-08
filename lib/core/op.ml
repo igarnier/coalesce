@@ -81,8 +81,9 @@ type t =
   | Complete of { task : Id.t; force : bool; reason : string option }
       (** With reviewers, submits it for review (In_review), or, once they
           all approved, completes it. *)
-  | Review of { task : Id.t; approve : bool }
-      (** O13: a reviewer's verdict on a task in review. *)
+  | Review of { task : Id.t; approve : bool; round : int option }
+      (** O13: a reviewer's verdict on a task in review. [round]: the one it
+          is on, if said; refused if another is under review (4dpmaecz). *)
   | Reopen of { task : Id.t; reason : string }
   | Cancel of { task : Id.t; reason : string }
   | Delete of Id.t
@@ -721,7 +722,7 @@ let run ctx st op =
           (* Submitted for review: a new round, earlier verdicts cleared; a
              forced submission keeps its force and reason to the end. *)
           Ok (put tx { t with state = In_review { reason }; verdicts = []; round = t.round + 1 })
-  | Review { task; approve } ->
+  | Review { task; approve; round } ->
       let* t = get st task in
       let* () = check_leaf st t in
       let* () =
@@ -734,6 +735,13 @@ let run ctx st op =
       in
       let* () =
         if Handle.equal ctx.actor t.owner then precondition task "its owner does not review its own work" else Ok ()
+      in
+      (* A verdict on what was submitted before: not on this round's work. *)
+      let* () =
+        match round with
+        | Some r when r <> t.round ->
+            precondition ~field:"round" task (Printf.sprintf "round %d is under review now: this verdict is on round %d, and is not recorded" t.round r)
+        | Some _ | None -> Ok ()
       in
       let verdicts =
         List.filter (fun (v : Task.verdict) -> not (Handle.equal v.reviewer ctx.actor)) t.verdicts

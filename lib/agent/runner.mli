@@ -94,6 +94,7 @@ val give_feedback : t -> Id.t -> Shown.t -> [ `Queued | `Waits ]
     [None]: nothing to tell it now, or it is in a turn left running.
     [transcript] continues an earlier one. *)
 val register :
+  ?round:int ->
   kind:Sessions.kind ->
   ?tools:Sessions.tools ->
   t ->
@@ -105,8 +106,10 @@ val register :
   Sessions.session
 
 (** A new session of [kind] opened (Session_open, with that kind's tools)
-    and registered, in one step; or why session/new failed. *)
+    and registered, in one step; or why session/new failed. [round]: a
+    review's, the one its verdict is owed on. *)
 val open_and_register :
+  ?round:int ->
   kind:Sessions.kind ->
   t ->
   Sessions.link ->

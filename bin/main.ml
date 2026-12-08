@@ -1065,12 +1065,14 @@ let task_review =
   task_write "review" ~doc:"Give your verdict on a task you review, once submitted (O13, SPEC §3.2)."
     (let+ approve = Arg.(value & flag & info [ "approve" ] ~doc:"Approve it.")
      and+ changes = Arg.(value & flag & info [ "request-changes" ] ~doc:"Send it back to its owner.")
+     and+ round =
+       Arg.(value & opt (some int) None & info [ "round" ] ~docv:"N" ~doc:"The round your verdict is on: refused if another is under review.")
      and+ body = Arg.(value & opt (some string) None & info [ "body"; "m" ] ~docv:"TEXT" ~doc:"What you found (markdown).") in
      match (approve, changes) with
-     | true, false -> (true, body)
-     | false, true -> (false, body)
+     | true, false -> (true, round, body)
+     | false, true -> (false, round, body)
      | _ -> usage "give exactly one of --approve and --request-changes")
-    (fun client p ?etag:_ id (approve, body) -> C.review client p id ~approve ?body ())
+    (fun client p ?etag:_ id (approve, round, body) -> C.review client p id ~approve ?round ?body ())
 
 let task_cancel =
   task_write "cancel" ~doc:"Cancel a task and everything below it (O9)." (reason_t ~required:true)
@@ -1254,7 +1256,7 @@ let mcp =
         it writes at the same rate. *)
      let tools =
        Coalesce_mcp.Tools.server ~limits:(Coalesce_mcp.Limits.create ~now:Unix.gettimeofday ())
-         { client; project = p; scope; on_event = (fun _ -> ()) }
+         { client; project = p; scope; round = None; on_event = (fun _ -> ()) }
      in
      Coalesce_mcp.Mcp.serve_stdio tools ~stdin:(Eio.Stdenv.stdin env) ~stdout:(Eio.Stdenv.stdout env)
 

@@ -108,6 +108,11 @@ type session = private {
   sid : string;
   link : link;
   kind : kind;
+  round : int option;
+      (** a review's: the round it was started for, which its tools send with
+          its verdict (4dpmaecz). None for the other kinds, and for a turn
+          left running whose session is made again (an earlier run's, or one
+          on an earlier link of this run): its round is not known there *)
   tools : tools option;
       (** the name its coalesce tools' server was given for it, and that
           server (84jyqfmf §2.2); none without MCP *)
@@ -142,7 +147,7 @@ val link_gone : link -> ending -> unit
 
 (** A new session, idle, its transcript so far given. *)
 val make_session :
-  task:Id.t -> sid:string -> link:link -> kind:kind -> tools:tools option -> transcript:string -> session
+  ?round:int -> task:Id.t -> sid:string -> link:link -> kind:kind -> tools:tools option -> transcript:string -> unit -> session
 
 (** {1 Turns}
 

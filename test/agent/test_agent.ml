@@ -8930,7 +8930,7 @@ let test_one_session () =
   let link = S.make_link ~conn:"c" ~acp ~load_session:false ~resume_session:false ~mcp_mode:`None ~root:None ~confined:false in
   let reg = S.create ~log:ignore in
   let task = Id.of_string_exn "abcd1234" in
-  let session sid = S.make_session ~task ~sid ~link ~kind:S.Own ~tools:None ~transcript:"" in
+  let session sid = S.make_session ~task ~sid ~link ~kind:S.Own ~tools:None ~transcript:"" () in
   let first = session "s1" in
   S.add reg first;
   Alcotest.(check bool) "a second refused" true
@@ -11459,6 +11459,59 @@ let test_host_review_merged how () =
       on "  at the commit pushed" review_branch head);
   Eio.Promise.resolve stopper ()
 
+(* Another round submitted while an agent reviews the first (4dpmaecz): a
+   person, its other reviewer, requested changes meanwhile. Its late verdict
+   is refused; [silent], it ends its turn without one. Either way its session
+   ends there, not prompted again and not counted against round 2, whose
+   review then starts by itself. *)
+let test_host_review_late ~silent () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  ignore (ok (C.set_reviewers admin "demo" [ rev; ilias ]));
+  let a = create admin "Paint the shed" ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  let base, lines, has = fake_host ~tmp () in
+  let go = Filename.concat tmp "go" in
+  let agent_env = (("FAKE_ACP_HOLD_ROUND_1", go) :: (if silent then [ ("FAKE_ACP_SILENT_ROUND_1", "1") ] else [])) @ base.env in
+  with_control ~agent:(base.argv, agent_env) @@ fun _fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let server, _ = !last_server in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "rev-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:rev_c config stop;
+  eventually "reviewing round 1" (fun () -> has "holding round 1");
+  ignore (ok (C.review admin "demo" a ~approve:false ~round:1 ()));
+  ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+  Alcotest.(check int) "round 2" 2 (task admin a).task.round;
+  Out_channel.with_open_bin go ignore;
+  let verdicts () = List.map (fun (v : Task.verdict) -> (Handle.to_string v.reviewer, v.approve)) (task admin a).task.verdicts in
+  eventually "round 2 reviewed" (fun () -> verdicts () = [ ("rev", true) ]);
+  let index sub =
+    let rec at i = function [] -> None | l :: rest -> if contains l sub then Some i else at (i + 1) rest in
+    at 0 (lines ())
+  in
+  let late = if silent then "no verdict" else "tool review: ERROR" in
+  Alcotest.(check bool) "round 1's turn ended first" true
+    (match (index late, index "submitted for review (round 2)") with Some i, Some j -> i < j | _ -> false);
+  if not silent then Alcotest.(check bool) "  its verdict refused" true (has "round 2 is under review now");
+  Alcotest.(check bool) "  not prompted again" false (has "is still owed");
+  let said = List.filter (fun (e : Entry.t) -> Handle.equal e.author rev) (ok (C.entries admin "demo" (Entry.Task a))) in
+  Alcotest.(check (list bool)) "one verdict said, no giving up" [ true ] (List.map (fun (e : Entry.t) -> contains e.body "**Approved.**") said);
+  Alcotest.(check bool) "  not marked given up" false
+    (Hosted.Told.mem (Visit_given_up (Result.get_ok (Hosted.round_of_int 2))) (task admin a).task.hosted.told);
+  Eio.Promise.resolve stopper ()
+
 (* A reviewer whose host runs no sandboxes (e576j2md): says so on the
    task, once a round, as its host; asked again the next round. *)
 let test_local_review_note () =
@@ -11687,7 +11740,7 @@ let test_permission_live_kept () =
   in
   let link = S.make_link ~conn:"c" ~acp ~load_session:false ~resume_session:false ~mcp_mode:`None ~root:None ~confined:false in
   let reg = S.create ~log:ignore in
-  let s = S.make_session ~task:a ~sid:"s1" ~link ~kind:S.Own ~tools:None ~transcript:"" in
+  let s = S.make_session ~task:a ~sid:"s1" ~link ~kind:S.Own ~tools:None ~transcript:"" () in
   S.add reg s;
   let still_open () = still_waiting_on admin a key in
   (* Being posted: its entry not known yet. *)
@@ -16769,6 +16822,8 @@ let () =
           Alcotest.test_case "asked, then the round pushed: two sandboxes" `Quick test_host_answer_then_review;
           Alcotest.test_case "a round no host pushes: reviewed from the task" `Quick test_host_review_unpushed;
           Alcotest.test_case "a person's branch pushed by hand: reviewed with it" `Quick test_host_review_hand_pushed;
+          Alcotest.test_case "a late verdict on an earlier round (4dpmaecz)" `Quick (test_host_review_late ~silent:false);
+          Alcotest.test_case "a round submitted in a review's turn, no verdict (4dpmaecz)" `Quick (test_host_review_late ~silent:true);
           Alcotest.test_case "a review of merged work, its branch deleted (vqb3pgz0)" `Quick (test_host_review_merged `Merge_commit);
           Alcotest.test_case "a review of squashed work, its commit not found (vqb3pgz0)" `Quick (test_host_review_merged `Squash);
           Alcotest.test_case "push_wait" `Quick test_push_wait;

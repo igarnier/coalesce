@@ -1624,6 +1624,7 @@ let test_malformed_bodies () =
       ("assign a bad handle", `POST, [ "projects"; "demo"; "tasks"; ts; "assign" ], {|{"owner":"Bad Handle"}|});
       ("move to a number", `POST, [ "projects"; "demo"; "tasks"; ts; "move" ], {|{"parent":5}|});
       ("review without a verdict", `POST, [ "projects"; "demo"; "tasks"; ts; "review" ], {|{}|});
+      ("review on a round that is no number", `POST, [ "projects"; "demo"; "tasks"; ts; "review" ], {|{"verdict":"approve","round":"1"}|});
       ("a lease without its holder", `DELETE, [ "principals"; "ilias"; "lease" ], {|{}|});
     ]
 

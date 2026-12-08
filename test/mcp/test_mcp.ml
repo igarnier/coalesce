@@ -214,7 +214,7 @@ let create c ?parent ?owner title =
 let test_bundle_bounds () =
   with_server @@ fun ~admin ~bob:bob_c ->
   let a = create admin "Long work" ~owner:bob in
-  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some a; on_event = ignore } in
+  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some a; round = None; on_event = ignore } in
   let server = Tools.server cfg in
   let context args =
     let r = (List.find (fun (t : Mcp.tool) -> t.name = "context") (Mcp.tools server)).call (Yojson.Safe.from_string args) in
@@ -258,7 +258,7 @@ let test_tool_access () =
   with_server @@ fun ~admin ~bob:bob_c ->
   let root = create admin "Build the shed" ~owner:bob in
   let outside = create admin "Mow the lawn" ~owner:bob in
-  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; on_event = ignore } in
+  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; round = None; on_event = ignore } in
   let surface = List.concat (Operations.offered (Tools.surface cfg)) in
   let writes = List.filter_map (fun t -> if Tools.Tool.access t = `Writes then Some (Tools.Tool.name t) else None) surface in
   Alcotest.(check bool) "writes declared" true (List.length writes >= 15);
@@ -306,7 +306,7 @@ let test_more_tools () =
   with_server @@ fun ~admin ~bob:bob_c ->
   let root = create admin "Build the shed" ~owner:bob in
   let outside = create admin "Mow the lawn" in
-  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; on_event = ignore } in
+  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; round = None; on_event = ignore } in
   Alcotest.(check (list string)) "the surface is consistent" [] (Operations.check (Tools.surface cfg));
   let server = Tools.server cfg in
   let call name args = (List.find (fun (t : Mcp.tool) -> t.name = name) (Mcp.tools server)).call (Yojson.Safe.from_string args) in
@@ -410,14 +410,42 @@ let test_more_tools () =
   Alcotest.(check bool) "said on it" true
     (List.exists (fun (e : Entry.t) -> contains e.body "**Approved.**" && contains e.body "Even coat.")
        (ok (C.entries admin "demo" (Entry.Task fence))));
-  expect_error "review" (Printf.sprintf {|{"task":"%s","verdict":"approve"}|} (s door)) "not a reviewer"
+  expect_error "review" (Printf.sprintf {|{"task":"%s","verdict":"approve"}|} (s door)) "not a reviewer";
+  (* A review's session (4dpmaecz): its round goes with its verdict on its own
+     task, refused once another is under review, nothing written; on another
+     task, none goes. *)
+  let submitted title =
+    let t = create admin title in
+    ignore (ok (C.edit_task admin "demo" t { Op.empty_patch with reviewers = Some (Handle.Set.singleton bob) }));
+    ignore (ok (C.claim admin "demo" t ~steal:false));
+    ignore (ok (C.complete admin "demo" t ~force:false ()));
+    t
+  in
+  let gate = submitted "Paint the gate" and wall = submitted "Paint the wall" in
+  let approve round t =
+    let server = Tools.server ~mode:`Review { cfg with scope = Some gate; round = Some round } in
+    (List.find (fun (t : Mcp.tool) -> t.name = "review") (Mcp.tools server)).call
+      (Yojson.Safe.from_string (Printf.sprintf {|{"task":"%s","verdict":"approve","body":"Even."}|} (s t)))
+  in
+  ignore (ok (C.start admin "demo" gate));
+  ignore (ok (C.complete admin "demo" gate ~force:false ()));
+  let said () = List.length (ok (C.entries admin "demo" (Entry.Task gate))) in
+  let before = said () in
+  let r = approve 1 gate in
+  Alcotest.(check bool) ("a late verdict: refused: " ^ r.text) true
+    (r.is_error && contains r.text "round 2 is under review now" && contains r.text "end your turn");
+  Alcotest.(check (pair int int)) "  no verdict, no message" (0, before) (List.length (view gate).task.verdicts, said ());
+  let r = approve 7 wall in
+  Alcotest.(check bool) ("another task: no round sent: " ^ r.text) false r.is_error;
+  Alcotest.(check bool) "its round: taken" false (approve 2 gate).is_error;
+  Alcotest.(check string) "  done" "done" (Eff.to_string (view gate).effective_status)
 
 let test_tools () =
   with_server @@ fun ~admin ~bob:bob_c ->
   let root = create admin "Paint the house" ~owner:bob in
   let outside = create admin "Mow the lawn" in
   let events = ref [] in
-  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; on_event = (fun e -> events := e :: !events) } in
+  let cfg = { Tools.client = bob_c; project = "demo"; scope = Some root; round = None; on_event = (fun e -> events := e :: !events) } in
   let server = Tools.server cfg in
   let call name args =
     let tool = List.find (fun (t : Mcp.tool) -> t.name = name) (Mcp.tools server) in

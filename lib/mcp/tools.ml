@@ -19,6 +19,9 @@ type config = {
   client : C.t;
   project : string;
   scope : Id.t option;  (** the subtree the agent works on; [None]: the whole project *)
+  round : int option;
+      (** a review's session: the round of [scope] it reviews, sent with its
+          verdict there (4dpmaecz); the agent does not say it *)
   on_event : event -> unit;
 }
 
@@ -596,7 +599,12 @@ let surface ?limits cfg : Tool.t list Operations.offer Operations.t =
           | "request_changes" -> false
           | v -> refuse "verdict: approve or request_changes, not %s" v
         in
-        ignore (api "review" (C.review cfg.client p t ~approve ?body:(str_opt args "body") ()));
+        (* The session's round is its own task's, no other's. *)
+        let round = match cfg.scope with Some s when Id.equal s t -> cfg.round | Some _ | None -> None in
+        (match C.review cfg.client p t ~approve ?round ?body:(str_opt args "body") () with
+        | Error (C.Api { details; _ } as e) when round <> None && List.assoc_opt "field" details = Some (`String "round") ->
+            refuse "review: %s. The new round is reviewed in another session: end your turn" (Format.asprintf "%a" C.pp_error e)
+        | r -> ignore (api "review" r));
         cfg.on_event (Reviewed { task = t; approve; body = Option.value (str_opt args "body") ~default:"" });
         (ok_program "%s %s." (link cfg t) (if approve then "is approved by you" else "goes back to its owner with your changes")))
   in

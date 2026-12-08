@@ -51,6 +51,9 @@ type t = {
   busy : bool;  (** a write is in flight *)
   error : string option;  (** of the last write *)
   reason : (reasoned * string) option;  (** the reason prompt, when open *)
+  reason_round : int option;
+      (** the round shown when it was opened: changes are requested on that
+          one, whatever was loaded since (4dpmaecz) *)
   assign : assign option;  (** the assign prompt, when open *)
   composer : string;
   composer_kind : string;
@@ -146,6 +149,7 @@ let init ~project id =
       busy = false;
       error = None;
       reason = None;
+      reason_round = None;
       assign = None;
       composer = "";
       composer_kind = "message";
@@ -334,6 +338,9 @@ let patch_of_form (t : Task.t) (f : form) : (Op.patch, string) result =
    prompt says so, and the request sets [steal] (SPEC §4, O6). *)
 let in_progress_leaf (v : V1.Task_view.t) = v.leaf && (Task.status v.task) = Task.In_progress
 
+let shown_round m = Option.map (fun (c : V1.Context.t) -> c.task.task.round) m.ctx
+let with_round round fields = fields @ match round with Some r -> [ ("round", `Int r) ] | None -> []
+
 let action_request m (a : action) =
   let p = m.project and id = m.id in
   match a with
@@ -345,7 +352,7 @@ let action_request m (a : action) =
   | Done -> ("done", Api.action p id "complete" [ ("force", `Bool false) ])
   | Submit -> ("submit for review", Api.action p id "complete" [ ("force", `Bool false) ])
   | Withdraw -> ("withdraw from review", Api.action p id "start" [])
-  | Approve -> ("approve", Api.action p id "review" [ ("verdict", `String "approve") ])
+  | Approve -> ("approve", Api.action p id "review" (with_round (shown_round m) [ ("verdict", `String "approve") ]))
 
 let reasoned_request m r reason =
   let p = m.project and id = m.id in
@@ -354,7 +361,8 @@ let reasoned_request m r reason =
   | Cancel -> ("cancel", Api.action p id "cancel" [ ("reason", `String reason) ])
   | Force_done -> ("done", Api.action p id "complete" [ ("force", `Bool true); ("reason", `String reason) ])
   | Request_changes ->
-      ("request changes", Api.action p id "review" [ ("verdict", `String "request_changes"); ("body", `String reason) ])
+      ( "request changes",
+        Api.action p id "review" (with_round m.reason_round [ ("verdict", `String "request_changes"); ("body", `String reason) ]) )
 
 let write m (what, req) =
   ({ m with busy = true; error = None }, [ Api.Http (req, fun r -> Written (what, Api.decode V1.Write_result.of_json r)) ])
@@ -463,15 +471,15 @@ let update m = function
           | Ok patch -> write m ("edit", Api.patch ~etag:c.task.etag m.project m.id patch))
       | _ -> (m, []))
   | Act a -> write m (action_request m a)
-  | Ask_reason r -> ({ m with reason = Some (r, ""); error = None }, [])
+  | Ask_reason r -> ({ m with reason = Some (r, ""); reason_round = shown_round m; error = None }, [])
   | Reason_input s -> ({ m with reason = Option.map (fun (r, _) -> (r, s)) m.reason }, [])
   | Reason_cancel -> ({ m with reason = None }, [])
+  (* One in flight: not sent twice (the prompt stays open until it is done). *)
+  | Reason_confirm when m.busy -> (m, [])
   | Reason_confirm -> (
       match m.reason with
       | Some (_, s) when String.trim s = "" -> ({ m with error = Some "A reason is required." }, [])
-      | Some (r, s) ->
-          let m, cmds = write m (reasoned_request m r (String.trim s)) in
-          ({ m with reason = None }, cmds)
+      | Some (r, s) -> write m (reasoned_request m r (String.trim s))
       | None -> (m, []))
   | Ask_assign ->
       ( { m with assign = Some { candidates = None; pick = "" }; reason = None; error = None },
@@ -514,7 +522,10 @@ let update m = function
         | c, _ -> c
       in
       let form, form_conflicts = if what = "edit" then (None, []) else (m.form, m.form_conflicts) in
-      ({ m with ctx; busy = false; form; form_conflicts }, [ refetch m ])
+      (* The reason prompt closes once its write is done: refused, what was
+         typed is still there (4dpmaecz). *)
+      let reason = match m.reason with Some (r, _) when fst (reasoned_request m r "") = what -> None | r -> r in
+      ({ m with ctx; busy = false; form; form_conflicts; reason }, [ refetch m ])
   | Written (what, Error e) ->
       let error = Printf.sprintf "Cannot %s: %s" what (Api.describe e) in
       (* 412: someone changed the task meanwhile. Show the current version and

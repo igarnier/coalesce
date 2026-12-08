@@ -63,7 +63,7 @@ let kind_of t task : Sessions.kind =
    (hyvyfy85); past it, refused with an error, at once. *)
 let max_tool_calls = 8
 
-let toolset ~kind t task =
+let toolset ?round ~kind t task =
   let module Tools = Coalesce_mcp.Tools in
   let log = t.ctx.base.log in
   let on_event = function
@@ -75,28 +75,28 @@ let toolset ~kind t task =
   in
   Tools.server ~mode:(Sessions.mode_of_kind kind) ~max_in_flight:max_tool_calls
     ~limits:(limits t task)
-    { Tools.client = t.ctx.base.client; project = t.ctx.base.project; scope = Some task; on_event }
+    { Tools.client = t.ctx.base.client; project = t.ctx.base.project; scope = Some task; round; on_event }
 
 (* Over ACP, under the fixed serverId coalesce:<task>, registered before
    the agent is even reached: a relay replays the agent's unanswered tool
    calls as soon as a host attaches. *)
-let register ~kind t task = Host_tools.register t.servers task (toolset ~kind t task)
+let register ?round ~kind t task = Host_tools.register t.servers task (toolset ?round ~kind t task)
 let registered t task = Host_tools.registered t.servers task
 
 (* The declarations of that server for session/new, /load and /resume: an
    "acp" server (MCP over ACP) or one at a secret local URL. *)
-let declare ~kind t (link : Sessions.link) task : Yojson.Safe.t list * Sessions.tools option =
+let declare ?round ~kind t (link : Sessions.link) task : Yojson.Safe.t list * Sessions.tools option =
   match link.mcp_mode with
   | `None -> ([], None)
   | `Acp ->
-      register ~kind t task;
+      register ?round ~kind t task;
       let name = "coalesce_" ^ Secret.hex 8 in
       ( [ `Assoc [ ("type", `String "acp"); ("name", `String name); ("serverId", `String (Host_tools.server_id task)) ] ],
         Option.map (fun m -> (name, m)) (Host_tools.registered t.servers task) )
   | `Http base ->
       let secret = Secret.hex 32 in
       let name = "coalesce_" ^ Secret.hex 8 in
-      let server = toolset ~kind t task in
+      let server = toolset ?round ~kind t task in
       Host_tools.register_secret t.servers secret server;
       ( [
           `Assoc
@@ -106,8 +106,8 @@ let declare ~kind t (link : Sessions.link) task : Yojson.Safe.t list * Sessions.
         ],
         Some (name, server) )
 
-let open_session ~kind t (link : Sessions.link) task ~cwd =
-  let mcp_servers, tools = declare ~kind t link task in
+let open_session ?round ~kind t (link : Sessions.link) task ~cwd =
+  let mcp_servers, tools = declare ?round ~kind t link task in
   match Acp.new_session ~mcp_servers link.acp ~cwd with
   | exception e -> Error (failed t task "session/new" e)
   | sid ->

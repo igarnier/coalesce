@@ -137,8 +137,9 @@ val claim : ?etag:string -> t -> string -> Id.t -> steal:bool -> (Write_result.t
 val complete :
   ?etag:string -> t -> string -> Id.t -> force:bool -> ?reason:string -> unit -> (Write_result.t, error) result
 
-(** A reviewer's verdict on a task in review (O13), with what to say. *)
-val review : t -> string -> Id.t -> approve:bool -> ?body:string -> unit -> (Write_result.t, error) result
+(** A reviewer's verdict on a task in review (O13), with what to say.
+    [round]: the round it is on; refused if another is under review. *)
+val review : t -> string -> Id.t -> approve:bool -> ?round:int -> ?body:string -> unit -> (Write_result.t, error) result
 
 val reopen : ?etag:string -> t -> string -> Id.t -> reason:string -> (Write_result.t, error) result
 val cancel : ?etag:string -> t -> string -> Id.t -> reason:string -> (Write_result.t, error) result

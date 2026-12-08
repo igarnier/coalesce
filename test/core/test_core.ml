@@ -251,7 +251,7 @@ let test_ownership () =
 let test_review () =
   let reviewers l = Op.Edit { task = id "a"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.of_list l) } } in
   let complete = Op.Complete { task = id "a"; force = false; reason = None } in
-  let review ?(approve = true) () = Op.Review { task = id "a"; approve } in
+  let review ?(approve = true) () = Op.Review { task = id "a"; approve; round = None } in
   let st = build [ create ~owner:agent "a"; reviewers [ ilias; bob ] ] in
   let st = apply ~actor:agent st (Op.Start (id "a")) in
   (* Not in review: no verdict. *)
@@ -275,6 +275,17 @@ let test_review () =
   let again = apply ~actor:agent back complete in
   Alcotest.(check int) "round 2" 2 (State.get again (id "a")).round;
   Alcotest.(check int) "verdicts cleared" 0 (List.length (State.get again (id "a")).verdicts);
+  (* On a round (4dpmaecz): this one's, taken; another's, refused, approved or
+     not. *)
+  let on round approve = Op.Review { task = id "a"; approve; round = Some round } in
+  Alcotest.(check int) "on this round: taken" 1 (List.length (State.get (apply ~actor:ilias again (on 2 true)) (id "a")).verdicts);
+  check_status (apply ~actor:ilias again (on 2 false)) "a" In_progress;
+  List.iter
+    (fun (round, approve) ->
+      match expect_error ~actor:ilias again (on round approve) with
+      | Op.Precondition { field = Some "round"; _ } -> ()
+      | e -> Alcotest.failf "wrong error: %a" Op.pp_error e)
+    [ (1, true); (1, false); (3, true) ];
   (* Both approve: done. *)
   let done_ = apply ~actor:bob (apply ~actor:ilias again (review ())) (review ()) in
   check_status done_ "a" Done;
@@ -299,7 +310,7 @@ let test_review () =
   let st = apply ~actor:agent st (Op.Complete { task = id "f"; force = true; reason = Some "p is late" }) in
   check_status st "f" In_review;
   let st = apply st (Op.Complete { task = id "p"; force = false; reason = None }) in
-  let st = apply ~actor:ilias st (Op.Review { task = id "f"; approve = true }) in
+  let st = apply ~actor:ilias st (Op.Review { task = id "f"; approve = true; round = None }) in
   let st = apply ~actor:agent st (Op.Complete { task = id "f"; force = false; reason = None }) in
   check_status st "f" Done;
   Alcotest.(check (option string)) "the submission's reason kept" (Some "p is late") (Task.close_reason (State.get st (id "f")));
@@ -334,7 +345,7 @@ let test_review_rules () =
     Op.Edit { task = id name; patch = { Op.empty_patch with reviewers = Some (Handle.Set.of_list l) } }
   in
   let complete ?(force = false) ?reason name = Op.Complete { task = id name; force; reason } in
-  let review ?(approve = true) name = Op.Review { task = id name; approve } in
+  let review ?(approve = true) name = Op.Review { task = id name; approve; round = None } in
   (* §1.2: the owner listed among its reviewers is not counted. *)
   let st = build [ create ~owner:ilias "a"; reviewers "a" [ ilias; bob ]; create ~owner:ilias "b"; reviewers "b" [ ilias ] ] in
   let st = apply st (complete "a") in
@@ -445,7 +456,7 @@ let test_leave () =
   (* A reviewer leaving a task the others approved: done. *)
   let st = build [ create ~owner:agent "v"; reviewers "v" [ ilias; bob ] ] in
   let st = apply ~actor:agent st (complete "v") in
-  let st = apply ~actor:ilias st (Op.Review { task = id "v"; approve = true }) in
+  let st = apply ~actor:ilias st (Op.Review { task = id "v"; approve = true; round = None }) in
   (match leave st bob with
   | Ok (st', _) -> check_status st' "v" Done
   | Error _ -> Alcotest.fail "a reviewer's leaving refused");
@@ -454,7 +465,7 @@ let test_leave () =
      any operation, and said. *)
   let st = build [ create ~owner:agent "w"; reviewers "w" [ ilias; bob ] ] in
   let st = apply ~actor:agent st (complete "w") in
-  let st = apply ~actor:ilias st (Op.Review { task = id "w"; approve = true }) in
+  let st = apply ~actor:ilias st (Op.Review { task = id "w"; approve = true; round = None }) in
   let w = State.get st (id "w") in
   let st = State.add st { w with waiting = Some { Task.on = Handle.Set.singleton agent; by = ilias; since = now; entry = test_key 1; turn = Task.On; choices = [] } } in
   (match leave st bob with
@@ -909,7 +920,7 @@ let test_op_host () =
      is host configuration the server can't see). Its owner changed after
      the pull request was recorded: host.pr dropped, so the next approval
      completes it. *)
-  let approve st t = match Op.apply (ctx ~actor:ilias ()) st (Op.Review { task = id t; approve = true }) with Ok (st, _) -> st | Error e -> Alcotest.failf "approve: %a" Op.pp_error e in
+  let approve st t = match Op.apply (ctx ~actor:ilias ()) st (Op.Review { task = id t; approve = true; round = None }) with Ok (st, _) -> st | Error e -> Alcotest.failf "approve: %a" Op.pp_error e in
   let submit actor st t = match Op.apply (ctx ~actor ()) st (Op.Complete { task = id t; force = false; reason = None }) with Ok (st, _) -> st | Error e -> Alcotest.failf "complete: %a" Op.pp_error e in
   let stm = build [ create ~owner:agent "m"; Op.Edit { task = id "m"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton ilias) } } ] in
   let stm = submit agent stm "m" in
@@ -1510,7 +1521,7 @@ let test_events_review_changed () =
   let _, evs = step st (edit ~description:(Some "In review.  \n") ()) in
   Alcotest.(check (list string)) "the same text again: nobody" [] (recipients_of "review_task_changed" evs);
   (* Changes requested (back in progress, its round submitted): still. *)
-  let st = apply ~actor:bob st (Op.Review { task = id "a"; approve = false }) in
+  let st = apply ~actor:bob st (Op.Review { task = id "a"; approve = false; round = None }) in
   let _, evs = step ~actor:agent st (edit ~description:(Some "After changes requested.") ()) in
   Alcotest.(check (list string)) "after a round: its reviewers" [ "bob"; "ilias" ] (recipients_of "review_task_changed" evs)
 

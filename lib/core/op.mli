@@ -100,8 +100,9 @@ type t =
   | Complete of { task : Id.t; force : bool; reason : string option }
       (** With reviewers, submits it for review (In_review), or, once they
           all approved, completes it. *)
-  | Review of { task : Id.t; approve : bool }
-      (** O13: a reviewer's verdict on a task in review. *)
+  | Review of { task : Id.t; approve : bool; round : int option }
+      (** O13: a reviewer's verdict on a task in review. [round]: the one it
+          is on, if said; refused if another is under review (4dpmaecz). *)
   | Reopen of { task : Id.t; reason : string }
   | Cancel of { task : Id.t; reason : string }
   | Delete of Id.t

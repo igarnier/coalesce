@@ -234,7 +234,7 @@ let start_review_session t task ~acks =
               lead = Not_led;
             }
           in
-          match Runner.open_and_register ~kind:Review t.runner link task ~cwd ~transcript:"" ~first:(Some first) with
+          match Runner.open_and_register ~round:v.task.round ~kind:Review t.runner link task ~cwd ~transcript:"" ~first:(Some first) with
           (* Gone: asked again on the next look, as without an agent. *)
           | Error (Gone | Refused) -> Runner.ack t.runner acks
           | Ok _ -> Visit_end.started t.visit_end o))

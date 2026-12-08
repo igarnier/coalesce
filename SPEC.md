@@ -271,7 +271,9 @@ A task with `reviewers` is done only once they all approve its work:
   the task shows on their Waiting page until they give a verdict.
 - **Verdicts** (O13): a reviewer approves, or requests changes, which sends
   the task back to `in_progress`, to its owner. Each verdict comes with a
-  `message` saying it (and why), which notifies the owner.
+  `message` saying it (and why), which notifies the owner. It may say its
+  round (4dpmaecz): if another is under review, it is refused, as it is not
+  about what was submitted since.
 - **Done** once every reviewer's latest verdict in the round approves. A task
   with a pull request (field `host.pr`, §10.4) then waits for its merge: its
   owner (the agent host) completes it once merged (O7 from `in_review` with
@@ -379,7 +381,7 @@ Mutating operations accept an optional `if_match` etag (§8.3).
 | **O5c release**(id) | Leaf, status `in_progress`. Actor is the owner. | Back to `todo`; the owner stays. For giving up work, so that the task returns to its owner's ready tasks. To hand it to someone else, assign it instead (O6). |
 | **O6 assign**(id, handle, steal?) / **take**(id, steal?) | `eff(id)` is not terminal. `handle` is a project member. If the task is an `in_progress` leaf owned by someone other than the actor, `steal` is required. | `owner := handle`. An owner change withdraws a task in review (its verdicts cleared) and drops its `host.` fields and the owner-bound parts of the host's value (§3.1). `take` is `assign` to the actor itself. |
 | **O7 complete**(id, force?, reason?) | Leaf, not terminal. Actor is the owner. Must be **ready**, unless `force` (or forced when submitted). `force` requires `reason`. `in_review` only once every reviewer approves. | Without reviewers, or `in_review` with every reviewer approving: becomes `done`, sets `closed_*`; with `force`, records the unsatisfied prerequisites in `forced_over` and the reason. A reason given with nothing to force past is kept as the `close_reason` all the same (7qc1qcd7: it was dropped); a blank one is absent (§9.2). Otherwise (reviewers): submits it, becoming `in_review` (*Review*, §3.2), a forced submission keeping both, a reason given at the submission standing unless the completion gives one. A forced submission whose prerequisites are all done by its completion forces past nothing (`forced_over` empty) and keeps its reason as the `close_reason`. |
-| **O13 review**(id, approve) | Leaf, status `in_review`. Actor is one of its `reviewers`, not its owner. | Records the actor's verdict for the round (replacing an earlier one). A request for changes makes it `in_progress`; the last approval makes it `done`, unless it has a `host.pr` field. |
+| **O13 review**(id, approve, round?) | Leaf, status `in_review`. Actor is one of its `reviewers`, not its owner. `round`, if given, is the task's. | Records the actor's verdict for the round (replacing an earlier one). A request for changes makes it `in_progress`; the last approval makes it `done`, unless it has a `host.pr` field. |
 | **O8 reopen**(id, reason) | Leaf, status `done`. | Becomes `todo`. Clears `closed_*`, `forced_over` and `close_reason`; the reason is recorded in the commit message, shown on the timeline with its revision (§8, *Timeline item*). Like any exit from done, it drops the agent host's export state, the task's and that of its ancestors no longer done (§9.2). Dependents are notified (§6) but not reopened. Their completion may now raise W2. |
 | **O9 cancel**(id, reason) | `eff(id)` is not terminal. | X and every non-terminal descendant are stored `cancelled`, with `closed_*` and `close_reason`. Descendants also get `cancelled_via = X`. `done` descendants are left unchanged. Cancellation spreads down the hierarchy only, never along dependency edges. It can be undone only with `revert` (§8.5, not implemented yet: until then, not at all). |
 | **O10 delete**(id) | Leaf. No task lists it in `depends_on`. | Removes the task's directory. Meant for tasks created by mistake; use `cancel` for anything else. Git history keeps the content. |
@@ -1215,7 +1217,7 @@ page, served from the same origin (*Web UI* below):
 | `POST /api/v1/projects/{p}/tasks/{id}/complete` | member | `{force, reason}` | write result (O7) |
 | `POST /api/v1/projects/{p}/tasks/{id}/reopen` | member | `{reason}` | write result (O8) |
 | `POST /api/v1/projects/{p}/tasks/{id}/cancel` | member | `{reason}` | write result (O9) |
-| `POST /api/v1/projects/{p}/tasks/{id}/review` | member (a reviewer) | `{verdict: approve\|request_changes, body?}` | write result (O13); then posts the verdict's message |
+| `POST /api/v1/projects/{p}/tasks/{id}/review` | member (a reviewer) | `{verdict: approve\|request_changes, body?, round?}` | write result (O13); then posts the verdict's message. `round`: the one the verdict is on; another under review: `409`, `reason: precondition`, `field: round`, and nothing is written. The web UI sends the one it showed |
 | `POST /api/v1/projects/{p}/tasks/{id}/hosted` | an agent, through its host's marked client (`X-Coalesce-Via: host`) | `{updates: [{op, …}]}`: `set_work` (`expected`, `next`: each a work as in the task's `hosted`), `turn` (`expected`, absent for no mark), `occupants` (`turn`, `occupants`: task ids), `compared`, `collecting`, `resetting`, `collected`, `not_collected` (`turn`), `add_told`, `remove_told` (`key`), `set_session` (`session`, absent to clear), `set_pin` (`expected`, the pin as read, absent for none; `pin`, absent to clear), `set_verdict` (`round`, `verdict`) | write result (O14). No `If-Match`: the updates' compare-and-sets are its guard (one sent is `400`); a stale one is `409`, `reason: stale`. The task's representation shows the value as `hosted`, read-only, absent when empty. |
 | `POST /api/v1/projects/{p}/tasks/{id}/give_up`, `…/lift` | a person: the one behind the task (its owner, or an agent's sponsor), or a project admin | give_up: `{reason}`; lift: `{}` | write result (O15, O16); an agent, or another person who is not an admin: `403` |
 | `GET /api/v1/projects/{p}/tasks/{id}/context` | viewer | query: `inline` (inline text artifacts ≤ 64 KiB); `limit` (1 to 1000), `max_bytes` (1 KiB to 16 MiB of text) and `before` (a cursor): a page of the timeline, as below; `pinned`: the latest handoff, decision and open question's entry when older than the page; `bounded`: the agents' bundle, every section bounded (§5.3; the page's defaults 100 items and 192 KiB, and `pinned`) | context bundle (§5.3): `{task, ancestors: [Task], ancestors_total, ancestors_described, prerequisites: [Task], prerequisites_total, dependents: [Task], dependents_total, children: [Task], children_total, timeline: [Timeline item], timeline_total, timeline_earlier?, timeline_pinned?, artifacts: [{path, content?}], artifacts_total}`; each `*_total`: how many there are (more than given with `bounded`); `ancestors_described`: the nearest ones given with their description; `timeline_earlier`: when items come before those given, the cursor to pass as `before` for the page before them. With `bounded`, the agents' bundle in its own shape (vebfwbj9): `{task: {id, title, owner, effective_status, readiness?, leaf, priority, description, acceptance?, waiting?}, ancestors: [Line with description?], ancestors_total, prerequisites: [Line], …_total, timeline…, artifacts…}`, a Line being `{id, title, owner, effective_status, readiness?, leaf, priority}`; what it leaves out is absent (§5.3), and a bundle that cannot fit 1 MiB is a 500 `bundle_too_large` |
@@ -1376,7 +1378,7 @@ coalesce task move T (--parent T | --root)
 coalesce task take T [--steal] | assign T HANDLE [--steal] | start T | release T
 coalesce task claim T [--steal]                            # take and start in one operation (O5b)
 coalesce task done T [--force --reason R] | reopen T --reason R | cancel T --reason R | delete T
-coalesce task review T --approve|--request-changes [--body TEXT]
+coalesce task review T --approve|--request-changes [--round N] [--body TEXT]
 coalesce dep add DEPENDENT PREREQ | dep rm DEPENDENT PREREQ
 coalesce ready [--owner H | --all]                         # ready leaves, yours by default
 coalesce waiting [--for H] [--all-projects]                # open questions whose turn is yours (§5.1)
@@ -3175,7 +3177,12 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     task, in a note marked as its host's, once a round (the visits'
     give-up and its bound), and is asked again the next round. Its session is not recorded
     on the task, which is someone else's, nor is the sandbox's state. It
-    closes once the verdict is given. If a turn ends without it, the
+    closes once the verdict is given. It is of one round (4dpmaecz): its
+    verdict is sent with the round it was started for, so one that comes
+    after another round was submitted is refused; and a turn that ends then
+    ends the session, counting no turn of the new round, whose review starts
+    by itself. (A turn left running, by an earlier run or on an earlier link,
+    has no round known: its verdict is sent without one.) If a turn ends without it, the
     session is prompted once more; if the next turn ends without it too,
     the host ends the session and says so on the task in a note, and the
     agent is not asked again until the next round. The note is said once a
@@ -3502,7 +3509,7 @@ Which era a transport serves:
   | `claim` | `task?` | takes the task and starts it (O5b claim: it becomes the caller's, in progress), in the toolset's scope; a task with subtasks, which has no status of its own, is taken (O6) instead, the answer saying to claim a subtask |
   | `create_task` | `title`, `description`, `acceptance?`, `depends_on?`, `parent?` | creates a task owned by the caller: at the project's root without `parent`, which only a toolset with no task of its own allows (`coalesce mcp` without `--task`); with one, only in its subtree |
   | `complete` | `task?`, `force?`, `reason?` | O7: with reviewers, submits it for review (§3.2) |
-  | `review` | `task`, `verdict` (approve, request_changes), `body?` | O13, on any task the caller reviews (not confined to the scope) |
+  | `review` | `task`, `verdict` (approve, request_changes), `body?` | O13, on any task the caller reviews (not confined to the scope). In a review's session, the host sends its round with a verdict on its own task (§10.4, Reviews) |
   | `edit` | `task?`, `title?`, `description?`, `acceptance?`, `priority?`, `labels?`, `due?`, `links?` (`REL:TARGET`), `set_fields?` (`KEY=VALUE`), `unset_fields?`, `watchers?` | O2 |
   | `move` | `task`, `parent` | O3, both in the toolset's scope; not the scope task itself |
   | `release` | `task?` | O5c: gives the task back (todo) |

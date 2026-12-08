@@ -272,7 +272,8 @@ let after_turn t s what f =
    failed; the agent went; or a turn left running, whose end
    came now: [`Earlier]): out of the turn, the saved prompt cleared, the
    transcript saved, the work exported; then whether the session is done.
-   Its own task: once done (integrated). A visit: once nothing is owed;
+   Its own task: once done (integrated). A visit: once nothing is owed, or
+   the verdict owed is another round's than its own;
    else, after a turn the agent ended, one more prompt then the end (the
    bound, Visit_end); after a turn that failed, or one left running, the
    visit ends uncounted and the follow loop starts it again (each capped
@@ -302,6 +303,10 @@ let turn_over t s outcome =
       | Review | Answer -> (
           match (Visits.owed ~me:t.ctx.base.me s.kind v, outcome) with
           | None, _ -> true
+          (* Another round submitted during its turn (4dpmaecz): what is owed
+             now is not this session's to give, and counts no turn. The follow
+             loop starts that round's. *)
+          | Some (Verdict { round; _ }), `Ended when s.round <> None && s.round <> Some round -> true
           | Some o, `Ended -> (
               match Visit_end.unfinished t.ctx.visit_end v o with
               | `Prompt text ->
@@ -828,8 +833,8 @@ let apply_model t s =
 
 (* Register a session and start its fiber; [transcript] continues an
    earlier one. *)
-let register ~kind ?tools t link task sid ~transcript ~first =
-  let s = Sessions.make_session ~task ~sid ~link ~kind ~tools ~transcript in
+let register ?round ~kind ?tools t link task sid ~transcript ~first =
+  let s = Sessions.make_session ?round ~task ~sid ~link ~kind ~tools ~transcript () in
   (* Never while the local sweep integrates its task (vaz0thbc). *)
   let earlier =
     (t.ctx.agents ()).exclusive.run task (fun () ->
@@ -881,7 +886,7 @@ let register ~kind ?tools t link task sid ~transcript ~first =
 
 (* A new session of [kind], with that kind's tools, registered: one step,
    so that kind and tools cannot disagree. *)
-let open_and_register ~kind t link task ~cwd ~transcript ~first =
+let open_and_register ?round ~kind t link task ~cwd ~transcript ~first =
   (* Refused before anything is opened with the agent (Sessions.add would
      refuse the registration after). *)
   if Sessions.mem t.ctx.sessions task then raise (Sessions.Already_registered task);
@@ -891,8 +896,8 @@ let open_and_register ~kind t link task ~cwd ~transcript ~first =
          into it, so a question of ours still open on the task is closed,
          before anything is asked or prompted (5cwtj0p0). *)
       Permissions.close_if_ours t.ctx.base ~sessions:t.ctx.sessions task ~why:"a new session started on the task, which the earlier request cannot reach";
-      register ~kind ?tools t link task sid ~transcript ~first)
-    (Session_open.open_session ~kind t.ctx.opening link task ~cwd)
+      register ?round ~kind ?tools t link task sid ~transcript ~first)
+    (Session_open.open_session ?round ~kind t.ctx.opening link task ~cwd)
 
 
 (* ---------- The turns left running ---------- *)

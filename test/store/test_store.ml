@@ -322,7 +322,7 @@ let test_leave_closes () =
   let _ = create store "aaaaaaaa" "A" in
   let _ = review [ bob; carol ] "aaaaaaaa" in
   let _ = apply store (Op.Complete { task = id "aaaaaaaa"; force = false; reason = None }) in
-  let _ = apply ~actor:carol store (Op.Review { task = id "aaaaaaaa"; approve = true }) in
+  let _ = apply ~actor:carol store (Op.Review { task = id "aaaaaaaa"; approve = true; round = None }) in
   let _ = ok (Store.post store ~actor:ilias ~now (Entry.Task (id "aaaaaaaa")) Question "@carol which colour?") in
   (* Done by another than the asker (an admin's removal): an actor's own
      doing is not told to it. *)
@@ -338,7 +338,7 @@ let test_leave_closes () =
   let _ = create store "bbbbbbbb" "B" in
   let _ = review [ bob; carol ] "bbbbbbbb" in
   let _ = apply store (Op.Complete { task = id "bbbbbbbb"; force = false; reason = None }) in
-  let _ = apply ~actor:carol store (Op.Review { task = id "bbbbbbbb"; approve = true }) in
+  let _ = apply ~actor:carol store (Op.Review { task = id "bbbbbbbb"; approve = true; round = None }) in
   let _ = ok (Store.post store ~actor:bob ~now (Entry.Task (id "bbbbbbbb")) Question "@carol ready?") in
   let _, r = ok (Store.leave store ~ctx:(ctx ~actor:admin ()) bob) in
   let b = State.get (Store.snapshot store).state (id "bbbbbbbb") in
@@ -934,11 +934,11 @@ let test_one_revision () =
   let git = store_git store in
   let count () = int_of_string (String.trim (snd (match Git.For_tests.run git [ "--git-dir=" ^ (Git.git_dir git); "rev-list"; "--count"; "HEAD" ] with _, o, _ -> ((), o)))) in
   let before = count () in
-  (match Store.apply store ~ctx:(ctx ()) ~say:"bad \xff" (Op.Review { task = id "aaaaaaaa"; approve = true }) with
+  (match Store.apply store ~ctx:(ctx ()) ~say:"bad \xff" (Op.Review { task = id "aaaaaaaa"; approve = true; round = None }) with
   | Error (Store.Bad_request _) -> ()
   | _ -> Alcotest.fail "a verdict's message, not valid UTF-8, accepted");
   Alcotest.(check int) "nothing written" before (count ());
-  let _ = ok (Store.apply store ~ctx:(ctx ()) ~say:"**Approved.**" (Op.Review { task = id "aaaaaaaa"; approve = true })) in
+  let _ = ok (Store.apply store ~ctx:(ctx ()) ~say:"**Approved.**" (Op.Review { task = id "aaaaaaaa"; approve = true; round = None })) in
   Alcotest.(check int) "the verdict and its message: one revision" (before + 1) (count ());
   Alcotest.(check bool) "the message there" true
     (List.exists (fun (l : Entry.logged) -> l.entry.body = "**Approved.**") (Store.entries store (Entry.Task (id "aaaaaaaa"))));

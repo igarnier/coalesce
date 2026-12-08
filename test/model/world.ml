@@ -1274,8 +1274,8 @@ module World (U : Under_test) = struct
     | Reopen ti -> person_op w (Op.Reopen { task = task w ti; reason = "again" })
     | Ask_review ti ->
         person_op w (Op.Edit { task = task w ti; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton w.person) } })
-    | Send_back ti -> person_op w (Op.Review { task = task w ti; approve = false })
-    | Approve ti -> person_op w (Op.Review { task = task w ti; approve = true })
+    | Send_back ti -> person_op w (Op.Review { task = task w ti; approve = false; round = None })
+    | Approve ti -> person_op w (Op.Review { task = task w ti; approve = true; round = None })
     | Cancel ti -> person_op w (Op.Cancel { task = task w ti; reason = "not needed" })
     | Move (ti, pi) -> person_op w (Op.Move { task = task w ti; parent = Option.map (task w) pi })
     | Give_up ti -> person_op w (Op.Give_up { task = task w ti; reason = "not worth it" })

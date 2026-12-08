@@ -105,6 +105,7 @@ type session = {
   sid : string;
   link : link;
   kind : kind;
+  round : int option;
   tools : tools option;
       (** the name its coalesce tools' server was given for it, and that
           server (84jyqfmf §2.2); none without MCP *)
@@ -169,8 +170,8 @@ let link_gone l how =
   l.alive <- false;
   ignore (Eio.Promise.try_resolve l.ended_as how)
 
-let make_session ~task ~sid ~link ~kind ~tools ~transcript =
-  { task; sid; link; kind; tools; queue = Eio.Stream.create max_int; transcript = Transcript.create transcript; turn = Idle; asking = Eio.Mutex.create (); pending = None }
+let make_session ?round ~task ~sid ~link ~kind ~tools ~transcript () =
+  { task; sid; link; kind; round; tools; queue = Eio.Stream.create max_int; transcript = Transcript.create transcript; turn = Idle; asking = Eio.Mutex.create (); pending = None }
 
 (* The transitions of [turn], each checked from the state it starts from:
    said in the log when it is not the expected one (a convention broken). *)

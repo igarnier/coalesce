@@ -31,8 +31,9 @@ val kind_of : t -> Id.t -> Sessions.kind
 
 (** The task's tools registered under its serverId (MCP over ACP), before
     its agent is reached: a relay replays the agent's unanswered tool calls
-    as soon as a host attaches. *)
-val register : kind:Sessions.kind -> t -> Id.t -> unit
+    as soon as a host attaches. [round], here and below: a review's, sent with
+    its verdict ([Sessions.session]'s). *)
+val register : ?round:int -> kind:Sessions.kind -> t -> Id.t -> unit
 
 val registered : t -> Id.t -> Coalesce_mcp.Mcp.t option
 
@@ -40,7 +41,7 @@ val registered : t -> Id.t -> Coalesce_mcp.Mcp.t option
     /resume (an "acp" server, or one at a secret local URL), and the
     server with the name the session was given. *)
 val declare :
-  kind:Sessions.kind -> t -> Sessions.link -> Id.t -> Yojson.Safe.t list * Sessions.tools option
+  ?round:int -> kind:Sessions.kind -> t -> Sessions.link -> Id.t -> Yojson.Safe.t list * Sessions.tools option
 
 (** Why a session was not opened, or not reopened (17sz80q9):
     - [Gone]: its agent went meanwhile (its sandbox suspended or stopped, its
@@ -54,7 +55,7 @@ type failure = Gone | Refused
 (** A new ACP session for the task, of that kind: its id and its tools'
     server; or why session/new failed (logged). *)
 val open_session :
-  kind:Sessions.kind -> t -> Sessions.link -> Id.t -> cwd:string -> (string * Sessions.tools option, failure) result
+  ?round:int -> kind:Sessions.kind -> t -> Sessions.link -> Id.t -> cwd:string -> (string * Sessions.tools option, failure) result
 
 (** A session request's failure, logged and told apart; what is not a
     request's failure is raised. *)

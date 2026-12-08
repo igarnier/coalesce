@@ -273,9 +273,11 @@ let complete ?etag t p id ~force ?reason () =
   action ?etag t p id "complete" (J.obj J.[ "force" @: bool force; opt "reason" string reason ])
 
 (** A reviewer's verdict on a task in review (O13), with what to say. *)
-let review t p id ~approve ?(body = "") () =
+let review t p id ~approve ?round ?(body = "") () =
   action t p id "review"
-    (J.obj J.[ "verdict" @: string (if approve then "approve" else "request_changes"); "body" @: string body ])
+    (J.obj
+       (J.[ "verdict" @: string (if approve then "approve" else "request_changes"); "body" @: string body ]
+       @ match round with Some r -> J.[ "round" @: int r ] | None -> []))
 
 let reopen ?etag t p id ~reason = action ?etag t p id "reopen" (J.obj J.[ "reason" @: string reason ])
 let cancel ?etag t p id ~reason = action ?etag t p id "cancel" (J.obj J.[ "reason" @: string reason ])
