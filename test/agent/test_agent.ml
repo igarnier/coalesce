@@ -10069,6 +10069,28 @@ let test_export_fence () =
   Alcotest.(check bool) "  nothing recorded" true (work d = Unknown);
   Alcotest.(check bool) "  no pending ref" true (pending d = Ok None);
   Alcotest.(check bool) "  a FINDING" true (said d "FINDING");
+  (* 4b. The head at the repository already, under another's push (k6k0dx2k):
+     recorded as pushed, the other's kept; but not once a Turn was written
+     since the comparison, as for any export. *)
+  let under_another title =
+    let t, dir, n = done_ title in
+    let b = "coalesce/" ^ Id.to_string t in
+    sh (Printf.sprintf "git -C %s push -q origin %s" (q dir) b);
+    sh (Printf.sprintf "cd %s && git fetch -q origin %s && git checkout -q --detach FETCH_HEAD && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m other && git push -q origin HEAD:refs/heads/%s" (q work_dir) b b);
+    (t, tip dir t, n, tip origin t)
+  in
+  let recorded_at t h = match work t with At_forge { head = x; _ } -> Hosted.head_to_string x = h | _ -> false in
+  let u, h, n, theirs = under_another "there, a turn" in
+  fake.on_export <-
+    (fun _ -> ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" u [ Hosted.Turn { expected = Some n } ])));
+  E.export_tasks ex ~root:u [ (view u, head h, n) ];
+  fake.on_export <- ignore;
+  Alcotest.(check bool) "there, a turn since: nothing recorded" true (work u = Unknown && (view u).task.links = []);
+  Alcotest.(check bool) "  said" true (said u "moved past turn");
+  let n = match (view u).task.hosted.slot with Some s -> s.turn | None -> Alcotest.fail "no mark" in
+  E.export_tasks ex ~root:u [ (view u, head h, n) ];
+  Alcotest.(check bool) "  decided again: recorded as pushed" true (recorded_at u h);
+  Alcotest.(check bool) "  theirs kept, nothing waiting" true (tip origin u = theirs && pending u = Ok None);
   (* The repository away (2a75eef; coalesce-e8 on B2b-1): the forge
      branches not known, judged all the same (K-4 not applying), the
      export decided and made into the mirror. *)
@@ -15952,6 +15974,7 @@ let test_code_receive_pushed_unknown () =
         Alcotest.(check bool) ("why: " ^ error) true (contains error "what is pushed now is not known");
         "not known"
     | Error (Not_in_mirror { cause = `Mirror; error }) | Error (Rejected { error; _ }) | Error (In_mirror { error; _ }) | Error (Not_over_pending { error; _ }) -> error
+    | Error (There _) -> "there"
   in
   let is what expected id = Alcotest.(check string) what expected (receive id) in
   fetched "first";
@@ -16026,14 +16049,25 @@ let test_code_push_landed () =
         | Error (Rejected _) -> "refused"
         | Error (In_mirror { head = h; tried; _ }) -> Printf.sprintf "waiting %b, tried %b" (h = head) tried
         | Error (Refused e | Not_in_mirror { error = e; _ } | Not_over_pending { error = e; _ }) -> e
+        | Error (There _) -> "there"
       in
       Alcotest.(check string) (id ^ ": theirs kept at the repository, " ^ what) theirs (tip origin b);
       r
     in
     let kept () = Code.pending_head c ref_ = Ok (Some head) in
-    (push, kept, (fun () -> Code.tip ~branch:ref_ c = Ok theirs))
+    (* The same head exported again, nothing recorded of its push. *)
+    let again ?waiting () =
+      match Code.receive ?waiting c ~ref_ f with
+      | Ok _ -> "pushed"
+      | Error (There { head = h; commits }) -> Printf.sprintf "there %b, %d" (h = head) commits
+      | Error (Refused _) -> "refused"
+      | Error (Not_in_mirror { cause = `Pushed_unknown; _ }) -> "not known"
+      | Error (Not_over_pending { pending; _ }) -> "not over " ^ pending
+      | Error (Rejected { error = e; _ } | In_mirror { error = e; _ } | Not_in_mirror { error = e; _ }) -> e
+    in
+    (push, kept, again, (fun () -> Code.tip ~branch:ref_ c = Ok theirs))
   in
-  let push, kept, mirror_theirs = case "aaaa0001" ~landed:true in
+  let push, kept, again, mirror_theirs = case "aaaa0001" ~landed:true in
   failing := "fetch";
   Alcotest.(check (pair string bool)) "the fetch fails: waiting" ("waiting true, tried true", true) (let r = push "no fetch" in (r, kept ()));
   failing := "merge-base";
@@ -16041,12 +16075,37 @@ let test_code_push_landed () =
   failing := "";
   Alcotest.(check string) "there, under another's: pushed" "pushed true, 1" (push "landed");
   Alcotest.(check (pair bool bool)) "nothing waits, and the mirror's branch at theirs" (false, true) (kept (), mirror_theirs ());
-  let push, _, mirror_theirs = case "aaaa0002" ~landed:false in
+  (* The same head exported again, where the branch has it (k6k0dx2k). *)
+  Alcotest.(check string) "exported again, under another's: there" "there true, 1" (again ());
+  Alcotest.(check (pair bool bool)) "still nothing waits, the mirror's branch at theirs" (false, true) (kept (), mirror_theirs ());
+  failing := "fetch";
+  Alcotest.(check bool) "a fetch that fails" true (Result.is_error (Code.fetch c));
+  failing := "";
+  Alcotest.(check string) "exported again, the last fetch failed: not known" "not known" (again ());
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  let push, _, again, mirror_theirs = case "aaaa0002" ~landed:false in
   failing := "fetch";
   Alcotest.(check string) "beside another's, the fetch fails: waiting" "waiting true, tried true" (push "no fetch");
   failing := "";
   Alcotest.(check string) "beside another's: refused" "refused" (push "beside");
-  Alcotest.(check bool) "theirs in the mirror" true (mirror_theirs ())
+  Alcotest.(check bool) "theirs in the mirror" true (mirror_theirs ());
+  Alcotest.(check string) "exported again, beside another's: refused" "refused" (again ());
+  (* Merged since, the branch another's: in the base. *)
+  sh
+    (Printf.sprintf "git -C %s checkout -q main && git -C %s merge -q --ff-only coalesce/aaaa0002 && git -C %s push -q %s main" (q work) (q work) (q work) (q origin));
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  Alcotest.(check string) "in the base: there" "there true, 0" (again ());
+  (* Not over the head that waits. *)
+  let push, _, again, _ = case "aaaa0003" ~landed:true in
+  Alcotest.(check string) "landed" "pushed true, 1" (push "landed");
+  let ref_ = Code.Task_branch.of_task (Id.of_string_exn "aaaa0003") in
+  sh (Printf.sprintf "git -C %s checkout -q coalesce/aaaa0003 && git -C %s fetch -q %s coalesce/aaaa0003 && git -C %s merge -q --ff-only FETCH_HEAD" (q work) (q work) (q origin) (q work));
+  commit work "waits";
+  let f = Filename.concat tmp "waits.bundle" in
+  sh (Printf.sprintf "git -C %s bundle create -q %s main..coalesce/aaaa0003" (q work) (q f));
+  let waits = match Code.receive ~push:false c ~ref_ f with Error (In_mirror { head; _ }) -> head | _ -> Alcotest.fail "not kept for its push" in
+  Alcotest.(check string) "there, without the head that waits" ("not over " ^ waits) (again ~waiting:waits ());
+  Alcotest.(check bool) "which waits still" true (Code.pending_head c ref_ = Ok (Some waits))
 
 (* The mirror never lets go of the last copy of a task's work (fkdqv3ck): not
    for a refusal, nor for a head without it. *)
@@ -16137,6 +16196,7 @@ let test_code_receive_refusals () =
     | Not_in_mirror { error; _ } -> "not in the mirror: " ^ error
     | In_mirror { head; error; tried } -> Printf.sprintf "in the mirror at %s (%s): %s" head (if tried then "tried" else "not tried") error
     | Not_over_pending { pending; error } -> Printf.sprintf "not over %s, waiting: %s" pending error
+    | There { head; _ } -> "there already: " ^ head
   in
   let mirror_dir = Filename.concat tmp "mirror.git" in
   let c = match Code.mirror ~git ~dir:mirror_dir ~url:origin ~branch:"main" () with Ok c -> c | Error e -> Alcotest.fail e in

@@ -639,7 +639,7 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
             | Ok was -> (
             let waiting = match v.task.hosted.work with Waiting { head; _ } -> Some (Hosted.head_to_string head) | _ -> None in
             match Code.receive ~push:false ?waiting c ~ref_:branch file with
-            | Error (In_mirror { head = h'; _ }) as received -> (
+            | Error (In_mirror { head = h'; _ } | There { head = h'; _ }) as received -> (
                 let after =
                   match Control_plane.git_status ctx.control sandbox with
                   | Ok (Some g) -> List.assoc_opt ref_ g.branches
@@ -655,6 +655,8 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
                       | None -> false)
                   | Error _ -> false
                 in
+                (* For a head that is there already, nothing was moved, and this
+                   moves nothing. *)
                 let refuse why =
                   Code.restore_pending c branch ~was ~head:h';
                   why ();
@@ -666,8 +668,10 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
                   refuse (fun () -> ctx.ws.log (Printf.sprintf "%s: FINDING: the bundle's head %s is neither %s nor one commit on it" id h' hs))
                 else if not turn_still then
                   refuse (fun () -> fence_log (Printf.sprintf "the root's mark moved past turn %d (a turn since the comparison)" n))
-                else if due ctx then `Received (Code.push c ~ref_:branch ~head:h')
-                else `Received received)
+                else
+                  match received with
+                  | Error (In_mirror _) when due ctx -> `Received (Code.push c ~ref_:branch ~head:h')
+                  | _ -> `Received received)
             | r -> `Received r))
       in
       match through_fence () with
@@ -711,7 +715,7 @@ let export_task ?fence ctx c ~root ~sandbox (v : Task_view.t) =
                            ref_ (short h) (short h))))
               then ignore (errors ctx "rewritten_under mark" (C.As_host.update_hosted ctx.ws.poster ctx.ws.project v.task.id [ Hosted.Add_told (Rewritten_under h) ]))
           | Ok _ | Error _ -> ())
-      | Ok (sha, n) -> record ctx c v ~root ~sha ~n ~round ~left_out))
+      | Ok (sha, n) | Error (There { head = sha; commits = n }) -> record ctx c v ~root ~sha ~n ~round ~left_out))
 
 (* A workstream's work out (SPEC §10.4, Code): after each of its
    turns, and from the loop below for what a turn did not do (the
@@ -810,8 +814,8 @@ let push_pending t (decided : Task_view.t) head =
           | Error (Not_in_mirror { error; cause }) -> pending ctx c v ~stage:(Pending.Sandbox cause) ~error ~cause:`Task
           | Error (In_mirror { head; error; tried }) ->
               pending ctx c v ~stage:(Pending.Mirror { head; round }) ~error ~cause:(if tried then `Forge else `Not_tried)
-          (* Only a receive answers it, never a push. *)
-          | Error (Not_over_pending _) -> ()))
+          (* Only a receive answers them, never a push. *)
+          | Error (Not_over_pending _ | There _) -> ()))
   | Some _ -> ()
 
 (* The repository's backoff, for the task rows (W-4: a push waiting is

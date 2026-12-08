@@ -2970,7 +2970,11 @@ relay-mode sandbox on the control plane (`--control`, with the options of
      task's own wait. The mark goes with that head (pushed, or new work on
      top of it exported), and is taken back once the branch is back at it
      (a comparison sees its tip there, the task still waiting there), so
-     that a later rewrite under it is said again. The commands on the bundle
+     that a later rewrite under it is said again. A bundle whose head the
+     repository has already, under another's push to the branch or in the
+     base, is no rewrite (k6k0dx2k): nothing is pushed or moved, and it is
+     recorded as pushed, if the fence's checks pass and it contains the waiting
+     head, if there is one. The commands on the bundle
      (verify, list its heads, the fetch from it) run without the
      operator's global and system git configuration: only those that talk
      to the repository (fetch from it, push) use the operator's git

@@ -206,22 +206,29 @@ val import_branch :
       B2b-2's plan), which the
       bundle's head does not contain (a rewrite of work exported but not pushed: 80f2dfbq,
       coalesce-e8's F2 on b9f6750). Nothing is moved: the waiting head
-      stays, for {!push}.
-    Trying again changes nothing for the first two, nor for the last while
-    the branch stays as it is. *)
+      stays, for {!push};
+    - [There]: nothing to push: the repository has [head], under another's
+      push to the task's branch, or in the base ([commits] over it), by a fetch
+      that answered (k6k0dx2k). Nothing is moved. An answer of its own, since
+      that it is there doesn't say that it is this export's work: the caller
+      checks that as for [In_mirror]. From {!receive} only.
+    Trying again changes nothing for the first two, nor for [Not_over_pending]
+    while the branch stays as it is. *)
 type failure =
   | Refused of string
   | Rejected of { head : string; error : string }
   | Not_in_mirror of { error : string; cause : [ `Mirror | `Pushed_unknown ] }
   | In_mirror of { head : string; error : string; tried : bool }
   | Not_over_pending of { pending : string; error : string }
+  | There of { head : string; commits : int }
 
 (** Take a bundle a sandbox exported for branch [ref_] (e.g.
     coalesce/<task>), and push it: [git bundle verify] in the mirror (its
     prerequisites, commits the host gave, must be there), its only head must
     be refs/heads/[ref_], then a fetch into the mirror, taken only as a
     fast-forward of the branch already pushed (the agent never rewrites
-    what it exported; after a failed fetch, tried again and not refused),
+    what it exported; after a failed fetch, tried again and not refused;
+    [There] if the repository has it already),
     kept under refs/coalesce-pending/[ref_] (out of
     the refs a fetch resets), and {!push} unless [push] is false (the
     repository is waited for: then [In_mirror], not tried). The branch's

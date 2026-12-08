@@ -396,6 +396,7 @@ type failure =
   | Not_in_mirror of { error : string; cause : [ `Mirror | `Pushed_unknown ] }
   | In_mirror of { head : string; error : string; tried : bool }
   | Not_over_pending of { pending : string; error : string }
+  | There of { head : string; commits : int }
 
 let not_in_mirror error = Not_in_mirror { error; cause = `Mirror }
 
@@ -669,15 +670,16 @@ let receive ?(push = true) ?waiting t ~(ref_ : Task_branch.t) file =
       (Result.map_error (fun e -> "fetching it: " ^ e)
          (isolated t [ "-c"; "fetch.fsckObjects=true"; "fetch"; "--quiet"; "--end-of-options"; file; "+" ^ full ^ ":" ^ incoming ]))
   in
-  let* head =
+  let* head, there =
     Fun.protect ~finally:drop @@ fun () ->
+    let* head = passing (Result.map String.trim (git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; incoming ^ "^{commit}" ])) in
     let* pushed = passing (has_branch t ref_) in
     let* old = if pushed then passing (tip ~branch:ref_ t) else Ok "" in
-    let* () =
-      if not pushed then Ok ()
+    let* there =
+      if not pushed then Ok false
       else
         match git t [ "merge-base"; "--is-ancestor"; "--end-of-options"; old; incoming ] with
-        | Ok _ -> Ok ()
+        | Ok _ -> Ok false
         (* Its answer "no" is exit 1; anything else decided nothing. *)
         | Error e when ended e <> Exited 1 -> Error (not_in_mirror ("comparing it with what was pushed: " ^ e))
         | Error _ -> (
@@ -695,14 +697,18 @@ let receive ?(push = true) ?waiting t ~(ref_ : Task_branch.t) file =
                            (ref_ :> string) short error;
                        cause = `Pushed_unknown;
                      })
-            | None ->
-                Error
-                  (Refused
-                     (Printf.sprintf
-                        "not a fast-forward of %s as already pushed (%s): that work was rewritten, or others pushed to the branch. %s"
-                        (ref_ :> string) short (kept_pushed ref_ ~tip:old))))
+            | None -> (
+                (* Perhaps there already, under another's push (k6k0dx2k). *)
+                match contained_unlocked t ref_ ~head with
+                | Ok true -> Ok true
+                | Error e -> Error (not_in_mirror ("looking for it in what was pushed: " ^ e))
+                | Ok false ->
+                    Error
+                      (Refused
+                         (Printf.sprintf
+                            "not a fast-forward of %s as already pushed (%s): that work was rewritten, or others pushed to the branch. %s"
+                            (ref_ :> string) short (kept_pushed ref_ ~tip:old)))))
     in
-    let* head = passing (Result.map String.trim (git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; incoming ^ "^{commit}" ])) in
     (* Over the head waiting in the mirror too (F2 of coalesce-e8's review
        of b9f6750): work taken into the mirror and recorded waiting is
        exported, as pushed work is; a bundle that does not contain it
@@ -741,8 +747,9 @@ let receive ?(push = true) ?waiting t ~(ref_ : Task_branch.t) file =
     in
     (* Kept for the push out of refs/heads (a fetch resets those), and
        only from the tip just compared. *)
-    let* () = passing (move_pending t ref_ ~head) in
-    Ok head
+    let* () = if there then Ok () else passing (move_pending t ref_ ~head) in
+    Ok (head, there)
   in
-  if push then push_unlocked t ~ref_ ~head
+  if there then Error (There { head; commits = count t head })
+  else if push then push_unlocked t ~ref_ ~head
   else Error (In_mirror { head; error = "not pushed yet: the repository did not answer a moment ago"; tried = false })
