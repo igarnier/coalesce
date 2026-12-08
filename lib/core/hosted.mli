@@ -137,7 +137,7 @@ module Told : sig
         (** the task's branch at the forge moved by another, to that head.
             Once the agent has taken that head in, it is the work's own, and
             says nothing of the branch being gone: hence its own mark
-            (71mfyedm) *)
+            (71mfyedm). One of its kind. *)
     | Branch_gone of head  (** the task's branch gone from the forge, its work at that head *)
     | Earlier_work of head
         (** what became of the task's earlier work at that head, told to

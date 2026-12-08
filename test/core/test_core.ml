@@ -1148,6 +1148,13 @@ let test_hosted () =
       Hosted.empty (List.init 50 Fun.id)
   in
   Alcotest.(check bool) "bounded over 50 pushes and rounds" true (List.length (Hosted.Told.elements final.told) <= 12);
+  (* Nor do others' pushes to the branch add up, the work staying where it
+     is (coalesce-04 on eb36a38): the last one said is the one kept. *)
+  let at = upd ~round:1 Hosted.empty (Set_work { expected = Unknown; next = At_forge { head = hd 'a'; round = None } }) in
+  let theirs i = Result.get_ok (Hosted.head_of_string (Printf.sprintf "%040x" i)) in
+  let moved = List.fold_left (fun t i -> upd ~round:1 t (Add_told (Branch_moved (theirs i)))) (upd ~round:1 at (Add_told (Pushed (hd 'a')))) (List.init 40 Fun.id) in
+  Alcotest.(check bool) "40 pushes by others: the last one's mark" true
+    (Hosted.Told.mem (Branch_moved (theirs 39)) moved.told && Hosted.Told.mem (Pushed (hd 'a')) moved.told && List.length (Hosted.Told.elements moved.told) = 2);
   (* A session that changes drops the earlier work's mark (B5b): the
      session running was told nothing; the same session written again
      (a resume) keeps it. *)

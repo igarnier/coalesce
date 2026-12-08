@@ -536,20 +536,21 @@ let prune ~round ~prev next told =
 (* The told set stays bounded (80f2dfbq, B4; coalesce-e8's point 1 on
    32b24088): head-keyed marks are pruned with the work's head ([prune]),
    round-keyed ones with the round; a mark whose head is not the work's
-   (an earlier work's, a volume's lost head, another's unsettled tip)
-   is one of its kind, the new one replacing the old. That is sound only
+   (an earlier work's, a volume's lost head, another's unsettled tip,
+   where another moved the branch) is one of its kind, the new one replacing the old. That is sound only
    if a task is never owed two of a kind at once: else they would replace
    each other and be said again at every pass. [Unsettled_member] is said
    only of a member, and a member is in one slot only, its pin's or its
    rule's (P3), so one slot says it (a branch of it in another volume is
    a stray, said on that volume's root: [Stray], kx0m7ttm's S2);
    [Earlier_work] is said of the one earlier work a start finds; [Lost]
-   of the root's own slot. *)
+   of the root's own slot; [Branch_moved] of the task's one branch, which
+   is at one head at a time (moved back to an earlier one, said again). *)
 let add_told k told =
   let one_of_a_kind : Told.key -> Told.key -> bool =
    fun a b ->
     match (a, b) with
-    | Earlier_work _, Earlier_work _ | Lost _, Lost _ | Unsettled_member _, Unsettled_member _ -> true
+    | Earlier_work _, Earlier_work _ | Lost _, Lost _ | Unsettled_member _, Unsettled_member _ | Branch_moved _, Branch_moved _ -> true
     | _ -> false
   in
   Told.S.add k (Told.S.filter (fun x -> not (one_of_a_kind k x)) told)
