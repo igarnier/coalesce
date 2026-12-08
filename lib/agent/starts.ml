@@ -471,7 +471,7 @@ let resume t (v : Task_view.t) ~prompt ~acks =
         match (previous, live) with
         | _, Some sid ->
             t.base.log (Printf.sprintf "%s: session %s still live in its agent" (Id.to_string task) sid);
-            Session_open.register ~kind:Own t.opening task;
+            Session_open.register ~kind:Own t.opening ~conn:link.conn task;
             (* The tools' server keeps the name the session was given. A
                session recorded by a host from before per-session names
                (no [tools_name]) was given the fixed "coalesce": kept for it
@@ -480,7 +480,7 @@ let resume t (v : Task_view.t) ~prompt ~acks =
                the agent's own configuration, as they were; to drop once
                no such session remains. *)
             let name = Option.value (Option.bind (Runner.saved t.runner task) (fun a -> a.tools_name)) ~default:"coalesce" in
-            let tools = Option.map (fun m -> (name, m)) (Session_open.registered t.opening task) in
+            let tools = Option.map (fun m -> (name, m)) (Session_open.registered t.opening ~conn:link.conn task) in
             `Reopened (register ?tools link sid)
         | Some sid, None when link.resume_session -> (
             (* Reopened without a replay: this host keeps its own record of

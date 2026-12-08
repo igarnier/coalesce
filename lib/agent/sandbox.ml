@@ -111,7 +111,10 @@ type t = {
   control : control;
   me : Handle.t;
   busy : Id.t -> bool;  (** a session in a turn: not suspended meanwhile *)
-  attached : Id.t -> bool;  (** a session open on it, or a turn left running in it: not removed meanwhile *)
+  attached : Sandbox_rules.slot -> bool;
+      (** a session open in it, or a turn left running in it: not removed
+          meanwhile. By slot: another purpose's session, or another round's
+          review, does not keep it (s1f4mb1t) *)
   code : unit -> bool;
       (** the project has code the host pushes: a done task's sandbox stays
           until its work is exported *)
@@ -337,7 +340,7 @@ let with_not_seeded t ~standing (r : record) =
       let whose =
         match s.purpose with
         | Work -> Printf.sprintf "no session of the workstream of %s can start" root
-        | Review -> Printf.sprintf "the review of %s cannot start" root
+        | Review _ -> Printf.sprintf "the review of %s cannot start" root
         | Answer -> Printf.sprintf "the answer on %s cannot start" root
       in
       match t.code_in ~root:s.task r with
@@ -470,7 +473,7 @@ let create t ?root ?(holders = []) ~(purpose : Sandbox_rules.purpose) (v : Task_
      never from whether the task is one it visits. *)
   let visit =
     match purpose with
-    | Sandbox_rules.Review -> Some (review_key, label_review)
+    | Sandbox_rules.Review round -> Some ((fun ~project ~me id -> review_key ~project ~me ?round id), label_review)
     | Answer -> Some (answer_key, label_answer)
     | Work -> None
   in
@@ -645,7 +648,7 @@ let make t idx (slot : Sandbox_rules.slot) =
       views []
   in
   match slot.purpose with
-  | (Review | Answer) as purpose -> Option.iter (create t ~purpose) (Id.Map.find_opt task views)
+  | (Review _ | Answer) as purpose -> Option.iter (create t ~purpose) (Id.Map.find_opt task views)
   | Work when not (marked_first t idx task) -> ()
   | Work -> (
       match Workstreams.carrier idx task with
@@ -724,7 +727,7 @@ let max_problem_recreates = 2
 let said_on t idx (slot : Sandbox_rules.slot) =
   match slot.purpose with
   | Work -> Option.fold ~none:slot.task ~some:(fun (v : Task_view.t) -> v.task.id) (Workstreams.carrier idx slot.task)
-  | Review | Answer -> slot.task
+  | Review _ | Answer -> slot.task
 
 let sandbox_name (r : record) = Option.value r.key ~default:r.id
 let kind_name k = Problem_kind.to_string (Problem_kind.of_recreatable k)
@@ -746,7 +749,7 @@ let problems_rules t : Sandbox_rules.problems =
     egress_ok = (fun r -> egress_ok t r.egress);
     (* No turn running and no session open on it: a recreate kills the
        agent's process. *)
-    idle = (fun (s : Sandbox_rules.slot) -> not (t.busy s.task || t.attached s.task));
+    idle = (fun (s : Sandbox_rules.slot) -> not (t.busy s.task || t.attached s));
     max_per_pass = max_problem_recreates;
   }
 
@@ -935,7 +938,7 @@ type judge = {
   j_project : string;
   j_reviews : Id.Set.t;  (** the visits served now *)
   j_answers : Id.Set.t;
-  j_attached : Id.t -> bool;
+  j_attached : Sandbox_rules.slot -> bool;
   j_busy : Id.t -> bool;
 }
 
@@ -949,7 +952,7 @@ let verdict j (idx : Workstreams.t) ~acted (r : record) : (verdict, unit) result
   match task_of r with
   | None -> Ok (Keep "of no task")
   | Some task when Id.Set.mem task acted -> Ok (Keep "its task is acted on this pass")
-  | Some task when j.j_attached task || j.j_busy task -> Ok (Keep "a session is open on it")
+  | Some task when Option.fold ~none:false ~some:j.j_attached (Sandbox_rules.slot_of r) || j.j_busy task -> Ok (Keep "a session is open on it")
   | Some task when is_visit r ->
       (* A visit's, left behind (the host stopped before removing it): over
          when nothing is owed there any more. *)
@@ -1285,7 +1288,7 @@ let desired ?(shadow_hold = fun _ ~suspended:_ -> Shadow.Free) ?sweep ~me ~busy 
     List.map
       (fun (r, members) ->
         let slot = Sandbox_rules.work r in
-        (slot, desired_ws ~busy:(busy r) ~attached:(attached r && exists slot) ~me members))
+        (slot, desired_ws ~busy:(busy r) ~attached:(attached slot && exists slot) ~me members))
       (workstreams idx)
   in
   (* The visits (SPEC §10.4, Reviews; Questions on others' tasks): a
@@ -1300,6 +1303,11 @@ let desired ?(shadow_hold = fun _ ~suspended:_ -> Shadow.Free) ?sweep ~me ~busy 
   let with_record kind = List.filter_map (fun r -> if kind r then task_of r else None) records in
   let answer_recs = with_record is_answer and review_recs = with_record is_review in
   let none_of l id = not (List.exists (Id.equal id) l) in
+  (* A review's round is in its slot and its key (s1f4mb1t): another round's
+     sandbox, left by a host that was down or whose deletion failed, is not
+     wanted, and goes with its volumes once nothing is open in it
+     ([attached]); this round's is made beside it. *)
+  let round id = Option.map (fun (v : Task_view.t) -> v.task.round) (Id.Map.find_opt id views) in
   let reviews = List.filter (fun id -> live id && none_of answer_recs id) (reviewing ~expects_push ~me views) in
   (* A review it does covers the question; one given up is [ended]
      above, and its question turned back with no visit. *)
@@ -1308,7 +1316,7 @@ let desired ?(shadow_hold = fun _ ~suspended:_ -> Shadow.Free) ?sweep ~me ~busy 
   in
   let wanted =
     wanted
-    @ List.map (fun task -> ({ Sandbox_rules.purpose = Review; task }, Running)) reviews
+    @ List.map (fun task -> ({ Sandbox_rules.purpose = Review (round task); task }, Running)) reviews
     @ List.map (fun task -> ({ Sandbox_rules.purpose = Answer; task }, Running)) answers
   in
   (* An existing workstream sandbox with work to export is kept running by
@@ -1323,7 +1331,7 @@ let desired ?(shadow_hold = fun _ ~suspended:_ -> Shadow.Free) ?sweep ~me ~busy 
     @ List.filter_map
         (fun rec_ ->
           match Sandbox_rules.slot_of rec_ with
-          | Some s when attached s.task && not (List.mem_assoc s wanted) -> Some (s, Running)
+          | Some s when attached s && not (List.mem_assoc s wanted) -> Some (s, Running)
           | _ -> None)
         records
   in
@@ -1484,7 +1492,9 @@ let after t idx ~reassigned ~refused ~tasks ~acted records =
           Some task
         in
         match Sandbox_rules.slot_of rec_ with
-        | Some { purpose = Review; task } -> visit `Review task
+        (* Another round's, still to go (s1f4mb1t): not this round's to say. *)
+        | Some { purpose = Review r; task } when r <> Option.map (fun (v : Task_view.t) -> v.task.round) (Id.Map.find_opt task views) -> None
+        | Some { purpose = Review _; task } -> visit `Review task
         | Some { purpose = Answer; task } -> visit `Answer task
         | Some { purpose = Work; _ } | None -> None)
       records

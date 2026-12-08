@@ -31,14 +31,14 @@ type ctx = {
       (** the ACP client over a new channel, with the host's callbacks; its
           request ids carry the attach's [epoch], so that a late answer to
           an earlier attach's request is never taken for this one's *)
-  prepare : root:Id.t -> kind:Sessions.kind -> conn:string -> unit;
+  prepare : root:Id.t -> purpose:Sandbox_rules.purpose -> conn:string -> unit;
       (** before a channel's first message: the tools of the workstream's
           sessions registered (a relay replays their calls at once), an
           earlier run's turns over if [conn] is another agent *)
   on_link_end : root:Id.t -> ended:Sessions.ending -> Sessions.link -> string -> unit;
       (** the link is over (already marked so and forgotten), how, and why:
           what becomes of its sessions *)
-  on_no_agent : root:Id.t -> kind:Sessions.kind -> unit;
+  on_no_agent : root:Id.t -> purpose:Sandbox_rules.purpose -> unit;
       (** an attach found the sandbox's agent exited, or not there: no link
           was made, so no {!on_link_end} says so *)
   held_wait : float * float;
@@ -90,10 +90,10 @@ val relink : t -> Id.t -> unit
 val idle : t -> Id.t -> prompt:string -> channel:string -> [ `Never_comes | `Idle of int | `In_turn | `Not_idle ]
 
 (** What [task]'s sandbox is for, as [me] sees the views: its own work
-    ([Own]: a task of its own, or one it cannot see); for another's task,
-    the visit owed there now ([Review], [Answer]), or [None]. Not whether
+    ([Work]: a task of its own, or one it cannot see); for another's task,
+    the visit owed there now ([Review] of its round, [Answer]), or [None]. Not whether
     it should run. A live link is handed out for it by this alone. *)
-val purpose_in : expects_push:(Task_view.t -> bool) -> me:Handle.t -> Task_view.t Id.Map.t -> Id.t -> Sessions.kind option
+val purpose_in : expects_push:(Task_view.t -> bool) -> me:Handle.t -> Task_view.t Id.Map.t -> Id.t -> Sandbox_rules.purpose option
 
 (** The base branch moving: the live links' sandboxes' copies brought up
     to date (only their upstream refs; the agent's work is never

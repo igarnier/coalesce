@@ -132,10 +132,19 @@ val label_answer : string
 val labels : ?server:string -> project:string -> me:Handle.t -> ?task:Id.t -> unit -> (string * string) list
 
 val key : project:string -> Id.t -> string
-val review_key : project:string -> me:Handle.t -> Id.t -> string
+
+(** A review's, one per round (s1f4mb1t). Without [round]: as they were named
+    before, which no round's is. *)
+val review_key : project:string -> me:Handle.t -> ?round:int -> Id.t -> string
+
+(** The round a review's sandbox is for, from its key; [None] for one made
+    before the key had it. *)
+val review_round : record -> int option
+
 val answer_key : project:string -> me:Handle.t -> Id.t -> string
 
-(** A task's own keys: its workstream's, and [me]'s visits'. *)
+(** A task's own keys: its workstream's, and [me]'s visits'. For what was
+    made before the server's label: a review's without its round. *)
 val task_keys : project:string -> me:Handle.t -> Id.t -> string list
 
 val task_of : record -> Id.t option

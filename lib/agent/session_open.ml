@@ -80,8 +80,8 @@ let toolset ?round ~kind t task =
 (* Over ACP, under the fixed serverId coalesce:<task>, registered before
    the agent is even reached: a relay replays the agent's unanswered tool
    calls as soon as a host attaches. *)
-let register ?round ~kind t task = Host_tools.register t.servers task (toolset ?round ~kind t task)
-let registered t task = Host_tools.registered t.servers task
+let register ?round ~kind t ~conn task = Host_tools.register t.servers ~conn task (toolset ?round ~kind t task)
+let registered t ~conn task = Host_tools.registered t.servers ~conn task
 
 (* The declarations of that server for session/new, /load and /resume: an
    "acp" server (MCP over ACP) or one at a secret local URL. *)
@@ -89,10 +89,10 @@ let declare ?round ~kind t (link : Sessions.link) task : Yojson.Safe.t list * Se
   match link.mcp_mode with
   | `None -> ([], None)
   | `Acp ->
-      register ?round ~kind t task;
+      register ?round ~kind t ~conn:link.conn task;
       let name = "coalesce_" ^ Secret.hex 8 in
       ( [ `Assoc [ ("type", `String "acp"); ("name", `String name); ("serverId", `String (Host_tools.server_id task)) ] ],
-        Option.map (fun m -> (name, m)) (Host_tools.registered t.servers task) )
+        Option.map (fun m -> (name, m)) (Host_tools.registered t.servers ~conn:link.conn task) )
   | `Http base ->
       let secret = Secret.hex 32 in
       let name = "coalesce_" ^ Secret.hex 8 in
@@ -130,14 +130,14 @@ let open_session ?round ~kind t (link : Sessions.link) task ~cwd =
         | Error e -> t.ctx.base.log (Printf.sprintf "%s: session %S not recorded: %s" (Id.to_string task) sid e));
       Ok (sid, tools)
 
-let find t key = Host_tools.find t.servers key
+let find t secret = Host_tools.find_secret t.servers secret
 
 (* A tool call over ACP, keyed for idempotency by the connection, the
    server and the request (SPEC §9.2): replayed on the same connection, it
    writes nothing twice. *)
 let on_mcp t ~conn ~server msg =
   (* MCP over ACP speaks the stateless revision only (the RFD's binding). *)
-  match Host_tools.find t.servers server with
+  match Host_tools.find t.servers ~conn server with
   | None -> `No_server
   | Some s -> (
       let handle () = Coalesce_mcp.Mcp.handle ~era:Coalesce_mcp.Mcp.Modern s msg in

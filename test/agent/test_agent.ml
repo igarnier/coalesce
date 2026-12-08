@@ -831,7 +831,7 @@ let test_plan_problems () =
   (* A review's sandbox: the same rules, its slot its own. *)
   let rv = with_ [ "egress-policy-invalid" ] (rec_ ~task:"aaaaaaa1" "sv") in
   let rv = { rv with CP.labels = (CP.label_review, "bob") :: rv.labels } in
-  let review = { R.purpose = R.Review; task = a } in
+  let review = { R.purpose = R.Review None; task = a } in
   Alcotest.check actions "a review's sandbox: recreated" [ R.Recreate (review, own rv, R.Problem K.Policy_invalid) ]
     (R.plan ~problems:(rules ()) ~can_create:true ~tasks:[ (review, R.Running) ] (classify [ rv ]));
   (* Its egress not accepted (d1pma4vc): recreated at once, before its
@@ -964,8 +964,16 @@ let test_plan () =
      workstream's and a review's, each matched to its own slot. *)
   let rw = rec_ ~task:"aaaaaaa1" "work-a" in
   let rr = { (rec_ ~task:"aaaaaaa1" "review-a") with labels = (CP.label_review, "aaaaaaa1") :: (rec_ ~task:"aaaaaaa1" "x").labels } in
-  let review_a = { R.purpose = R.Review; task = a } in
+  let review_a = { R.purpose = R.Review None; task = a } in
   Alcotest.(check bool) "a review's record, its slot" true (R.slot_of rr = Some review_a && R.slot_of rw = Some (R.work a));
+  (* Its round, from its key (s1f4mb1t): one round's is never another's. *)
+  let of_round n = { rr with CP.id = Printf.sprintf "review-%d" n; key = Some (CP.review_key ~project:"demo" ~me:bob ~round:n a) } in
+  let round n = { R.purpose = R.Review (Some n); task = a } in
+  Alcotest.(check (list bool)) "a review's record: of its round, not the next; a key without it, of none" [ true; false; true ]
+    [ R.slot_of (of_round 1) = Some (round 1); R.slot_of (of_round 1) = Some (round 2);
+      R.slot_of { rr with key = Some (CP.review_key ~project:"demo" ~me:bob a) } = Some review_a ];
+  Alcotest.check actions "round 2 wanted, round 1's there: removed, and its own made" [ R.Remove (own (of_round 1)); R.Create (round 2) ]
+    (R.plan ~can_create:true ~tasks:[ (round 2, R.Running) ] (classify [ of_round 1 ]));
   Alcotest.check actions "both wanted, both there: nothing" []
     (R.plan ~can_create:true ~tasks:[ (R.work a, R.Running); (review_a, R.Running) ] (classify [ rw; rr ]));
   Alcotest.check actions "the review over: only its own removed" [ R.Remove (own rr) ]
@@ -2471,7 +2479,7 @@ let test_visit_recreate () =
   ignore (ok (C.complete bob_c "demo" a ~force:false ()));
   push_round ~client:bob_c a;
   let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:rev_c ~control sandbox_config in
-  let key = "demo/" ^ Id.to_string a ^ "/review/rev" in
+  let key = "demo/" ^ Id.to_string a ^ "/review/rev/1" in
   let id = "abscind-" ^ String.map (function '/' -> '-' | c -> c) key in
   pass ();
   Alcotest.(check bool) "its review sandbox" true (List.mem ("PUT " ^ key) fake.calls);
@@ -3227,7 +3235,7 @@ let test_problems_said_somewhere () =
   let visit_said = S.visit_said () in
   let rev_pass () = S.run ~visit_said ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:rev_c ~control sandbox_config in
   rev_pass ();
-  let ka = "demo/" ^ Id.to_string a ^ "/review/rev" in
+  let ka = "demo/" ^ Id.to_string a ^ "/review/rev/1" in
   Alcotest.(check bool) "its review sandbox" true (List.mem ka (keys fake));
   set_problems ka [ ("proxy-down", "proxy-down") ];
   rev_pass ();
@@ -3243,7 +3251,7 @@ let test_problems_said_somewhere () =
   ignore (ok (C.complete bob_c "demo" a ~force:false ()));
   push_round ~client:bob_c ~head:(String.make 40 'e') a;
   rev_pass ();
-  set_problems ka [ ("proxy-down", "proxy-down") ];
+  set_problems ("demo/" ^ Id.to_string a ^ "/review/rev/2") [ ("proxy-down", "proxy-down") ];
   rev_pass ();
   Alcotest.(check int) "said again for round 2" 2 (said a);
   Alcotest.(check int) "naming round 2" 1 (List.length (on_log (Printf.sprintf "the review of %s (round 2)" (Id.to_string a))));
@@ -3316,12 +3324,12 @@ let test_problem_waits () =
   push_round ~client:bob_c b;
   let visit_said = S.visit_said () in
   let rev_pass count =
-    set ("demo/" ^ Id.to_string b ^ "/review/rev") [ ("proxy-dns", count) ];
+    set ("demo/" ^ Id.to_string b ^ "/review/rev/1") [ ("proxy-dns", count) ];
     S.run ~visit_said ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:rev_c ~control sandbox_config;
     notes b "**Sandbox problem** (`proxy-dns`)"
   in
   ignore (rev_pass 1);
-  Alcotest.(check bool) "its review sandbox" true (List.mem ("demo/" ^ Id.to_string b ^ "/review/rev") (keys fake));
+  Alcotest.(check bool) "its review sandbox" true (List.mem ("demo/" ^ Id.to_string b ^ "/review/rev/1") (keys fake));
   let early = rev_pass 4 in
   let lasted = rev_pass 5 in
   let after = rev_pass 6 in
@@ -3466,7 +3474,7 @@ let test_not_seeded_said () =
   let visit_said = S.visit_said () in
   let rev_pass k = known := k; S.run ~visit_said ~code_in ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:rev_c ~control sandbox_config in
   rev_pass Not_known;
-  with_refused_hosts ("demo/" ^ Id.to_string b ^ "/review/rev") 16;
+  with_refused_hosts ("demo/" ^ Id.to_string b ^ "/review/rev/1") 16;
   rev_pass (held_for 590.);
   Alcotest.check state "a review held for less: nothing said" (0, 0, false) (of_ b);
   rev_pass (held_for 601.);
@@ -3649,7 +3657,7 @@ let test_two_slots () =
   pass ();
   let k1 = "demo/" ^ Id.to_string r1 in
   Alcotest.(check bool) "its workstream's, for t" true (List.mem k1 (keys fake));
-  Alcotest.(check bool) "its review's, beside it" true (List.mem (k1 ^ "/review/bob") (keys fake));
+  Alcotest.(check bool) "its review's, beside it" true (List.mem (k1 ^ "/review/bob/1") (keys fake));
   Alcotest.(check int) "each made once" 1 (List.length (List.filter (( = ) ("PUT " ^ k1)) fake.calls));
   Alcotest.(check bool) "neither removed" false (List.exists (fun c -> String.starts_with ~prefix:"DELETE" c) fake.calls)
 
@@ -5088,7 +5096,7 @@ let test_host_review ?(under_own = false) ?(failing = 0) ?(no_verdict = false) (
   in
   let stop, stopper = Eio.Promise.create () in
   run_host ~sw ~client:rev_c config stop;
-  let key = "demo/" ^ Id.to_string a ^ "/review/rev" in
+  let key = "demo/" ^ Id.to_string a ^ "/review/rev/1" in
   eventually "a review sandbox" (fun () -> List.mem ("PUT " ^ key) fake.calls);
   let entries () = ok (C.entries admin "demo" (Entry.Task a)) in
   (* Written by rev's host as itself: marked (SPEC §5.1). *)
@@ -7061,7 +7069,7 @@ let test_seed_held () =
   in
   on_its_work e be;
   on_its_work f bf;
-  let review = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string g ^ "-review-bob") in
+  let review = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string g ^ "-review-bob-1") in
   eventually ~timeout:60. "g's review on the work pushed" (fun () ->
       Sys.command (Printf.sprintf "test $(git -C %s rev-parse review/%s 2>/dev/null) = %s" (q review) (Id.to_string g) (head_of bg)) = 0);
   Eio.Promise.resolve stopper ()
@@ -7915,7 +7923,7 @@ let test_host_two_slots () =
   eventually "t's question" (fun () -> List.exists (fun (e : Entry.t) -> e.kind = Question) (entries ()));
   let id_of k = "abscind-" ^ String.map (function '/' -> '-' | c -> c) k in
   let wk = "demo/" ^ Id.to_string r1 in
-  let rk = wk ^ "/review/bob" in
+  let rk = wk ^ "/review/bob/1" in
   let wdir = Filename.concat workspaces (id_of wk) and rdir = Filename.concat workspaces (id_of rk) in
   (* r1 given to rev (first, so that it is never a leaf of bob's), t moved
      out; t's work, on its own branch in r1's sandbox; then t in a turn,
@@ -8624,7 +8632,7 @@ let test_shadow_review () =
   let config = { base with sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "rev-state.json"; follow = 1. }; repo = None } in
   let stop, stopper = Eio.Promise.create () in
   run_host ~sw ~client:rev_c config stop;
-  let key = "demo/" ^ Id.to_string a ^ "/review/rev" in
+  let key = "demo/" ^ Id.to_string a ^ "/review/rev/1" in
   eventually "a review sandbox" (fun () -> List.mem ("PUT " ^ key) fake.calls);
   eventually "its verdict" (fun () -> (task admin a).task.verdicts <> []);
   let h = (task admin a).task.hosted in
@@ -8886,7 +8894,7 @@ let test_answering () =
      its workstream's desired state. *)
   let purpose id =
     match Coalesce_agent.Attach_links.purpose_in ~expects_push:expected ~me:bob (views ()) id with
-    | Some Own -> "own" | Some Review -> "review" | Some Answer -> "answer" | None -> "none"
+    | Some Work -> "own" | Some (Review _) -> "review" | Some Answer -> "answer" | None -> "none"
   in
   Alcotest.(check string) "his own task, never started" "own" (purpose idle);
   Alcotest.(check string) "his own task with a session" "own" (purpose own);
@@ -8910,7 +8918,7 @@ let test_answering () =
   Alcotest.(check bool) "pushed: reviewed whatever is expected" true (reviews_with agent_owner pushed);
   Alcotest.(check bool) "nothing known yet: a push expected" true (P.expects (P.create bob_c ~project:"demo") (Id.Map.find unpushed (views ())));
   Alcotest.(check string) "a person's unpushed round: a review" "review"
-    (match Coalesce_agent.Attach_links.purpose_in ~expects_push:(P.expects person) ~me:bob (views ()) unpushed with Some Review -> "review" | _ -> "other");
+    (match Coalesce_agent.Attach_links.purpose_in ~expects_push:(P.expects person) ~me:bob (views ()) unpushed with Some (Review (Some 1)) -> "review" | _ -> "other");
   Alcotest.(check (list string)) "and its question covered by it" [ Id.to_string under_idle ]
     (List.map Id.to_string (Coalesce_agent.Sandbox_rules.answering ~review_runs:(Coalesce_agent.Owed.reviews ~expects_push:(P.expects person) ~me:bob) ~me:bob (views ())));
   (* Refreshed from the server: the demo project has no repository. *)
@@ -8962,17 +8970,17 @@ let test_limits_per_task () =
   in
   let so = SO.create { base; session_kind = (fun _ -> Some Coalesce_agent.Sessions.Own); verdict_given = (fun _ ~approve:_ _ -> ()); opened = (fun _ ~channel:_ ~session:_ -> ()) } in
   let post () =
-    let server = Option.get (SO.registered so a) in
+    let server = Option.get (SO.registered so ~conn:"c" a) in
     let tool = List.find (fun (t : Coalesce_mcp.Mcp.tool) -> t.name = "post") (Coalesce_mcp.Mcp.tools server) in
     tool.call (Yojson.Safe.from_string {|{"kind":"note","body":"n"}|})
   in
-  SO.register ~kind:Own so a;
+  SO.register ~kind:Own so ~conn:"c" a;
   for k = 1 to 30 do
     let r = post () in
     if r.is_error then Alcotest.failf "post %d: %s" k r.text
   done;
   (* Registered again, as at a reattach: the same budget, spent. *)
-  SO.register ~kind:Own so a;
+  SO.register ~kind:Own so ~conn:"c" a;
   let r = post () in
   Alcotest.(check bool) ("none left: " ^ r.text) true (r.is_error && contains r.text "at most 30 writes a minute")
 
@@ -10473,7 +10481,7 @@ let test_exporter () =
   ignore (ok (C.claim bob_c "demo" c ~steal:false));
   ignore (ok (C.complete bob_c "demo" c ~force:false ()));
   sandbox c ~commits:1;
-  let rkey = "demo/" ^ Id.to_string c ^ "/review/bob" in
+  let rkey = "demo/" ^ Id.to_string c ^ "/review/bob/1" in
   let rspec = `Assoc [ ("labels", `Assoc (List.map (fun (k, v) -> (k, `String v)) ((CP.label_review, Id.to_string c) :: labels c))) ] in
   fake.sandboxes <- (rkey, (rspec, [ ("id", `String "abscind-review"); ("state", `String "running"); ("egress", `String "allowlist") ])) :: fake.sandboxes;
   export_now ~client:bob_c ~workspaces ex ~root:c [ c ];
@@ -11151,7 +11159,7 @@ let test_host_answer_then_review () =
   run_host ~sw ~client:rev_c config stop;
   ignore (ok (C.post admin "demo" (Entry.Task a) Question "@rev is blue fine?"));
   let id_of key = "abscind-" ^ String.map (function '/' -> '-' | c -> c) key in
-  let answer_key = "demo/" ^ Id.to_string a ^ "/answer/rev" and review_key = "demo/" ^ Id.to_string a ^ "/review/rev" in
+  let answer_key = "demo/" ^ Id.to_string a ^ "/answer/rev" and review_key = "demo/" ^ Id.to_string a ^ "/review/rev/1" in
   eventually "the answer visit" (fun () -> List.mem ("PUT " ^ answer_key) fake.calls && has "answering");
   (* The round pushed: a review is owed now. *)
   (* Its branch at the repository too, as a push leaves it: the review's
@@ -11196,7 +11204,7 @@ let test_host_review_unpushed () =
   let stop, stopper = Eio.Promise.create () in
   run_host ~sw ~client:rev_c config stop;
   eventually "reviewed, never pushed: done" (fun () -> has ("reviewing " ^ Id.to_string a) && status admin a = "done");
-  Alcotest.(check bool) "in its review sandbox" true (List.mem ("PUT demo/" ^ Id.to_string a ^ "/review/rev") fake.calls);
+  Alcotest.(check bool) "in its review sandbox" true (List.mem ("PUT demo/" ^ Id.to_string a ^ "/review/rev/1") fake.calls);
   Alcotest.(check bool) "told where the work is not" true (has "No host pushes this task's work");
   Alcotest.(check bool) "and never to approve code unread" true (has "Never approve code you could not read");
   Eio.Promise.resolve stopper ()
@@ -11261,7 +11269,7 @@ let test_host_push_awaited () =
   let e = List.hd (said ()) in
   Alcotest.(check bool) "to the owner's sponsor" true (contains e.body "@ilias");
   Alcotest.(check bool) "a message (it notifies)" true (e.kind = Message);
-  Alcotest.(check bool) "no review sandbox while it waits" false (List.mem ("PUT demo/" ^ Id.to_string a ^ "/review/rev") fake.calls);
+  Alcotest.(check bool) "no review sandbox while it waits" false (List.mem ("PUT demo/" ^ Id.to_string a ^ "/review/rev/1") fake.calls);
   (* The push arrives: the review starts, with nothing said again. *)
   (* Its branch at the repository too, as a push leaves it: the review's
      sandbox is seeded from it (1zqf8d7w). *)
@@ -11358,7 +11366,7 @@ let test_host_review_hand_pushed () =
   let stop, stopper = Eio.Promise.create () in
   run_host ~sw ~client:rev_c config stop;
   eventually "reviewed: done" (fun () -> has ("reviewing " ^ Id.to_string a) && status admin a = "done");
-  let ws = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a ^ "-review-rev") in
+  let ws = Filename.concat workspaces ("abscind-demo-" ^ Id.to_string a ^ "-review-rev-1") in
   Alcotest.(check bool) "the hand-pushed branch checked out as review/<task>" true
     (Sys.command (Printf.sprintf "git -C %s rev-parse -q --verify review/%s:colour >/dev/null 2>&1" (q ws) (Id.to_string a)) = 0);
   Alcotest.(check bool) "told it may be a branch pushed by hand" true (has "pushed by hand");
@@ -11403,6 +11411,9 @@ let test_host_review_merged how () =
         | `Merge_commit -> Printf.sprintf "%s merge -q --no-ff -m merged %s" git_c branch
         | `Squash -> Printf.sprintf "%s merge -q --squash %s && %s commit -q -m squashed" git_c branch git_c)
         (q work) (q work) branch);
+  (* Others' work on the base since: the merge is not its tip. *)
+  let merge = out (Printf.sprintf "git -C %s rev-parse main" (q work)) in
+  sh (Printf.sprintf "echo x > %s/other && %s add other && %s commit -q -m Other && git -C %s push -q origin main" (q work) git_c git_c (q work));
   let main = out (Printf.sprintf "git -C %s rev-parse main" (q work)) in
   let workspaces = Filename.concat tmp "workspaces" in
   Unix.mkdir workspaces 0o755;
@@ -11420,22 +11431,41 @@ let test_host_review_merged how () =
   in
   let stop, stopper = Eio.Promise.create () in
   run_host ~sw ~client:rev_c config stop;
-  let key = "demo/" ^ Id.to_string a ^ "/review/rev" and id = "abscind-demo-" ^ Id.to_string a ^ "-review-rev" in
-  let ws = Filename.concat workspaces id in
-  let checked_out () = (out (Printf.sprintf "git -C %s rev-parse --abbrev-ref HEAD" (q ws)), out (Printf.sprintf "git -C %s rev-parse HEAD" (q ws))) in
-  let on what branch head = Alcotest.(check (pair string string)) what (branch, head) (checked_out ()) in
+  let id = Printf.sprintf "abscind-demo-%s-review-rev-%d" (Id.to_string a) in
+  (* Squashed: round 1's sandbox, on the base alone, stays (its deletion
+     refused): round 2's is another (s1f4mb1t). *)
+  if how = `Squash then fake.refuse_delete <- List.init 60 (fun _ -> id 1);
+  let checked_out round =
+    let ws = Filename.concat workspaces (id round) in
+ (out (Printf.sprintf "git -C %s rev-parse --abbrev-ref HEAD" (q ws)), out (Printf.sprintf "git -C %s rev-parse HEAD" (q ws))) in
+  let on round what branch head = Alcotest.(check (pair string string)) what (branch, head) (checked_out round) in
   let reviews () = List.length (List.filter (fun l -> contains l ("reviewing " ^ Id.to_string a)) (lines ())) in
   let review_branch = "review/" ^ Id.to_string a and away = origin ^ ".away" in
   eventually "reviewed" (fun () -> reviews () = 1);
   (match how with
-  | `Merge_commit -> on "  at the commit pushed" review_branch head
+  | `Merge_commit ->
+      on 1 "  at the commit pushed" review_branch head;
+      (* The prompt's commands for work merged already, as it gives them, run
+         where the agent would. *)
+      let in_ws cmd = out (Printf.sprintf "cd %s && %s" (q (Filename.concat workspaces (id 1))) cmd) in
+      let find = "git rev-list --ancestry-path --merges --reverse HEAD..upstream/<base> | head -1" and diff = "git diff M^1...HEAD" in
+      List.iter (fun c -> Alcotest.(check bool) ("  told: " ^ c) true (has c)) [ find; diff ];
+      (* Each once in the command. *)
+      let filled =
+        List.fold_left (fun c (a, b) ->
+            let n = String.length a in
+            let rec at i = if String.sub c i n = a then i else at (i + 1) in
+            let i = at 0 in
+            String.sub c 0 i ^ b ^ String.sub c (i + n) (String.length c - i - n))
+      in
+      Alcotest.(check string) "  the usual diff: empty" "" (in_ws "git diff --name-only upstream/main...HEAD");
+      Alcotest.(check string) "  the merge found" merge (in_ws (filled find [ ("<base>", "main") ]));
+      Alcotest.(check string) "  its diff: the work alone" "colour" (in_ws (filled diff [ ("git diff", "git diff --name-only"); ("M^1", merge ^ "^1") ]))
   | `Squash ->
-      on "  on the base" "main" main;
+      on 1 "  on the base" "main" main;
       Alcotest.(check bool) "  told the commit was not found" true (has (Printf.sprintf "for this review (%s) was not found" head)));
   eventually "  changes requested" (fun () -> status admin a = "in_progress");
-  (* Its volumes with it, which the fake leaves on disk. *)
-  eventually "  its sandbox destroyed" (fun () -> List.mem ("DELETE " ^ id) fake.calls);
-  Sys.rename ws (ws ^ ".round-1");
+  if how = `Merge_commit then eventually "  its sandbox destroyed" (fun () -> List.mem ("DELETE " ^ id 1) fake.calls);
   (match how with
   | `Merge_commit ->
       (* Submitted again unchanged, the repository away: the mirror has the
@@ -11443,7 +11473,7 @@ let test_host_review_merged how () =
       Sys.rename origin away;
       submit head;
       eventually "round 2, the repository away: approved" (fun () -> status admin a = "done");
-      on "  at the commit pushed" review_branch head
+      on 2 "  at the commit pushed" review_branch head
   | `Squash ->
       (* New work, pushed, the repository then away: the mirror lacks it, and
          can't tell that its branch is gone. Held, not on the base. *)
@@ -11451,12 +11481,132 @@ let test_host_review_merged how () =
       let head = push "green" in
       Sys.rename origin away;
       submit head;
-      eventually "round 2, the repository away: a sandbox" (fun () -> List.length (List.filter (( = ) ("PUT " ^ key)) fake.calls) >= 2);
+      eventually "round 2, the repository away: a sandbox" (fun () -> List.mem (Printf.sprintf "PUT demo/%s/review/rev/2" (Id.to_string a)) fake.calls);
       Eio.Time.sleep (clock ()) 4.;
       Alcotest.(check int) "  held" 1 (reviews ());
       Sys.rename away origin;
       eventually ~timeout:90. "  back: approved" (fun () -> status admin a = "done");
-      on "  at the commit pushed" review_branch head);
+      on 2 "  at the commit pushed" review_branch head);
+  Eio.Promise.resolve stopper ()
+
+(* Round 1's sandbox still there when round 2 is submitted (s1f4mb1t): its
+   deletion refused; or the host down since the verdict; or stopped in the
+   agent's turn on round 1, which goes on; or started again and attached to
+   that agent before round 2, which it then approves: refused, as its tools are
+   its own sandbox's (coalesce-04). Round 2 is reviewed in a sandbox of its
+   own, at its own commit, and round 1's goes. *)
+let test_host_review_rounds how () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd = let ic = Unix.open_process_in cmd in let s = In_channel.input_all ic in ignore (Unix.close_process_in ic); String.trim s in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  ignore (ok (C.set_reviewers admin "demo" [ rev; ilias ]));
+  let a = create admin "Paint the shed" ~owner:bob in
+  let branch = "coalesce/" ^ Id.to_string a in
+  let submit colour =
+    sh (Printf.sprintf "echo %s > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s" colour (q work) git_c git_c (q work) branch);
+    let head = out (Printf.sprintf "git -C %s rev-parse HEAD" (q work)) in
+    ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+    push_round ~client:bob_c ~head a;
+    head
+  in
+  sh (Printf.sprintf "%s checkout -q -b %s" git_c branch);
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  let head1 = submit "blue" in
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, lines, has = fake_host ~tmp () in
+  let go n = Filename.concat tmp (Printf.sprintf "go-%d" n) in
+  let agent_env =
+    (match how with
+    | `In_turn | `Attached -> [ ("FAKE_ACP_HOLD_ROUND_1", go 1); ("FAKE_ACP_HOLD_ROUND_2", go 2) ]
+    | `Kept | `Down -> [ ("FAKE_ACP_CHANGES", "1") ])
+    @ base.env
+  in
+  with_control ~agent:(base.argv, agent_env) ~workspaces @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let server, _ = !last_server in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = { sandbox_config with interval = 2. }; state_file = Filename.concat tmp "rev-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  let id = Printf.sprintf "abscind-demo-%s-review-rev-%d" (Id.to_string a) in
+  let on round what head =
+    let git args = out (Printf.sprintf "git -C %s %s" (q (Filename.concat workspaces (id round))) args) in
+    Alcotest.(check (pair string string)) what ("review/" ^ Id.to_string a, head) (git "rev-parse --abbrev-ref HEAD", git "rev-parse HEAD")
+  in
+  if how <> `In_turn then fake.refuse_delete <- List.init 200 (fun _ -> id 1);
+  let stop1, stopper1 = Eio.Promise.create () in
+  run_host ~sw ~client:rev_c config stop1;
+  let stopper =
+    match how with
+    | `Kept ->
+        eventually "round 1: changes requested" (fun () -> status admin a = "in_progress");
+        stopper1
+    | `Down | `In_turn | `Attached ->
+        (match how with
+        | `In_turn | `Attached -> eventually "round 1: in its turn" (fun () -> has "holding round 1")
+        | _ -> eventually "round 1: changes requested" (fun () -> status admin a = "in_progress"));
+        Eio.Promise.resolve stopper1 ();
+        released admin rev;
+        if how <> `Attached then begin
+          if how = `In_turn then ignore (ok (C.review admin "demo" a ~approve:false ()));
+          snd (Eio.Promise.create ())
+        end
+        else begin
+          let attaches () = List.length (List.filter (( = ) ("ATTACH " ^ id 1)) fake.calls) in
+          let before = attaches () in
+          let stop2, stopper2 = Eio.Promise.create () in
+          run_host ~sw ~client:rev_c config stop2;
+          eventually "attached to it again" (fun () -> attaches () > before);
+          ignore (ok (C.review admin "demo" a ~approve:false ()));
+          stopper2
+        end
+  in
+  on 1 "  at its commit" head1;
+  let head2 = submit "green" in
+  let stopper =
+    if how = `Kept || how = `Attached then stopper
+    else begin
+      let stop2, stopper2 = Eio.Promise.create () in
+      run_host ~sw ~client:rev_c config stop2;
+      stopper2
+    end
+  in
+  let verdicts () = List.map (fun (v : Task.verdict) -> (Handle.to_string v.reviewer, v.approve)) (task admin a).task.verdicts in
+  if how = `In_turn then begin
+    eventually "round 2's session under way" (fun () -> has "holding round 2");
+    eventually "  round 1's sandbox gone meanwhile" (fun () -> List.mem ("DELETE " ^ id 1) fake.calls);
+    Out_channel.with_open_bin (go 2) ignore
+  end;
+  if how = `Attached then begin
+    (* Its sandbox there all along: its deletion refused. *)
+    eventually "round 2's session under way" (fun () -> has "holding round 2");
+    Out_channel.with_open_bin (go 1) ignore;
+    let given () = List.filter (fun l -> contains l "tool review: ") (lines ()) in
+    eventually "round 1's agent approves" (fun () -> given () <> []);
+    Alcotest.(check bool) ("  refused: " ^ List.hd (given ())) true (contains (List.hd (given ())) "ERROR");
+    Alcotest.(check (list (pair string bool))) "  no verdict on round 2" [] (verdicts ());
+    Out_channel.with_open_bin (go 2) ignore
+  end;
+  eventually "round 2 approved" (fun () -> (task admin a).task.round = 2 && verdicts () = [ ("rev", true) ]);
+  on 2 "  at its own commit" head2;
+  fake.refuse_delete <- [];
+  eventually "round 1's sandbox gone" (fun () -> List.mem ("DELETE " ^ id 1) fake.calls);
+  eventually "  and round 2's" (fun () -> List.mem ("DELETE " ^ id 2) fake.calls);
   Eio.Promise.resolve stopper ()
 
 (* Another round submitted while an agent reviews the first (4dpmaecz): a
@@ -16822,6 +16972,10 @@ let () =
           Alcotest.test_case "asked, then the round pushed: two sandboxes" `Quick test_host_answer_then_review;
           Alcotest.test_case "a round no host pushes: reviewed from the task" `Quick test_host_review_unpushed;
           Alcotest.test_case "a person's branch pushed by hand: reviewed with it" `Quick test_host_review_hand_pushed;
+          Alcotest.test_case "round 1's review sandbox kept: round 2's own (s1f4mb1t)" `Quick (test_host_review_rounds `Kept);
+          Alcotest.test_case "the host down between two review rounds (s1f4mb1t)" `Quick (test_host_review_rounds `Down);
+          Alcotest.test_case "the host stopped in round 1's turn, then round 2 (s1f4mb1t)" `Quick (test_host_review_rounds `In_turn);
+          Alcotest.test_case "round 1's agent, still attached, approves in round 2 (s1f4mb1t)" `Quick (test_host_review_rounds `Attached);
           Alcotest.test_case "a late verdict on an earlier round (4dpmaecz)" `Quick (test_host_review_late ~silent:false);
           Alcotest.test_case "a round submitted in a review's turn, no verdict (4dpmaecz)" `Quick (test_host_review_late ~silent:true);
           Alcotest.test_case "a review of merged work, its branch deleted (vqb3pgz0)" `Quick (test_host_review_merged `Merge_commit);

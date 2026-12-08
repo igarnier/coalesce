@@ -523,8 +523,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
         }
       in
       Eio.Fiber.fork_daemon ~sw (fun () ->
-          (* By workstream root: a session of the workstream in a turn, or open. *)
-          let on_root r f = Sessions.exists sessions (fun s -> s.link.root = Some r && f s) in
+          let slot_purpose (s : Sessions.session) : Sandbox_rules.purpose =
+            match s.kind with Own -> Work | Review -> Review s.round | Answer -> Answer
+          in
           (* It keeps itself going (each pass guarded); called once, as
              it forks its event streams. *)
           Sandbox.run ~gate ?collect_hold ~collect:(if sb.spec.collect_volumes then `On else `Report)
@@ -535,7 +536,11 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
             (* A turn left running, too (q54awap0): on a done
                task no session is open, and [keep] lets go of a sandbox read
                busy three passes in a row: its agent, removed mid-turn. *)
-            ~attached:(fun r -> on_root r (fun _ -> true) || stale_turn_in r)
+            (* By slot (s1f4mb1t): a session of round 2's review keeps no
+               sandbox of round 1's. A turn left running: whose sandbox it is
+               in is not known, so every one of its task's. *)
+            ~attached:(fun (s : Sandbox_rules.slot) ->
+              Sessions.exists sessions (fun x -> x.link.root = Some s.task && slot_purpose x = s.purpose) || stale_turn_in s.task)
             ~code:(fun () -> !has_code ()) ~push
             ~code_in:(fun ~root r -> !code_in ~root r)
             ?held_said
@@ -739,15 +744,16 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
          a workstream's, its root and the saved sessions of its own tasks
          whose root it is; a visit's, the visit's session alone. Never a
          session of the root's other sandbox. *)
-      let slot_tasks ~root ~(kind : Sessions.kind) =
+      let slot_tasks ~root ~(purpose : Sandbox_rules.purpose) =
         let idx = Workstreams.index ~me:me.handle (views ()) in
         List.sort_uniq Id.compare
-          (match kind with
-          | Own ->
+          (match purpose with
+          | Work ->
               List.filter
                 (fun st -> Id.equal (Sandbox_rules.root_of idx st) root && Session_open.kind_of t.opening st = Own)
                 (root :: Runner.saved_tasks t.runner)
-          | Review | Answer -> List.filter (fun st -> Session_open.kind_of t.opening st = kind) [ root ])
+          | Review _ -> List.filter (fun st -> Session_open.kind_of t.opening st = Review) [ root ]
+          | Answer -> List.filter (fun st -> Session_open.kind_of t.opening st = Answer) [ root ])
       in
       (* The workstreams' agents (Attach_links): what happens to sessions
          is the host's, given as functions. *)
@@ -779,7 +785,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
                tools first (the relay replays their unanswered calls), and
                their turns over if this is another agent. *)
             prepare =
-              (fun ~root ~kind ~conn ->
+              (fun ~root ~purpose ~conn ->
+                (* A review's tools: the round its sandbox is for, not the
+                   task's as it is now (s1f4mb1t). *)
+                let round = match purpose with Review r -> r | Work | Answer -> None in
                 List.iter
                   (fun st ->
                     (match Runner.saved t.runner st with
@@ -789,10 +798,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
                            then reopened, or opened, or not. *)
                         Runner.agent_gone t.runner st ~why:"another agent runs in its sandbox, which the earlier request cannot reach"
                     | _ -> ());
-                    Session_open.register ~kind:(Session_open.kind_of t.opening st) t.opening st)
-                  (slot_tasks ~root ~kind));
+                    Session_open.register ?round ~kind:(Session_open.kind_of t.opening st) t.opening ~conn st)
+                  (slot_tasks ~root ~purpose));
             on_no_agent =
-              (fun ~root ~kind -> List.iter (fun st -> Runner.agent_gone t.runner st ~why:"its agent is gone") (slot_tasks ~root ~kind));
+              (fun ~root ~purpose -> List.iter (fun st -> Runner.agent_gone t.runner st ~why:"its agent is gone") (slot_tasks ~root ~purpose));
             on_link_end =
               (fun ~root ~ended link why ->
                 log (Printf.sprintf "%s: %s" (Id.to_string root) why);

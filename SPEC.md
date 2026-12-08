@@ -3135,8 +3135,15 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     Agents give their verdicts in coalesce.
   - An agent's host runs a **review sandbox** for each task it owes a
     verdict on (in review, the agent one of its reviewers, not its owner,
-    with no verdict this round): key `<project>/<task>/review/<agent>`,
-    label `coalesce.review` = the task. It is seeded with the task's branch
+    with no verdict this round): key
+    `<project>/<task>/review/<agent>/<round>`, label `coalesce.review` = the
+    task. One per round (s1f4mb1t): a sandbox or a volume left from an
+    earlier one (the host down since, its deletion failed) is never this
+    one's, which is made beside it; the earlier one goes, with its volumes,
+    once no session of its own is open and no turn left running on the task
+    is awaited. So does one made before the key had the round. An agent's
+    tool calls are answered by the tools registered for its own sandbox, so
+    an earlier round's agent, still running, gives no verdict on this one. It is seeded with the task's branch
     (`coalesce/<task>`, from the repository) checked out as
     `review/<task>`, and the base branch beside it. The branch gone from
     the repository (merged by hand and deleted, say: vqb3pgz0), it is the
@@ -3181,8 +3188,8 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     verdict is sent with the round it was started for, so one that comes
     after another round was submitted is refused; and a turn that ends then
     ends the session, counting no turn of the new round, whose review starts
-    by itself. (A turn left running, by an earlier run or on an earlier link,
-    has no round known: its verdict is sent without one.) If a turn ends without it, the
+    by itself. A turn left running, by an earlier run or on an earlier link,
+    has its sandbox's round; attaching to a later round's ends it. If a turn ends without it, the
     session is prompted once more; if the next turn ends without it too,
     the host ends the session and says so on the task in a note, and the
     agent is not asked again until the next round. The note is said once a

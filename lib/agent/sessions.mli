@@ -110,9 +110,9 @@ type session = private {
   kind : kind;
   round : int option;
       (** a review's: the round it was started for, which its tools send with
-          its verdict (4dpmaecz). None for the other kinds, and for a turn
-          left running whose session is made again (an earlier run's, or one
-          on an earlier link of this run): its round is not known there *)
+          its verdict (4dpmaecz). None for the other kinds. A turn left
+          running has no session: its tools have the round its sandbox is
+          for (s1f4mb1t) *)
   tools : tools option;
       (** the name its coalesce tools' server was given for it, and that
           server (84jyqfmf §2.2); none without MCP *)

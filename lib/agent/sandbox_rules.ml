@@ -71,18 +71,25 @@ let desired_ws ?(busy = false) ?(attached = false) ~me (members : Task_view.t li
    host's at once, one per purpose (its workstream's, a review's, an
    answer's), each under its own key. Every rule keys by slot, never by
    task alone. *)
-type purpose = Work | Review | Answer
+type purpose =
+  | Work
+  | Review of int option
+      (** of that round (s1f4mb1t): a sandbox of another is never this one's;
+          none for one made before its key said it *)
+  | Answer
 type slot = { purpose : purpose; task : Id.t }
 
 let work task = { purpose = Work; task }
 
+let purpose_of r = if is_review r then Review (review_round r) else if is_answer r then Answer else Work
+
 (* A record's slot, from its own labels: a visit's by its label, otherwise
    a workstream's. *)
 let slot_of r =
-  Option.map (fun task -> { purpose = (if is_review r then Review else if is_answer r then Answer else Work); task }) (task_of r)
+  Option.map (fun task -> { purpose = purpose_of r; task }) (task_of r)
 
 let pp_slot ppf s =
-  Format.fprintf ppf "%a%s" Id.pp s.task (match s.purpose with Work -> "" | Review -> " (review)" | Answer -> " (answer)")
+  Format.fprintf ppf "%a%s" Id.pp s.task (match s.purpose with Work -> "" | Review (Some n) -> Printf.sprintf " (review, round %d)" n | Review None -> " (review)" | Answer -> " (answer)")
 
 type why = Stopped | Problem of Problem_kind.recreatable | Egress_not_accepted
 

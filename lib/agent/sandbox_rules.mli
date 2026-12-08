@@ -49,17 +49,25 @@ val answering : review_runs:(Task_view.t -> bool) -> me:Handle.t -> Task_view.t 
     touched. *)
 (** Which sandbox (twfe5hap, row 11): a task may have several of this
     host's at once, one per purpose, each under its own key: its
-    workstream's ([Work]), a review's, an answer's. Every rule keys by
+    workstream's ([Work]), a review's round, an answer's. Every rule keys by
     slot, never by task alone. *)
-type purpose = Work | Review | Answer
+type purpose =
+  | Work
+  | Review of int option
+      (** of that round (s1f4mb1t): a sandbox of another is never this one's;
+          none for one made before its key said it *)
+  | Answer
 
 type slot = { purpose : purpose; task : Id.t }
 
 (** A workstream's slot. *)
 val work : Id.t -> slot
 
-(** A record's slot, from its own labels (a visit's by its label,
-    otherwise a workstream's); [None] for a record of no task. *)
+(** What a record's sandbox is for, from its own labels (a visit's by its
+    label, otherwise a workstream's) and, a review's round, its key. *)
+val purpose_of : record -> purpose
+
+(** A record's slot; [None] for a record of no task. *)
 val slot_of : record -> slot option
 
 val pp_slot : Format.formatter -> slot -> unit

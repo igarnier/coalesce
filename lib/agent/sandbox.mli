@@ -135,7 +135,7 @@ val run :
   ?once:bool ->
   ?dry_run:bool ->
   ?busy:(Id.t -> bool) ->
-  ?attached:(Id.t -> bool) ->
+  ?attached:(Sandbox_rules.slot -> bool) ->
   ?code:(unit -> bool) ->
   ?ended:(Task_view.t -> bool) ->
   ?code_in:(root:Id.t -> record -> Seed_hold.known) ->

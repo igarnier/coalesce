@@ -236,8 +236,12 @@ let task_of (r : record) =
 (** The control plane's key for [task]'s sandbox. *)
 let key ~project task = project ^ "/" ^ Id.to_string task
 
-(** A review sandbox's (SPEC §10.4, Reviews): one per task and reviewer. *)
-let review_key ~project ~me task = key ~project task ^ "/review/" ^ Handle.to_string me
+(** A review sandbox's (SPEC §10.4, Reviews): one per task, reviewer and
+    round (s1f4mb1t), so that no round is given an earlier one's code, from a
+    sandbox or a volume left behind. Without [round]: as they were named
+    before. *)
+let review_key ~project ~me ?round task =
+  key ~project task ^ "/review/" ^ Handle.to_string me ^ match round with Some r -> "/" ^ string_of_int r | None -> ""
 
 let label_review = "coalesce.review"
 
@@ -249,6 +253,13 @@ let label_answer = "coalesce.answer"
 
 (** A sandbox where its principal reviews someone's task. *)
 let is_review (r : record) = List.mem_assoc label_review r.labels
+
+(** The round a review's sandbox is for, from its key; none for one made
+    before the key had it. *)
+let review_round (r : record) =
+  match Option.map (fun k -> List.rev (String.split_on_char '/' k)) r.key with
+  | Some (n :: _ :: "review" :: _) -> int_of_string_opt n
+  | _ -> None
 
 (** A sandbox where its principal answers a question on someone's task. *)
 let is_answer (r : record) = List.mem_assoc label_answer r.labels
@@ -465,13 +476,13 @@ let record_of_volume (v : volume) =
   { id = v.vid; key = Some v.vkey; state = Gone; detail = ""; exit_status = None; egress = Unknown ""; labels = v.vlabels; problems = []; suspended = None; created = None }
 
 (* A visit's volume: by its labels, or by its key's shape
-   (<project>/<task>/review/<who>, …/answer/<who>) for one labelled before
-   the visits' labels. *)
+   (<project>/<task>/review/<who>, with its round or, before s1f4mb1t,
+   without; …/answer/<who>) for one labelled before the visits' labels. *)
 let is_visit_volume (v : volume) =
   is_visit (record_of_volume v)
   ||
   match List.rev (String.split_on_char '/' v.vkey) with
-  | _ :: ("review" | "answer") :: _ -> true
+  | _ :: ("review" | "answer") :: _ | _ :: _ :: "review" :: _ -> true
   | _ -> false
 
 (** The volumes carrying all of [labels] (abscind's GET /v1/volumes, for
@@ -542,7 +553,9 @@ let labels ?server ~project ~me ?task () =
   @ (match task with Some t -> [ (label_task, Id.to_string t) ] | None -> [])
   @ match server with Some id -> [ (label_server, id) ] | None -> []
 
-(** A task's own keys: its workstream's, and this principal's visits'. *)
+(** A task's own keys: its workstream's, and this principal's visits'. For
+    what was made before the server's label, so before a review's key had its
+    round: the older one alone. *)
 let task_keys ~project ~me task = [ key ~project task; review_key ~project ~me task; answer_key ~project ~me task ]
 
 (** Of [records], those this server may use: its own, and those made

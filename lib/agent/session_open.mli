@@ -29,13 +29,13 @@ val create : ctx -> t
     the fewest tools). *)
 val kind_of : t -> Id.t -> Sessions.kind
 
-(** The task's tools registered under its serverId (MCP over ACP), before
+(** The task's tools registered for the agent on [conn], under its serverId (MCP over ACP), before
     its agent is reached: a relay replays the agent's unanswered tool calls
     as soon as a host attaches. [round], here and below: a review's, sent with
     its verdict ([Sessions.session]'s). *)
-val register : ?round:int -> kind:Sessions.kind -> t -> Id.t -> unit
+val register : ?round:int -> kind:Sessions.kind -> t -> conn:string -> Id.t -> unit
 
-val registered : t -> Id.t -> Coalesce_mcp.Mcp.t option
+val registered : t -> conn:string -> Id.t -> Coalesce_mcp.Mcp.t option
 
 (** The declarations of the task's server for session/new, /load and
     /resume (an "acp" server, or one at a secret local URL), and the
@@ -61,7 +61,7 @@ val open_session :
     request's failure is raised. *)
 val failed : t -> Id.t -> string -> exn -> failure
 
-(** A server by serverId or URL secret (MCP over HTTP). *)
+(** A server by its URL's secret (MCP over HTTP). *)
 val find : t -> string -> Coalesce_mcp.Mcp.t option
 
 (** A tool call over ACP to one of these servers, keyed for idempotency by
