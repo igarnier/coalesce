@@ -121,10 +121,8 @@ type option_ = { option_id : string; kind : Option_kind.t; name : string }
 
 type permission = {
   title : string;
+  what : Tool_calls.what;
   options : option_ list;
-  command : string option;
-      (** the full command of a shell tool call (its [rawInput.command]),
-          when the title is only a summary or cut short *)
   request_id : string;
       (** the request's JSON-RPC id, as JSON text: the same when a relay sends
           the request again *)
@@ -132,6 +130,8 @@ type permission = {
       (** the tool call's [kind] (ACP: read, edit, execute, fetch, …,
           other), as the adapter reports it *)
 }
+
+let pick (p : permission) kinds = List.find_map (fun k -> List.find_opt (fun o -> o.kind = k) p.options) kinds
 
 type mcp_handler = server:string -> json -> [ `Reply of json | `No_reply | `No_server | `Failed of string ]
 
@@ -146,6 +146,7 @@ type t = {
   on_update : session:string -> update -> unit;
   on_permission : session:string -> permission -> string option;
   mcp_active : (string, unit) Hashtbl.t;  (** active (serverId, requestId) *)
+  calls : Tool_calls.t;  (** the open tool calls, for the requests that only name one *)
   permissions_in_flight : (string, int) Hashtbl.t;  (** by session: its permission requests not yet answered *)
   on_stale : (json -> json -> unit) option;
       (** a response to a request that is not this client's (its id, the
@@ -245,6 +246,7 @@ let handle_update t params =
   let session = str (member "sessionId" params) in
   match member "update" params with
   | Some u -> (
+      Tool_calls.note t.calls ~session u;
       match str (member "sessionUpdate" u) with
       | "config_option_update" -> note_config_options t ~session (member "configOptions" u)
       | "agent_message_chunk" -> (
@@ -270,14 +272,9 @@ let handle_permission t id params =
     match member "toolCall" params with Some tc -> str (member "title" tc) | None -> ""
   in
   let tool_kind = Tool_kind.of_string (match member "toolCall" params with Some tc -> str (member "kind" tc) | None -> "") in
-  let command =
-    match member "toolCall" params with
-    | Some tc -> (
-        match member "rawInput" tc with
-        | Some ri -> ( match member "command" ri with Some (`String c) when String.trim c <> "" -> Some c | _ -> None)
-        | None -> None)
-    | None -> None
-  in
+  (* Now, before anything waits: a later update changes nothing in what is
+     asked. *)
+  let what = Tool_calls.what t.calls ~session (member "toolCall" params) in
   let options =
     match member "options" params with
     | Some (`List l) ->
@@ -290,7 +287,7 @@ let handle_permission t id params =
     | _ -> []
   in
   let outcome =
-    match t.on_permission ~session { title; options; command; request_id = Yojson.Safe.to_string id; tool_kind } with
+    match t.on_permission ~session { title; what; options; request_id = Yojson.Safe.to_string id; tool_kind } with
     | Some option_id -> `Assoc [ ("outcome", `String "selected"); ("optionId", `String option_id) ]
     | None -> `Assoc [ ("outcome", `String "cancelled") ]
   in
@@ -408,6 +405,7 @@ let over ?id_prefix ?on_stale ?(on_gone = ignore) ?(answer_within = Coalesce_req
       on_permission;
       on_mcp;
       mcp_active = Hashtbl.create 8;
+      calls = Tool_calls.create ();
       permissions_in_flight = Hashtbl.create 8;
       on_stale;
       on_gone;

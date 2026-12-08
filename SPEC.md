@@ -1825,7 +1825,16 @@ instruction to work on it; questions and answers go through the board
   tool call would do: the full command when the request carries one
   (`toolCall.rawInput.command`, for shell tools), otherwise the tool call's
   title, which Claude cuts short for long commands, in a fenced code block
-  (so `dune build @runtest` mentions no one). The answer goes back to
+  (so `dune build @runtest` mentions no one). A request with neither (Vibe's
+  have the tool call's id alone, 45tjqnpy) is shown as that call was last
+  said in the session's updates (`tool_call`, `tool_call_update`) when the
+  request came: its command, or its title and whole `rawInput`. Such a text
+  is shown whole or not at all: past its bound (Bounds below), the question
+  says that it is too long, and of a command shows no part, nor its title.
+  Where nothing is known of the call (the host restarted since its update),
+  it says that, with the call's id. Where the host itself allows or rejects,
+  it takes the option for once before a lasting one, whatever their order.
+  A person's answer goes back to
   the agent as the option of that name (picking it closes the question);
   any other reply rejects, and the host then closes the question with a
   note (`resolve`), unless the reply closed it already. The end of the
@@ -1890,7 +1899,9 @@ instruction to work on it; questions and answers go through the board
   for a later session. A shell command, titled by the command itself
   (kind `execute`), is asked about whatever it starts with. An allow rule
   in the agent's own settings for `mcp__coalesce__*` matches nothing: the
-  calls come to the host, which allows them at once.
+  calls come to the host, which allows them at once. The title and the kind
+  are the request's own, never from the call's updates: with Vibe, whose
+  requests have neither, the coalesce tools go by the policy (ye1r8bv2).
 - **What a policy is worth** (dcx2smsd): permission questions are a
   courtesy, not a boundary.
   - **The agent's own software asks them:** its adapter, inside the
@@ -2001,6 +2012,7 @@ instruction to work on it; questions and answers go through the board
   | Input | Where | Bound | Constant |
   |---|---|---|---|
   | Permission requests in flight | host (ACP), per session the agent names, and per connection | 4 a session, 32 a connection; past either, answered `cancelled` at once (not allowed) | `Acp.max_permissions_in_flight`, `Acp.max_permissions_per_connection` |
+  | Open tool calls remembered, for the requests that only name one | host (ACP), per connection | 64, the one longest without news forgotten first; a title, and a command or input as shown, 16 KiB each: past it, only that it was too long; an id or a session's name over 256 bytes: not remembered | `Tool_calls.max_calls`, `Tool_calls.max_text`, `Tool_calls.max_id` |
   | Tool calls in flight | host (each session's tools server, over ACP or HTTP) | 8; past it, an MCP error at once | `Session_open.max_tool_calls` |
   | Messages from the relay, queued | host | 64 MiB (one message always admitted); past it the host reads nothing more from the relay, which keeps what is not acknowledged (the relay sends no pings, so none is missed) | `Attach.default_max_queued` |
   | One message on the wire | host (WebSocket, ACP stdio) | 16 MiB | `Websocket.default_max_message` |

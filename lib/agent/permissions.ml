@@ -42,6 +42,19 @@ let own_tool (tools : (string * Coalesce_mcp.Mcp.t) option) (p : Acp.permission)
 
 let intro = "The agent asks permission to run:"
 
+(* In fenced blocks: rendered as code, and their "@..." are not mentions
+   (which would address the question to them). *)
+let shown (w : Tool_calls.what) =
+  let block = Host_text.code_block in
+  let by_id said call = if call = "" then said else said ^ " Its tool call:\n\n" ^ block (Log_text.shown call) in
+  match w with
+  | Command s | Title s -> block s
+  | Input { title = None; input } -> block input
+  | Input { title = Some title; input } -> block title ^ "\n\nIts input:\n\n" ^ block input
+  | Input_too_long { title } -> block title ^ "\n\nIts input is too long to show."
+  | Too_long { call } -> by_id "(Too long to show.)" call
+  | Not_said { call } -> by_id "(It did not say what.)" call
+
 let is_ours ~me (e : Entry.t) =
   e.kind = Question && e.via_host && Handle.equal e.author me && e.choices <> [] && String.starts_with ~prefix:intro e.body
 
@@ -106,7 +119,7 @@ let answers ~question ~asked (r : Sessions.reply) =
   && match r.question with Some q -> Entry.Key.equal q.key question && q.entry.via_host | None -> false
 
 let ask ?task t ~conn ~sid (p : Acp.permission) =
-  let pick kinds = List.find_map (fun (o : Acp.option_) -> if List.mem o.kind kinds then Some o.option_id else None) p.options in
+  let pick kinds = Option.map (fun (o : Acp.option_) -> o.option_id) (Acp.pick p kinds) in
   let reject () = pick [ Acp.Option_kind.Reject_once; Reject_always ] in
   (* The coalesce tools enforce their own rules (scope): always allowed.
      Recognised by what the adapter reports, not by text the agent writes
@@ -148,7 +161,7 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
            until the host exports it: no approval (SPEC §10.4). *)
         match Lazy.force session with
         | Some s when s.link.confined ->
-            t.log (Printf.sprintf "%s: allowed (sandbox with an allow-list): %s" (Id.to_string s.task) (Log_text.shown p.title));
+            t.log (Printf.sprintf "%s: allowed (sandbox with an allow-list): %s" (Id.to_string s.task) (Log_text.shown (Tool_calls.brief p.what)));
             `Allow
         | _ -> `Ask)
   in
@@ -167,11 +180,7 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
           let long = List.filter (fun ((l, o) : string * Acp.option_) -> l <> o.name) labels in
           let body =
             Printf.sprintf "%s\n\n%s\n\nAnswer with one of the choices (anything else rejects).%s" intro
-              (* The full command when the request has it (Claude's title
-                 is a summary, cut short for long commands), in a fenced
-                 block: rendered as code, and its "@..." are not mentions
-                 (which would address the question to them). *)
-              (Host_text.code_block (Option.value p.command ~default:p.title))
+              (shown p.what)
               (String.concat ""
                  (List.map (fun ((l, o) : string * Acp.option_) -> Printf.sprintf "\n\n%s: %s" l o.name) long))
           in
@@ -258,7 +267,8 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
               (* (Again for a question still open from an earlier run.) *)
               t.log
                 (Printf.sprintf "%s: permission %s: %s" (Id.to_string s.task)
-                   (match st with `Open _ -> "still asked" | `Ask -> "asked") p.title);
+                   (match st with `Open _ -> "still asked" | `Ask -> "asked")
+                   (Log_text.shown (Tool_calls.brief p.what)));
               (* Outside the question lock (released with the post above):
                  close_if_ours takes it. *)
               close_if_ended

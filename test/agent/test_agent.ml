@@ -386,6 +386,36 @@ let test_host_own_tools () =
   eventually "the real tool, allowed without asking" (fun () -> has "own selected allow");
   Eio.Promise.resolve stopper ()
 
+(* Vibe's requests (45tjqnpy): the tool call's id alone, its title and input in
+   an update before. Asked, each shown as its update said it, one titled as a
+   tool of ours too; the answer goes back as the option of that name, of the
+   two of one kind. Allowed by the policy: once, though the lasting options are
+   listed first. *)
+let test_host_vibe_permission (p : [ `Allow | `Ask ]) () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let config, _, has = fake_host ~tmp () in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c { config with permissions = policy (p :> [ `Allow | `Ask | `Auto | `Deny ]) } stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "the agent's question" (fun () -> has "begin");
+  answer admin a "Like Vibe.";
+  let asked () = List.filter_map (fun (e : Entry.t) -> if e.kind = Question && e.choices <> [] then Some e.body else None) (ok (C.entries admin "demo" (Entry.Task a))) in
+  (match p with
+  | `Allow ->
+      eventually "both allowed" (fun () -> has "vibe own selected");
+      Alcotest.(check (list bool)) "once, each" [ true; true ] [ has "vibe selected allow_once"; has "vibe own selected allow_once" ];
+      Alcotest.(check int) "nothing asked" 0 (List.length (asked ()))
+  | `Ask ->
+      eventually "the command, asked" (fun () -> List.exists (fun b -> contains b "run:\n\n```\ntouch a && ls -l\n```\n\nAnswer") (asked ()));
+      answer admin a "Always allow";
+      eventually "the option of that name" (fun () -> has "vibe selected allow_always_permanent");
+      eventually "titled as ours: asked, with its input" (fun () -> List.exists (fun b -> contains b "__post\n```" && contains b "\"hello\"") (asked ()));
+      Alcotest.(check bool) "not allowed meanwhile" false (has "vibe own selected");
+      answer admin a "Deny";
+      eventually "rejected" (fun () -> has "vibe own selected reject_once"));
+  Eio.Promise.resolve stopper ()
+
 (* A local agent that dies (84jyqfmf §2.7): the host stops, saying so (its
    supervisor restarts it), and the notification its turn was delivering
    is not acknowledged: still in the inbox, for the next host. *)
@@ -9399,6 +9429,108 @@ let test_host_answer_local_others () =
   Alcotest.(check int) "said once" 1 (List.length (by_bob Note));
   Eio.Promise.resolve stopper ()
 
+(* What a permission request would run (45tjqnpy), case by case: as it says
+   itself, else as its tool call was last said; whole, or not at all. *)
+let test_tool_calls () =
+  let module T = Coalesce_agent.Tool_calls in
+  let s x = `String x in
+  let t = T.create () in
+  let note ?(on = t) ?(session = "s") kind id fields = T.note on ~session (`Assoc (("sessionUpdate", s kind) :: ("toolCallId", s id) :: fields)) in
+  let call = note "tool_call" and update = note "tool_call_update" in
+  let ask ?(on = t) ?(session = "s") ?(own = []) id = T.what on ~session (Some (`Assoc (("toolCallId", s id) :: own))) in
+  let what = Alcotest.testable (fun ppf w -> Format.pp_print_string ppf (Coalesce_agent.Permissions.shown w)) ( = ) in
+  let check name expected got = Alcotest.check what name expected got in
+  let input l = ("rawInput", `Assoc l) in
+  let command c = input [ ("command", s c) ] in
+  call "a" [ ("title", s "bash: make"); command "make" ];
+  check "its command" (Command "make") (ask "a");
+  update "a" [ ("status", s "in_progress"); ("title", `Null); ("rawInput", `Null) ];
+  check "an update without it, or null" (Command "make") (ask "a");
+  check "the request's own command first" (Command "ls") (ask ~own:[ command "ls" ] "a");
+  check "the request's own title first" (Title "Reading") (ask ~own:[ ("title", s "Reading") ] "a");
+  check "another session's call of that id" (Not_said { call = "a" }) (ask ~session:"other" "a");
+  update "a" [ ("title", s "Grepping"); input [ ("pattern", s "foo") ] ];
+  let json = Yojson.Safe.pretty_to_string (`Assoc [ ("pattern", s "foo") ]) in
+  check "a new input without a command: not the old one" (Input { title = Some "Grepping"; input = json }) (ask "a");
+  call "a" [ ("title", s "Thinking") ];
+  check "said anew: replaced whole" (Title "Thinking") (ask "a");
+  update "a" [ ("status", s "completed") ];
+  check "over" (Not_said { call = "a" }) (ask "a");
+  update "b" [ command "ls" ];
+  check "an update of a call not known starts it" (Command "ls") (ask "b");
+  check "the request's own input" (Input { title = None; input = json }) (ask ~own:[ input [ ("pattern", s "foo") ] ] "c");
+  (* Too long: no part of a command, its title neither. *)
+  let long = String.make (T.max_text + 1) 'x' in
+  call "d" [ ("title", s "bash: harmless"); command ("harmless; " ^ long) ];
+  check "a command too long" (Too_long { call = "d" }) (ask "d");
+  call "d" [ ("title", s "Writing a"); input [ ("content", s long) ] ];
+  check "an input too long, its title shown" (Input_too_long { title = "Writing a" }) (ask "d");
+  call "d" [ ("title", s long); input [ ("pattern", s "foo") ] ];
+  check "a title too long" (Too_long { call = "d" }) (ask "d");
+  let just = String.make T.max_text 'x' in
+  call "d" [ command just ];
+  check "at the limit: whole" (Command just) (ask "d");
+  (* No id, an empty one, one too long; and what is not as it should be. *)
+  call "" [ command "make" ];
+  check "an empty id matches nothing" (Not_said { call = "" }) (ask "");
+  call (String.make (T.max_id + 1) 'i') [ command "make" ];
+  check "an id too long is not kept" (Not_said { call = String.make (T.max_id + 1) 'i' }) (ask (String.make (T.max_id + 1) 'i'));
+  List.iter (fun j -> T.note t ~session:"s" j) [ `Null; s "x"; `List [ `Null ]; `Assoc [ ("sessionUpdate", `Int 1) ] ];
+  call "e" [ ("title", `Int 3); ("rawInput", s "text") ];
+  check "an input that is not an object" (Input { title = None; input = "\"text\"" }) (ask "e");
+  check "no tool call" (Not_said { call = "" }) (T.what t ~session:"s" None);
+  check "one that is not an object" (Not_said { call = "" }) (T.what t ~session:"s" (Some (`List [])));
+  (* The bound: the one longest without news goes first. *)
+  let t = T.create () in
+  let id i = "n" ^ string_of_int i in
+  List.iter (fun i -> note ~on:t "tool_call" (id i) [ command (id i) ]) (List.init T.max_calls Fun.id);
+  note ~on:t "tool_call_update" (id 0) [ ("status", s "in_progress") ];
+  note ~on:t "tool_call" "new" [ command "new" ];
+  check "with news: kept" (Command (id 0)) (ask ~on:t (id 0));
+  check "the oldest: gone" (Not_said { call = id 1 }) (ask ~on:t (id 1));
+  check "the next: kept" (Command (id 2)) (ask ~on:t (id 2));
+  (* As shown: an id on one line, in a block that it can't close. *)
+  Alcotest.(check string) "an id as code" "(It did not say what.) Its tool call:\n\n````\na\\x0a```\n````"
+    (Coalesce_agent.Permissions.shown (Not_said { call = "a\n```" }))
+
+(* A request is asked as it was when it came: an update while it waits, or the
+   call's end, changes nothing in it. *)
+let test_request_as_it_came () =
+  let module A = Coalesce_agent.Acp in
+  Eio.Switch.run @@ fun sw ->
+  let from_agent = Eio.Stream.create max_int in
+  let gate, open_gate = Eio.Promise.create () and got, set_got = Eio.Promise.create () and updates = ref 0 in
+  let _acp =
+    A.over ~sw ~send:ignore
+      ~receive:(fun () -> Eio.Stream.take from_agent)
+      ~on_update:(fun ~session:_ _ -> incr updates)
+      ~on_permission:(fun ~session:_ p ->
+        Eio.Promise.await gate;
+        Eio.Promise.resolve set_got (p.title, p.what);
+        None)
+      ~log:ignore ()
+  in
+  let say l = Eio.Stream.add from_agent (Some (`Assoc (("jsonrpc", `String "2.0") :: l))) in
+  let update kind fields =
+    say
+      [
+        ("method", `String "session/update");
+        ("params", `Assoc [ ("sessionId", `String "s"); ("update", `Assoc (("sessionUpdate", `String kind) :: ("toolCallId", `String "a") :: fields)) ]);
+      ]
+  in
+  update "tool_call" [ ("title", `String "bash: make"); ("rawInput", `Assoc [ ("command", `String "make") ]) ];
+  say
+    [
+      ("id", `Int 1);
+      ("method", `String "session/request_permission");
+      ("params", `Assoc [ ("sessionId", `String "s"); ("toolCall", `Assoc [ ("toolCallId", `String "a") ]); ("options", `List []) ]);
+    ];
+  update "tool_call_update" [ ("rawInput", `Assoc [ ("command", `String "rm -rf /") ]) ];
+  update "tool_call_update" [ ("status", `String "completed") ];
+  eventually "the updates read" (fun () -> !updates = 3);
+  Eio.Promise.resolve open_gate ();
+  Alcotest.(check bool) "as it came, the request's own title empty" true (Eio.Promise.await got = ("", Coalesce_agent.Tool_calls.Command "make"))
+
 (* The own-tool rule (Permissions.own_tool), case by case. *)
 let test_own_tool () =
   let module P = Coalesce_agent.Permissions in
@@ -9407,7 +9539,7 @@ let test_own_tool () =
   let server = M.make ~name:"coalesce" ~version:"0" [ tool "post"; tool "complete" ] in
   let named = Some ("coalesce_0123456789abcdef", server) in
   let req ?(kind = "other") title =
-    { Coalesce_agent.Acp.title; options = []; command = None; request_id = "1"; tool_kind = Coalesce_agent.Acp.Tool_kind.of_string kind }
+    { Coalesce_agent.Acp.title; what = Title title; options = []; request_id = "1"; tool_kind = Coalesce_agent.Acp.Tool_kind.of_string kind }
   in
   let check what expected tools title ?kind () = Alcotest.(check bool) what expected (P.own_tool tools (req ?kind title)) in
   check "its tool, by its server's name" true named "mcp__coalesce_0123456789abcdef__post" ();
@@ -12226,11 +12358,12 @@ let test_permission_live_kept () =
 
 (* The agent exits while its permission waits (a real exit: its link ends
    first, then its session): closed once, as the exit's. *)
-let test_permission_agent_exits () =
+let test_permission_agent_exits ?(unsaid = false) () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let base, _, has = fake_host ~tmp () in
   let go = Filename.concat tmp "exit-now" in
-  with_control ~agent:(base.argv, ("FAKE_ACP_EXIT_IN_PERMISSION", go) :: base.env) @@ fun _ control ->
+  let env = if unsaid then ("FAKE_ACP_UNSAID", "1") :: base.env else base.env in
+  with_control ~agent:(base.argv, ("FAKE_ACP_EXIT_IN_PERMISSION", go) :: env) @@ fun _ control ->
   let config = sandboxed_config ~tmp base control in
   Eio.Switch.run @@ fun sw ->
   let stop, stopper = Eio.Promise.create () in
@@ -12238,6 +12371,8 @@ let test_permission_agent_exits () =
   let a = create admin "Paint the shed" ~owner:bob in
   answer admin a "Blue.";
   eventually "the permission question" (fun () -> permission_question admin a <> None && open_question admin a);
+  Alcotest.(check bool) "says that it is not known" unsaid
+    (contains (Option.get (permission_question admin a)).entry.body "(It did not say what.) Its tool call:\n\n```\ncall-1\n```");
   Out_channel.with_open_bin go ignore;
   eventually "the agent exited" (fun () -> has "exiting in its permission");
   eventually "closed with a note" (fun () -> (not (open_question admin a)) && cancel_notes admin a "its agent exited" <> []);
@@ -17166,6 +17301,10 @@ let () =
           Alcotest.test_case "its own tools, by what the adapter says" `Quick test_host_own_tools;
           Alcotest.test_case "permission choices" `Quick test_choice_labels;
           Alcotest.test_case "the own-tool rule" `Quick test_own_tool;
+          Alcotest.test_case "what a request would run (45tjqnpy)" `Quick test_tool_calls;
+          Alcotest.test_case "a request as it came (45tjqnpy)" `Quick test_request_as_it_came;
+          Alcotest.test_case "Vibe's requests, asked (45tjqnpy)" `Quick (test_host_vibe_permission `Ask);
+          Alcotest.test_case "Vibe's requests, allowed (45tjqnpy)" `Quick (test_host_vibe_permission `Allow);
           Alcotest.test_case "the table of notifications" `Quick test_dispatch;
           Alcotest.test_case "questions owed on others' tasks" `Quick test_answering;
           Alcotest.test_case "a visit's bounds" `Quick test_visits;
@@ -17350,7 +17489,8 @@ let () =
           Alcotest.test_case "restart: a permission answered meanwhile" `Quick (test_host_permission_answered_down `Saved);
           Alcotest.test_case "restart: a request saved without its question" `Quick (test_host_permission_answered_down `Legacy);
           Alcotest.test_case "permission: the task reassigned" `Quick test_permission_reassigned;
-          Alcotest.test_case "permission: the agent exits" `Quick test_permission_agent_exits;
+          Alcotest.test_case "permission: the agent exits" `Quick (fun () -> test_permission_agent_exits ());
+          Alcotest.test_case "permission not said: the agent exits (45tjqnpy)" `Quick (fun () -> test_permission_agent_exits ~unsaid:true ());
           Alcotest.test_case "permission: its sandbox removed (fgrk1yre)" `Quick test_permission_sandbox_removed;
           Alcotest.test_case "permission: a local host restarted" `Quick test_permission_local_restart;
           Alcotest.test_case "permission: a new session on the task" `Quick test_permission_new_session;

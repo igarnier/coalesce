@@ -227,9 +227,14 @@ let working sid =
              ] );
        ])
 
+let outcome r =
+  match Option.bind (member "result" r) (member "outcome") with
+  | Some o -> ( match str (member "outcome" o) with "selected" -> "selected " ^ str (member "optionId" o) | other -> other)
+  | None -> "no outcome"
+
 let request_permission ?(kind = "execute") ?(cut = true) sid title =
-  let r =
-    call_client "session/request_permission"
+  outcome
+    (call_client "session/request_permission"
       (`Assoc
          [
            ("sessionId", `String sid);
@@ -249,11 +254,39 @@ let request_permission ?(kind = "execute") ?(cut = true) sid title =
                  `Assoc [ ("optionId", `String "allow-once"); ("name", `String "Allow once"); ("kind", `String "allow_once") ];
                  `Assoc [ ("optionId", `String "reject-once"); ("name", `String "Reject"); ("kind", `String "reject_once") ];
                ] );
+         ]))
+
+(* As Vibe does (3.1.5): the tool call in an update, the request with its id
+   alone. Its options, but the lasting ones listed first. *)
+let request_like_vibe sid ~call ~title ~kind input =
+  let update fields =
+    send
+      (`Assoc
+         [
+           ("jsonrpc", `String "2.0");
+           ("method", `String "session/update");
+           ("params", `Assoc [ ("sessionId", `String sid); ("update", `Assoc (("toolCallId", `String call) :: ("kind", `String kind) :: fields)) ]);
          ])
   in
-  match Option.bind (member "result" r) (member "outcome") with
-  | Some o -> ( match str (member "outcome" o) with "selected" -> "selected " ^ str (member "optionId" o) | other -> other)
-  | None -> "no outcome"
+  update [ ("sessionUpdate", `String "tool_call"); ("title", `String title); ("status", `String "pending"); ("rawInput", `Assoc input) ];
+  update [ ("sessionUpdate", `String "tool_call_update"); ("status", `String "in_progress") ];
+  let option (id, name, kind) = `Assoc [ ("optionId", `String id); ("name", `String name); ("kind", `String kind) ] in
+  outcome
+    (call_client "session/request_permission"
+       (`Assoc
+          [
+            ("sessionId", `String sid);
+            ("toolCall", `Assoc [ ("toolCallId", `String call) ]);
+            ( "options",
+              `List
+                (List.map option
+                   [
+                     ("allow_always", "Allow for remainder of this session", "allow_always");
+                     ("allow_always_permanent", "Always allow", "allow_always");
+                     ("allow_once", "Allow once", "allow_once");
+                     ("reject_once", "Deny", "reject_once");
+                   ]) );
+          ]))
 
 (* ---------- Main loop ---------- *)
 
@@ -456,6 +489,13 @@ let () =
             let name = Option.value (Hashtbl.find_opt server_names sid) ~default:"coalesce" in
             log "own %s" (request_permission ~kind:"other" ~cut:false sid ("mcp__" ^ name ^ "__post"))
           end
+          else if contains text "Like Vibe" then begin
+            let command = "touch a && ls -l" in
+            log "vibe %s" (request_like_vibe sid ~call:"entry-1" ~title:("bash: " ^ command) ~kind:"execute" [ ("command", `String command) ]);
+            (* A tool call titled as one of ours, in its update only. *)
+            let name = Option.value (Hashtbl.find_opt server_names sid) ~default:"none" in
+            log "vibe own %s" (request_like_vibe sid ~call:"entry-2" ~title:("mcp__" ^ name ^ "__post") ~kind:"other" [ ("body", `String "hello") ])
+          end
           else if contains text "Close your output" then begin
             (* It can no longer be talked to, and goes on running. *)
             log "closing its output";
@@ -485,7 +525,8 @@ let () =
             | None -> ());
             (* FAKE_ACP_EXIT_IN_PERMISSION=<file>: the permission asked,
                the agent exits once <file> exists, its request unanswered
-               (5cwtj0p0: an agent gone while its permission waits). *)
+               (5cwtj0p0: an agent gone while its permission waits).
+               FAKE_ACP_UNSAID: without saying for what (45tjqnpy). *)
             (match Sys.getenv_opt "FAKE_ACP_EXIT_IN_PERMISSION" with
             | Some file ->
                 incr next_id;
@@ -501,12 +542,15 @@ let () =
                              ("sessionId", `String sid);
                              ( "toolCall",
                                `Assoc
-                                 [
-                                   ("toolCallId", `String "call-1");
-                                   ("title", `String "rm -rf build");
-                                   ("kind", `String "execute");
-                                   ("rawInput", `Assoc [ ("command", `String "rm -rf build") ]);
-                                 ] );
+                                 (("toolCallId", `String "call-1")
+                                 ::
+                                 (if Sys.getenv_opt "FAKE_ACP_UNSAID" <> None then []
+                                  else
+                                    [
+                                      ("title", `String "rm -rf build");
+                                      ("kind", `String "execute");
+                                      ("rawInput", `Assoc [ ("command", `String "rm -rf build") ]);
+                                    ])) );
                              ( "options",
                                `List
                                  [

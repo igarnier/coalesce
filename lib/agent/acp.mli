@@ -14,6 +14,8 @@
     - permission requests in flight: at most {!max_permissions_in_flight} a
       session and {!max_permissions_per_connection} in all; past either,
       answered cancelled at once (not allowed), hyvyfy85;
+    - the open tool calls ({!Tool_calls}), for the requests that only name
+      one;
     - per session, its model option as the agent last said. *)
 
 type json = Yojson.Safe.t
@@ -85,21 +87,26 @@ module Tool_kind : sig
   val of_string : string -> t
 end
 
-(** A permission request: the tool call's title, and the options. The
-    answer is [Some optionId] or [None] (cancelled). *)
 type option_ = { option_id : string; kind : Option_kind.t; name : string }
 
+(** A permission request: what it would run, and the options. The answer is
+    [Some optionId] or [None] (cancelled). *)
 type permission = {
   title : string;
+      (** the request's own ([""]: none), by which the host knows its own tools
+          ({!Permissions.own_tool}): never one from the call's updates *)
+  what : Tool_calls.what;  (** what is shown of it, from its updates if need be *)
   options : option_ list;
-  command : string option;
-      (** the full command of a shell tool call (its [rawInput.command]),
-          when the title is only a summary or cut short *)
   request_id : string;
       (** the request's JSON-RPC id, as JSON text: the same when a relay sends
           the request again *)
   tool_kind : Tool_kind.t;  (** the tool call's [kind], as the adapter reports it *)
 }
+
+(** The option to take for one of [kinds], the first kind that has one, then
+    in the agent's order: [allow_once] before an [allow_always] listed before
+    it, which may outlive the session (45tjqnpy). *)
+val pick : permission -> Option_kind.t list -> option_ option
 
 (** The bounds on permission requests waiting at once (hyvyfy85; SPEC's
     Bounds table): per session the agent names, and per connection (a

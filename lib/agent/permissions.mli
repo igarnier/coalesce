@@ -61,6 +61,10 @@ val own_tool : (string * Coalesce_mcp.Mcp.t) option -> Acp.permission -> bool
     this rule. *)
 val intro : string
 
+(** What the request would run, as the question shows it after {!intro}: whole,
+    or said to be too long or not known, with the tool call's id. *)
+val shown : Tool_calls.what -> string
+
 (** A permission question this host posted ([me]: its principal): a
     [question], marked as a host's ([via_host], set only by the server),
     by [me] (another principal's host's question is not ours, on a task
