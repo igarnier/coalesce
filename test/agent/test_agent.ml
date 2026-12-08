@@ -7219,11 +7219,13 @@ let test_host_tasks_unread () =
   Alcotest.(check bool) "t not prompted" false (asked_on p t);
   p.p_unread := false;
   told_where p t;
-  (* 2. From its sandbox's first git status on, which the seed reads before. *)
+  (* 2. From its sandbox's first git status after the attach, the seed's: a pass
+     of the host may read one before, and with the tasks unread from there on,
+     nothing attaches. *)
   let head = p.p_pushed x in
   let sandbox = "abscind-demo-" ^ Id.to_string x in
   let m = Watchdog.mark () in
-  fake.on_status <- (fun id -> if id = sandbox then p.p_unread := true);
+  fake.on_status <- (fun id -> if id = sandbox && Watchdog.said_since m (Id.to_string x ^ ": attached to sandbox") then p.p_unread := true);
   given p x bob;
   eventually ~timeout:40. "x not handed out" (fun () ->
       Watchdog.said_since m (Id.to_string x ^ ": not handed out") && Watchdog.said_since m "the project's tasks cannot be read");
