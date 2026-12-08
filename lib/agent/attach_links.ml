@@ -334,9 +334,21 @@ let seed ctx ~(kind : Sessions.kind) ~root id =
            also reviews, is seeded for its work all the same. *)
         let* () = match kind with Review | Answer -> seen (Some root) | Own -> Ok () in
         match (kind, Id.Map.find_opt root views) with
-        (* A review: the reviewed branch, checked out to read. *)
-        | Review, Some v when Owed.pushed v ->
-            Code.seed_branch c ~upstream ~import ~branch ~start:("review/" ^ id)
+        (* A review: the reviewed branch, checked out to read. Gone from
+           the repository (merged by hand, say: vqb3pgz0): at the commit its
+           round was pushed at, if the mirror has it, its fetch answered or
+           not; else the base alone, where a squash merge has the work (the
+           prompt says so: Starts.where_the_work), from a mirror that can
+           tell ([seen]). *)
+        | Review, Some v when Owed.pushed v -> (
+            let* there = Code.has_branch c branch in
+            match Earlier_work.pushed_head v with
+            | Some head when (not there) && Code.has_commit c head ->
+                Code.seed_branch ~at:head c ~upstream ~import ~branch ~start:("review/" ^ id)
+            | Some _ when not there ->
+                checked_out := Code.branch c;
+                Code.seed ~log:(fun m -> ctx.log (Id.to_string root ^ ": " ^ m)) c ~upstream ~start:(Code.branch c) ~import
+            | Some _ | None -> Code.seed_branch c ~upstream ~import ~branch ~start:("review/" ^ id))
         (* A review of a round no host pushes (e576j2md): the branch if
            someone pushed it by hand (then review/<task>, the work), else
            only the base branch (no review/<task>: no code to read). Only

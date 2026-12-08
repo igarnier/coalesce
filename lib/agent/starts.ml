@@ -132,7 +132,9 @@ let one_opening t task ~resume ~acks ~none f =
         none
   end
 
-(* Where a review finds the work: the round its host pushed, checked out;
+(* Where a review finds the work: the round its host pushed, checked out
+   (merged meanwhile, perhaps, and then not in the diff with the base; or
+   not found any more, its branch deleted: vqb3pgz0);
    or, a round no host pushes (e576j2md), a branch pushed by hand if there
    is one, else the task alone, and never an approval of code unread. *)
 let where_the_work ~cwd ~id (v : Task_view.t) =
@@ -140,8 +142,15 @@ let where_the_work ~cwd ~id (v : Task_view.t) =
     Printf.sprintf
       "Its work is checked out in %s on branch review/%s; the project's base branch is beside it (compare with `git \
        diff upstream/<base>...HEAD`; `git branch -a` lists them). Read the task with the context tool: its \
-       description and acceptance criteria say what the work must do."
-      cwd id
+       description and acceptance criteria say what the work must do.\n\n\
+       If that diff is empty, the work may be merged already. `git rev-list --ancestry-path --merges --reverse \
+       HEAD..upstream/<base> | head -1` then usually gives the merge M that took it in, and `git diff M^1...HEAD` is \
+       the work; without such a merge, its commits' authors and messages say where it begins (`git log`).\n\n\
+       If there is no branch review/%s, the branch coalesce/%s is gone from the repository, and the commit pushed \
+       for this review (%s) was not found. If the work was merged, it is in the base branch, perhaps as one commit: \
+       find it there (`git log -p`) and review that. Never approve code you could not read: if you do not find it, \
+       request changes, saying so."
+      cwd id id id (Option.value (Earlier_work.pushed_head v) ~default:"not known")
   else
     Printf.sprintf
       "No host pushes this task's work (its owner is a person, or the project has no repository). If `git branch` \

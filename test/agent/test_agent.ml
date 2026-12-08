@@ -11364,6 +11364,101 @@ let test_host_review_hand_pushed () =
   Alcotest.(check bool) "told it may be a branch pushed by hand" true (has "pushed by hand");
   Eio.Promise.resolve stopper ()
 
+(* A review of work merged by hand, its branch deleted before the reviewer's
+   host looks (vqb3pgz0). With a merge commit, the mirror has the commit
+   pushed: checked out as any review's. Squashed, and never fetched by this
+   host: on the base alone, the prompt saying so. Changes requested, then the
+   next round, in a new sandbox, the repository away. *)
+let test_host_review_merged how () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let out cmd = let ic = Unix.open_process_in cmd in let s = In_channel.input_all ic in ignore (Unix.close_process_in ic); String.trim s in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  let git_c = "git -c user.name=t -c user.email=t@t -C " ^ q work in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "%s commit -q --allow-empty -m init && git -C %s push -q origin main" git_c (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let rev = Handle.of_string_exn "rev" in
+  ignore (ok (C.add_principal admin ~handle:rev ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" rev V1.Role.Member));
+  let _, rev_token = ok (C.create_token admin rev ~name:"t" ()) in
+  ignore (ok (C.set_reviewers admin "demo" [ rev ]));
+  let a = create admin "Paint the shed" ~owner:bob in
+  let branch = "coalesce/" ^ Id.to_string a in
+  let push colour =
+    sh (Printf.sprintf "echo %s > %s/colour && %s add colour && %s commit -q -m Paint && git -C %s push -q origin %s" colour (q work) git_c git_c (q work) branch);
+    out (Printf.sprintf "git -C %s rev-parse HEAD" (q work))
+  in
+  let submit head =
+    ignore (ok (C.complete bob_c "demo" a ~force:false ()));
+    push_round ~client:bob_c ~head a
+  in
+  sh (Printf.sprintf "%s checkout -q -b %s" git_c branch);
+  let head = push "blue" in
+  ignore (ok (C.claim bob_c "demo" a ~steal:false));
+  submit head;
+  sh (Printf.sprintf "%s checkout -q main && %s && git -C %s push -q origin main && git -C %s push -q origin --delete %s" git_c
+        (match how with
+        | `Merge_commit -> Printf.sprintf "%s merge -q --no-ff -m merged %s" git_c branch
+        | `Squash -> Printf.sprintf "%s merge -q --squash %s && %s commit -q -m squashed" git_c branch git_c)
+        (q work) (q work) branch);
+  let main = out (Printf.sprintf "git -C %s rev-parse main" (q work)) in
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, lines, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, ("FAKE_ACP_CHANGES", "1") :: base.env) ~workspaces @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let server, _ = !last_server in
+  let rev_c = C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token:rev_token () in
+  let config =
+    {
+      base with
+      sandboxes = Some { control; forge = None; spec = sandbox_config; state_file = Filename.concat tmp "rev-state.json"; follow = 1. };
+      repo = None;
+    }
+  in
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:rev_c config stop;
+  let key = "demo/" ^ Id.to_string a ^ "/review/rev" and id = "abscind-demo-" ^ Id.to_string a ^ "-review-rev" in
+  let ws = Filename.concat workspaces id in
+  let checked_out () = (out (Printf.sprintf "git -C %s rev-parse --abbrev-ref HEAD" (q ws)), out (Printf.sprintf "git -C %s rev-parse HEAD" (q ws))) in
+  let on what branch head = Alcotest.(check (pair string string)) what (branch, head) (checked_out ()) in
+  let reviews () = List.length (List.filter (fun l -> contains l ("reviewing " ^ Id.to_string a)) (lines ())) in
+  let review_branch = "review/" ^ Id.to_string a and away = origin ^ ".away" in
+  eventually "reviewed" (fun () -> reviews () = 1);
+  (match how with
+  | `Merge_commit -> on "  at the commit pushed" review_branch head
+  | `Squash ->
+      on "  on the base" "main" main;
+      Alcotest.(check bool) "  told the commit was not found" true (has (Printf.sprintf "for this review (%s) was not found" head)));
+  eventually "  changes requested" (fun () -> status admin a = "in_progress");
+  (* Its volumes with it, which the fake leaves on disk. *)
+  eventually "  its sandbox destroyed" (fun () -> List.mem ("DELETE " ^ id) fake.calls);
+  Sys.rename ws (ws ^ ".round-1");
+  (match how with
+  | `Merge_commit ->
+      (* Submitted again unchanged, the repository away: the mirror has the
+         commit, and needs no fetch. *)
+      Sys.rename origin away;
+      submit head;
+      eventually "round 2, the repository away: approved" (fun () -> status admin a = "done");
+      on "  at the commit pushed" review_branch head
+  | `Squash ->
+      (* New work, pushed, the repository then away: the mirror lacks it, and
+         can't tell that its branch is gone. Held, not on the base. *)
+      sh (Printf.sprintf "%s checkout -q %s" git_c branch);
+      let head = push "green" in
+      Sys.rename origin away;
+      submit head;
+      eventually "round 2, the repository away: a sandbox" (fun () -> List.length (List.filter (( = ) ("PUT " ^ key)) fake.calls) >= 2);
+      Eio.Time.sleep (clock ()) 4.;
+      Alcotest.(check int) "  held" 1 (reviews ());
+      Sys.rename away origin;
+      eventually ~timeout:90. "  back: approved" (fun () -> status admin a = "done");
+      on "  at the commit pushed" review_branch head);
+  Eio.Promise.resolve stopper ()
+
 (* A reviewer whose host runs no sandboxes (e576j2md): says so on the
    task, once a round, as its host; asked again the next round. *)
 let test_local_review_note () =
@@ -15658,6 +15753,27 @@ let test_code_refs () =
       (match Code.fetch c with Ok () -> () | Error e -> Alcotest.failf "renamed to %s: %s" (String.concat ", " now) e);
       Alcotest.(check string) "  the branches as they are now" (String.concat "\n" now) (branches ()))
     [ [ "nested"; "renamed/below" ]; [ "nested/below"; "renamed" ] ];
+  (* A branch deleted after it was fetched, seeded at its commit
+     (vqb3pgz0): the bundle names the branch, the mirror has none, and
+     nothing is left beside it. *)
+  let task = Id.of_string_exn "aaaa0002" in
+  let b = Code.Task_branch.of_task task in
+  sh (Printf.sprintf "git -C %s update-ref refs/heads/%s %s" (q origin) (b :> string) tip);
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  sh (Printf.sprintf "git -C %s update-ref -d refs/heads/%s" (q origin) (b :> string));
+  (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
+  let beside () = List.sort compare (Array.to_list (Sys.readdir tmp)) in
+  let before = beside () and sent = ref [] in
+  let import ~branch ?start file = sent := (branch, start, out (Printf.sprintf "git -C %s bundle list-heads %s" (q origin) (q file))) :: !sent; Ok () in
+  (match Code.seed_branch c ~import ~upstream:None ~branch:b ~start:"review/aaaa0002" with
+  | Ok _ -> Alcotest.fail "a branch gone: seeded from nothing"
+  | Error e -> Alcotest.(check bool) ("a branch gone: " ^ e) true (contains e "has no branch"));
+  (match Code.seed_branch ~at:tip c ~import ~upstream:None ~branch:b ~start:"review/aaaa0002" with Ok _ -> () | Error e -> Alcotest.fail e);
+  Alcotest.(check (list (triple string (option string) string))) "  at its commit: the branch, then the base"
+    [ ((b :> string), Some "review/aaaa0002", tip ^ " refs/heads/" ^ (b :> string)); ("main", None, tip ^ " refs/heads/main") ]
+    (List.rev !sent);
+  Alcotest.(check (result bool string)) "  the mirror has no such branch" (Ok false) (Code.has_branch c b);
+  Alcotest.(check (list string)) "  nothing left beside it" before (beside ());
   (* A mirror left half-made (step 4): initialized, no remote yet. Made
      whole by the next start, then fetched. *)
   let half = Filename.concat tmp "half.git" in
@@ -16653,6 +16769,8 @@ let () =
           Alcotest.test_case "asked, then the round pushed: two sandboxes" `Quick test_host_answer_then_review;
           Alcotest.test_case "a round no host pushes: reviewed from the task" `Quick test_host_review_unpushed;
           Alcotest.test_case "a person's branch pushed by hand: reviewed with it" `Quick test_host_review_hand_pushed;
+          Alcotest.test_case "a review of merged work, its branch deleted (vqb3pgz0)" `Quick (test_host_review_merged `Merge_commit);
+          Alcotest.test_case "a review of squashed work, its commit not found (vqb3pgz0)" `Quick (test_host_review_merged `Squash);
           Alcotest.test_case "push_wait" `Quick test_push_wait;
           Alcotest.test_case "volumes listed; reset" `Quick test_reset;
           Alcotest.test_case "the status read, from the mirror" `Quick test_status_read;

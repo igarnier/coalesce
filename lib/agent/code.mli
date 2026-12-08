@@ -154,8 +154,11 @@ val seed :
     sandbox is new ([upstream] is [None]); then only the base branch: put
     there if it is not yet (its import failed after the branch's,
     1zqf8d7w), else brought up to date as {!seed} does (ckp0nwm0: a
-    review's or an answer's sandbox follows the base too). *)
+    review's or an answer's sandbox follows the base too). [at]: the branch
+    is gone from the repository; the sandbox gets it at this commit, which
+    the mirror has (vqb3pgz0), and the mirror no branch of that name. *)
 val seed_branch :
+  ?at:string ->
   t ->
   import:(branch:string -> ?start:string -> string -> (unit, string) result) ->
   upstream:(string * string) list option ->

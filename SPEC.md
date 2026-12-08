@@ -3136,7 +3136,12 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     with no verdict this round): key `<project>/<task>/review/<agent>`,
     label `coalesce.review` = the task. It is seeded with the task's branch
     (`coalesce/<task>`, from the repository) checked out as
-    `review/<task>`, and the base branch beside it. Once the verdict is
+    `review/<task>`, and the base branch beside it. The branch gone from
+    the repository (merged by hand and deleted, say: vqb3pgz0), it is the
+    commit the round was pushed at, if the mirror has it, its fetch answered
+    or not; else, once a fetch answered, the base alone, where a squash merge
+    has the work. The prompt says how to find the work in both cases, and
+    never to approve code it could not read. Once the verdict is
     given (or the task leaves review), it is removed with its volumes.
   - **When** (e576j2md): once the round's work is pushed (the owner's
     typed value at the forge for that round, the only signal for an

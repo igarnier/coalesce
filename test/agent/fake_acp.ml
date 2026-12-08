@@ -405,7 +405,10 @@ let () =
             end
             else begin
               log "reviewing %s" id;
-              tool sid "review" (`Assoc [ ("task", `String id); ("verdict", `String "approve"); ("body", `String "Looks right.") ])
+              (* FAKE_ACP_CHANGES: changes requested in round 1. *)
+              let changes = Sys.getenv_opt "FAKE_ACP_CHANGES" <> None && contains text "submitted for review (round 1)" in
+              let verdict, body = if changes then ("request_changes", "Not found.") else ("approve", "Looks right.") in
+              tool sid "review" (`Assoc [ ("task", `String id); ("verdict", `String verdict); ("body", `String body) ])
             end
           end
           else if contains text "asked you a question" || contains text "still waits on you" then begin

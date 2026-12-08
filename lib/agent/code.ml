@@ -293,12 +293,39 @@ let seed ?(log = ignore) t ~(import : branch:string -> ?start:string -> string -
       (try Sys.remove file with Sys_error _ -> ());
       Result.map (fun () -> if upstream = None then `Created else `Updated) r
 
+(* A directory this module made, with what is in it; links not followed. *)
+let rec remove_dir dir =
+  Array.iter
+    (fun f ->
+      let f = Filename.concat dir f in
+      if (Unix.lstat f).st_kind = Unix.S_DIR then remove_dir f else Sys.remove f)
+    (Sys.readdir dir);
+  Unix.rmdir dir
+
+(* A bundle in [file] of [head], a commit the mirror has, as the branch
+   [full], which it doesn't (vqb3pgz0): the import goes by the ref's name.
+   From a repository made for it, sharing the mirror's objects: in the
+   mirror, the ref would be taken for the repository's branch. *)
+let bundle_as t ~full ~head file =
+  let dir = Filename.temp_dir ~temp_dir:t.tmp "coalesce-" ".git" in
+  Fun.protect ~finally:(fun () -> try remove_dir dir with Sys_error _ | Unix.Unix_error _ -> ()) @@ fun () ->
+  let* _ = t.git [ "init"; "--quiet"; "--bare"; "--template="; "--end-of-options"; dir ] in
+  let* () =
+    try
+      Ok
+        (Out_channel.with_open_bin (Filename.concat dir "objects/info/alternates") (fun oc ->
+             output_string oc (Filename.concat (Unix.realpath t.dir) "objects\n")))
+    with Sys_error e -> Error e | Unix.Unix_error (e, _, f) -> Error (f ^ ": " ^ Unix.error_message e)
+  in
+  let* _ = t.git [ "-C"; dir; "update-ref"; "--end-of-options"; full; head ] in
+  t.git [ "-C"; dir; "bundle"; "create"; "--quiet"; "--end-of-options"; file; full ]
+
 (** A review sandbox's code (SPEC §10.4, Reviews): the reviewed branch
     (e.g. coalesce/<task>), checked out as [start], and the base branch
     beside it, to compare. The branch once, when the sandbox is new
     ([upstream] is [None]); then the base only, followed as {!seed} does
     (ckp0nwm0). *)
-let seed_branch t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~upstream ~(branch : Task_branch.t) ~start =
+let seed_branch ?at t ~(import : branch:string -> ?start:string -> string -> (unit, string) result) ~upstream ~(branch : Task_branch.t) ~start =
   let branch = (branch :> string) in
   match upstream with
   (* The base there: brought up to date (an incremental bundle since it),
@@ -322,11 +349,14 @@ let seed_branch t ~(import : branch:string -> ?start:string -> string -> (unit, 
       (* The mirror locked for the git commands only, not the uploads. *)
       let* _ =
         locked t (fun () ->
-            let* _ =
-              Result.map_error (fun _ -> branch ^ " is not in the repository (not pushed yet?)")
-                (git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; full ^ "^{commit}" ])
-            in
-            git t [ "bundle"; "create"; "--quiet"; "--end-of-options"; file; full ])
+            match at with
+            | Some head -> bundle_as t ~full ~head file
+            | None ->
+                let* _ =
+                  Result.map_error (fun _ -> "the repository has no branch " ^ branch ^ " (deleted, or not pushed yet)")
+                    (git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; full ^ "^{commit}" ])
+                in
+                git t [ "bundle"; "create"; "--quiet"; "--end-of-options"; file; full ])
       in
       let* () = import ~branch ~start file in
       let* base = locked t (fun () -> bundle t ()) in
