@@ -73,7 +73,8 @@ type slot_observed = private {
       (** each member's branch at the forge (SH-4, collectable, the
           comparison), read lazily (80f2dfbq, B2b-2c): forced only by the
           rule that reads it (the comparison's members with export work,
-          SH-4's and SH-5's holds on a slot with a volume or sandbox).
+          SH-4's and SH-5's holds on a slot whose volume or sandbox is
+          seen: one not known is held without them, 3czxy4ty).
           Each member's reads the pass's one fetch, at most one a pass and
           shared: a failed fetch, memoised for the pass, gives every reader
           the same [Not_known]. Forcing it changes no decision but through

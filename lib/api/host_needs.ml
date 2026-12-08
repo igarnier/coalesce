@@ -482,8 +482,12 @@ let slot_needs (s : slot_observed) =
   | None, None ->
       (* SH-6: otherwise, nothing: collectable. One hold is enough. *)
       (* One hold is enough: SH-4 and SH-5 (which read the forge) only
-         when the dirty rows hold nothing. *)
-      let holds = if List.mem Keep_volume dirty_rows || sh4 () <> [] || sh5 () <> [] then [ Keep_volume ] else [] in
+         when the dirty rows hold nothing. And a sandbox not known looked
+         at before them: SH-5 holds for it whatever the forge says, so
+         SH-4's read would decide nothing (3czxy4ty). Not the whole of
+         SH-5 first, which reads every member's forge where an open member
+         holds without a read. *)
+      let holds = if List.mem Keep_volume dirty_rows || not_known s.sandbox || sh4 () <> [] || sh5 () <> [] then [ Keep_volume ] else [] in
       (* The strays the mark records (a read found them, and its
          occupants were written) not told yet on the root (S2): said from
          here too, so that a comparison's sayings dropped (its writes

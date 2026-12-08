@@ -238,6 +238,19 @@ let test_collect_race () =
   in
   Alcotest.(check bool) "without Collecting: lost at some step" true lost
 
+(* The forge read only with a reader (B2b-2c, 3czxy4ty; the deep runs' seeds
+   457081125 and 451315000, shrunk). A volume made and collected within one
+   pass: its reads had a reader, at neither end of the pass. And a slot of
+   two owners, its work merged and its volume gone: whether the other's
+   sandbox is there is not known, and no forge is read for it. *)
+let test_forge_readers () =
+  let w = W.make [ (1, []) ] in
+  no_break "a volume within one pass" w [ Complete 0; During_pass (1, 1, [ Turn_start 0; Turn_end 0 ]); Pass 1 ];
+  settles "P1, a volume within one pass" w ~rounds:4;
+  let w = W.make ~pins:[ (0, 0) ] [ (0, [ 1 ]) ] in
+  no_break "two owners, merged" w [ Complete 0; Turn_start 3; Commit (0, 1); Turn_end 0; Pass 0; Merge_and_delete 1 ];
+  settles "P1, two owners, merged" w ~rounds:8
+
 (* A person's reset at every step of the collecting pass (5p984qpk). Among
    them, between the re-read and the destroy, which then finds nothing.
    Where the reset took the volume, the mark is open at its turn + 1: the
@@ -814,6 +827,7 @@ let () =
       ( "the collection (1a)",
         [ Alcotest.test_case "a turn at every step of the collecting pass" `Quick test_collect_race;
           Alcotest.test_case "a reset at every step of the collecting pass (5p984qpk)" `Quick test_collect_reset;
+          Alcotest.test_case "the forge read only with a reader (3czxy4ty)" `Quick test_forge_readers;
           Alcotest.test_case "two hosts on one slot: the hand-off, its maker collects" `Quick test_two_hosts_collect;
           Alcotest.test_case "released out of its maker's scope (SH-1 by records)" `Quick test_released_out_of_scope;
           Alcotest.test_case "a stop at every step, finished" `Quick test_collect_stopped;

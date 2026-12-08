@@ -227,6 +227,17 @@ let test_sh () =
   check "SH-5: a forge branch not known: hold" [ "keep" ]
     (N.slot_needs (slot ~root:clean ~members:[ at "m" ] ~forges:[ ("m", { N.branch = N.Not_known "fetch"; merged = None; pending = N.Not_asked }) ] ()));
   check "SH-5: the sandbox not known: hold" [ "keep" ] (N.slot_needs (slot ~root:clean ~sandbox:(N.Not_known "listing") ()));
+  (* Held without its member's forge, done and at the forge, which would
+     decide nothing (3czxy4ty). *)
+  (let views = Id.Map.of_list (List.map (fun (v : Coalesce_api.V1.Task_view.t) -> (v.task.id, v)) [ at "m" ]) in
+   let so ~sandbox ~forge = N.slot_of ~markless:N.no_markless ~root:clean ~by_rule:views ~views ~sandbox ~status:N.Not_asked ~forge () in
+   List.iter
+     (fun (what, sandbox) ->
+       check ("SH-5: " ^ what ^ ": no forge read") [ "keep" ] (N.slot_needs (so ~sandbox ~forge:(fun _ -> Alcotest.fail (what ^ ": the forge read")))))
+     [ ("the sandbox not known", N.Not_known "another principal's"); ("the sandbox not asked", N.Not_asked) ];
+   let read = ref false in
+   check "  seen, with a volume: read" [] (N.slot_needs (so ~sandbox:(absent true) ~forge:(fun _ -> read := true; seen_at)));
+   Alcotest.(check bool) "  (read)" true !read);
   check "SH-4: an open member at the forge (reopened): hold" [ "keep" ]
     (N.slot_needs
        (slot ~root:clean

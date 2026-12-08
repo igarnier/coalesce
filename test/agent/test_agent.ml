@@ -10056,7 +10056,8 @@ let test_task_rows () =
    watches): the forge read only by the rules that read it, one fetch a
    pass at most, shared. Done tasks with no pushed work and no volume (one
    of each case: Unknown, nothing to push, given up): no fetch. A kept
-   volume: one fetch a pass (SH-5) until it is gone. One waiting (W) and
+   volume: one fetch a pass (SH-5) until it is gone. Another's member at
+   the forge, its sandbox perhaps elsewhere: none (3czxy4ty). One waiting (W) and
    then at the forge (F's watch): one fetch a pass, never two, the sweep
    and the rows reading the same. *)
 let test_fetch_gating () =
@@ -10131,6 +10132,25 @@ let test_fetch_gating () =
   Alcotest.(check (pair int int)) "a kept volume: one fetch a pass" (1, 1) (two_passes ());
   fake.kept <- List.filter (fun (k', _) -> k' <> k) fake.kept;
   Alcotest.(check (pair int int)) "  gone: none" (0, 0) (two_passes ());
+  (* 2b. bob's root, its mark clean, and carol's task pinned to it, done and
+     at the forge; nothing on this control plane. carol's host may run it
+     elsewhere, so it is held, whatever the forge says. *)
+  let carol = Handle.of_string_exn "carol" in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:V1.Principal.Agent ~sponsor:ilias ()));
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  Eio.Switch.run (fun sw ->
+      let carol_c = C.make ~sw ~net:(Eio.Stdenv.net env) ~server:(fst !last_server) ~token:(snd (ok (C.create_token admin carol ~name:"t" ()))) () in
+      let root = done_ "two owners" in
+      set_work root Unknown (Nothing_to_push { tip = None });
+      ignore (ok (C.As_host.update_hosted host "demo" root Coalesce_api.Host_needs.first_mark));
+      let m = create admin "carol's" ~owner:carol in
+      ignore (ok (C.claim carol_c "demo" m ~steal:false));
+      ignore (ok (C.complete carol_c "demo" m ~force:false ()));
+      ignore
+        (ok
+           (C.As_host.update_hosted (C.As_host.of_client carol_c) "demo" m
+              [ Hosted.Set_pin { expected = None; next = Some root }; Set_work { expected = Unknown; next = At_forge { head = head 'c'; round = None } } ])));
+  Alcotest.(check (pair int int)) "another's member, its sandbox not known: no fetch" (0, 0) (two_passes ());
   (* 3. Waiting (W), then at the forge (F's watch): one a pass, never two.
      Its volume kept (with no volume, in neither the mirror nor the forge,
      W-6 would record it lost at the first pass): the rows (W-3), the
