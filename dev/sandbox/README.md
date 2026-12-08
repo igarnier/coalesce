@@ -15,11 +15,11 @@ agent. What contains the agent is the sandbox: its egress, its own
 volumes, no access to the host (abscind's guarantees). The image is inside
 that boundary, like any image a sandbox runs.
 
-That holds only while abscind's control runs its own image (`--image`):
-the egress proxy, part of the boundary, runs from it, never from a
-sandbox's image. Don't point control's `--image` at this image or any
-other derived one. This image is for the sandboxes' spec (the host's
-`--image`, or a profile's).
+The egress proxy, part of the boundary, runs from an image of its own,
+`localhost/abscind-proxy:latest` (control's `--proxy-image`), never from a
+sandbox's: don't point that option at this image or any other derived one.
+Control's `--image` stays abscind's own too. This image is for the
+sandboxes' spec (the host's `--image`, or a profile's).
 
 ## What the image trusts
 
