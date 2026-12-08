@@ -321,7 +321,7 @@ let fake_host ~tmp ?(load = false) ?(resume = false) ?(mcp = "acp") () =
   (config, lines, fun sub -> List.exists (fun l -> contains l sub) (lines ()))
 
 (* Run a host until [stop] is resolved; its agent process ends with it. *)
-let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_timeout ?(stale_every = 0.5) ?push_wait ?push_retry ?(fetch_retry = (0.2, 1.)) ?(held_wait = (1., 4.)) ?held_said ?(start_waits = [ 0.3; 0.6; 1. ]) ?legacy_state_file ?collect_hold ~sw ~client config stop =
+let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_timeout ?(stale_every = 0.5) ?push_wait ?push_retry ?(fetch_retry = (0.2, 1.)) ?(held_wait = (1., 4.)) ?held_said ?(start_waits = [ 0.3; 0.6; 1. ]) ?legacy_state_file ?collect_hold ?token ~sw ~client config stop =
   let server, _ = !last_server in
   (* As the CLI does: stopping cancels the host's whole switch (every fiber
      on it), then its lease is released. *)
@@ -331,7 +331,7 @@ let run_host ?(log = Watchdog.host_log) ?retry_every ?profile_interval ?stale_ti
       Eio.Fiber.first
         (fun () ->
           Eio.Switch.run @@ fun hsw ->
-          Coalesce_agent.Host.run ?retry_every ?profile_interval ?stale_timeout ~stale_every ?push_wait ?push_retry ~fetch_retry ~held_wait ?held_said ~start_waits ?legacy_state_file ?collect_hold ~log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
+          Coalesce_agent.Host.run ?retry_every ?profile_interval ?stale_timeout ~stale_every ?push_wait ?push_retry ~fetch_retry ~held_wait ?held_said ~start_waits ?legacy_state_file ?collect_hold ?token ~log ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ()))
             ~clock:(clock ()) ~client ~server config)
         (fun () ->
           Eio.Promise.await stop;
@@ -12845,7 +12845,7 @@ let test_host_cut_off_in_turn () =
           Coalesce_agent.Host.run
             ~log:(fun l -> said := l :: !said; Watchdog.host_log l)
             ~sw:hsw ~net:(Eio.Stdenv.net (env ())) ~fs:(Eio.Stdenv.fs (env ())) ~process_mgr:(Eio.Stdenv.process_mgr (env ())) ~clock:(clock ())
-            ~client:bob_c ~server:(fst !last_server) config
+            ~client:bob_c ~server:(fst !last_server) ~token:(snd !last_server) config
         with Failure m -> m
       in
       Eio.Promise.resolve stopped why);
@@ -12854,6 +12854,8 @@ let test_host_cut_off_in_turn () =
   eventually "the agent's question" (fun () -> has "begin");
   answer admin a "Blue.";
   eventually "in a turn" (fun () -> has "slow turn");
+  let access = Filename.concat tmp "host-state.json.access" in
+  Alcotest.(check (pair bool int)) "who it is, kept, for its user only" (true, 0o600) (Sys.file_exists access, (Unix.stat access).st_perm);
   let done_at = ref 0. in
   fake.on_suspend <-
     (fun _ ->
@@ -12865,7 +12867,143 @@ let test_host_cut_off_in_turn () =
   Alcotest.(check bool) ("stopped: " ^ why) true (contains why "no longer authorised");
   Alcotest.(check bool) "its suspend done by then" true (!done_at > 0. && is_suspended fake key);
   Alcotest.(check bool) "forced" true (List.mem ("SUSPEND abscind-demo-" ^ Id.to_string a ^ " forced") fake.calls);
-  Alcotest.(check bool) "said in its log" true (List.exists (fun l -> contains l "every sandbox is suspended") !said)
+  Alcotest.(check bool) "said in its log" true (List.exists (fun l -> contains l "every sandbox is suspended") !said);
+  Alcotest.(check bool) "not to be done again at the next start" false (Sys.file_exists access)
+
+(* ---------- A host started with its access gone (pe3bcmze) ---------- *)
+
+(* A host's good start, with a sandbox for its one task, then stopped, its agent
+   still in a turn there. [gone]: a start answered 401, with what it logs. *)
+let with_stopped_host f =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun fake control ->
+  let dir = Filename.concat tmp "coalesce" in
+  let state_file = Filename.concat dir "host-state.json" in
+  let config = { base with Coalesce_agent.Host.sandboxes = Some { control; forge = None; spec = sandbox_config; state_file; follow = 60. }; repo = None } in
+  let server, token = !last_server in
+  let start ~client ~token until =
+    Eio.Switch.run @@ fun sw ->
+    let stop, stopper = Eio.Promise.create () in
+    run_host ~sw ~client ~token config stop;
+    until ();
+    Eio.Promise.resolve stopper ()
+  in
+  let access = state_file ^ ".access" in
+  let a = create admin "Paint the shed" ~owner:bob in
+  let key = "demo/" ^ Id.to_string a and id = "abscind-demo-" ^ Id.to_string a in
+  start ~client:bob_c ~token (fun () -> eventually "the agent's question" (fun () -> has "begin"); eventually "who it is, kept" (fun () -> Sys.file_exists access));
+  let running () =
+    edit_record fake key (fun (sp, f) -> (sp, ("state", `String "running") :: ("suspended", `Null) :: List.remove_assoc "state" (List.remove_assoc "suspended" f)));
+    fake.busy <- [ (id, `Bool true) ];
+    fake.calls <- []
+  in
+  running ();
+  let gone ?(client = bob_c) ?(token = token) ?(project = "demo") ?(within = 5.) () =
+    let said = ref [] and asked = ref false in
+    Coalesce_agent.Host.access_gone
+      ~log:(fun l -> said := l :: !said)
+      ~every:0.2 ~within ~clock:(clock ()) ~client ~dir ~token ~project
+      ~control:(fun () -> asked := true; control)
+      ();
+    (* The control plane's token is read only if there is something to stop. *)
+    let suspends = List.filter (String.starts_with ~prefix:"SUSPEND") fake.calls in
+    Alcotest.(check bool) "the control plane asked for only to stop them" !asked (suspends <> []);
+    (suspends, String.concat "\n" (List.rev !said))
+  in
+  f ~tmp ~admin ~fake ~server ~token ~access ~key ~id ~running ~start ~gone ~url:(CP.base control)
+
+let revoke_token admin token_name =
+  let l = ok (C.tokens admin bob) in
+  List.iter (fun (i : V1.Token_info.t) -> if i.name = token_name then ignore (ok (C.revoke_token admin bob i.id))) l
+
+let forced id = [ "SUSPEND " ^ id ^ " forced" ]
+
+(* Its turn ended, once: a later start with the same token leaves alone what
+   another host runs by then. *)
+let test_gone_at_start how () =
+  with_stopped_host @@ fun ~tmp:_ ~admin ~fake ~server:_ ~token:_ ~access ~key ~id ~running ~start:_ ~gone ~url:_ ->
+  (match how with
+  | `Revoked -> revoke_token admin "test"
+  | `Disabled -> ignore (ok (C.set_disabled ~reassign_to:ilias admin bob true)));
+  let calls, said = gone () in
+  Alcotest.(check (pair (list string) bool)) "its sandbox suspended, its turn ended" (forced id, true) (calls, is_suspended fake key);
+  Alcotest.(check bool) ("said: " ^ said) true (contains said "bob is no longer authorised" && contains said "every sandbox is suspended");
+  Alcotest.(check bool) "no longer kept" false (Sys.file_exists access);
+  running ();
+  Alcotest.(check (pair (list string) string)) "started again: nothing" ([], "") (gone ())
+
+(* Not all stopped: the next start goes on. *)
+let test_gone_unfinished () =
+  with_stopped_host @@ fun ~tmp:_ ~admin ~fake ~server:_ ~token:_ ~access ~key ~id ~running:_ ~start:_ ~gone ~url:_ ->
+  revoke_token admin "test";
+  fake.refuse_suspend <- List.init 100 (fun _ -> id);
+  fake.calls <- [ "SUSPEND asked by this test" ];
+  let _, said = gone ~within:1. () in
+  Alcotest.(check bool) ("may still run: " ^ said) true (contains said ("may still run, and their agents with them: " ^ id));
+  Alcotest.(check bool) "still kept" true (Sys.file_exists access);
+  fake.refuse_suspend <- [];
+  fake.calls <- [];
+  let calls, _ = gone () in
+  Alcotest.(check (pair (list string) bool)) "the next start goes on" (forced id, false) (calls, Sys.file_exists access);
+  Alcotest.(check bool) "suspended" true (is_suspended fake key)
+
+(* The token replaced, and a host started with the new one: the old one's 401 says
+   nothing of the agent's access. *)
+let test_gone_replaced () =
+  with_stopped_host @@ fun ~tmp:_ ~admin ~fake:_ ~server ~token:_ ~access ~key:_ ~id ~running ~start ~gone ~url:_ ->
+  let _, token = ok (C.create_token admin bob ~name:"new" ()) in
+  let file () = In_channel.with_open_bin access In_channel.input_all in
+  let before = file () in
+  Eio.Switch.run (fun sw -> start ~client:(C.make ~sw ~net:(Eio.Stdenv.net (env ())) ~server ~token ()) ~token (fun () -> eventually "replaced" (fun () -> file () <> before)));
+  running ();
+  revoke_token admin "test";
+  Alcotest.(check (pair (list string) string)) "the old token: nothing" ([], "") (gone ());
+  revoke_token admin "new";
+  Alcotest.(check (list string)) "the new one, revoked: suspended" (forced id) (fst (gone ~token ()))
+
+(* Where a 401 says nothing, or nothing says whose the sandboxes are. *)
+let test_gone_not_known () =
+  with_stopped_host @@ fun ~tmp:_ ~admin ~fake:_ ~server:_ ~token ~access ~key:_ ~id ~running:_ ~start:_ ~gone ~url:_ ->
+  revoke_token admin "test";
+  let nothing what sub (calls, said) = Alcotest.(check (pair (list string) bool)) (what ^ ": " ^ said) ([], true) (calls, if sub = "" then said = "" else contains said sub) in
+  nothing "another token" "" (gone ~token:"another" ());
+  nothing "another project" "" (gone ~project:"other" ());
+  Eio.Switch.run (fun sw ->
+      let client = C.make ~deadline:1. ~sw ~net:(Eio.Stdenv.net (env ())) ~server:"http://127.0.0.1:1" ~token () in
+      nothing "the server doesn't answer" "left as they are" (gone ~client ()));
+  let good = In_channel.with_open_bin access In_channel.input_all in
+  let state_file = Filename.chop_suffix access ".access" in
+  Coalesce_agent.Last_access.write ~log:ignore ~state_file ~token { me = bob; server = "another"; project = "demo" };
+  nothing "another server's identity" "isn't the one it last ran for" (gone ());
+  Out_channel.with_open_bin access (fun oc -> output_string oc "{ not json");
+  nothing "a file that can't be read" access (gone ());
+  Out_channel.with_open_bin access (fun oc -> output_string oc good);
+  Alcotest.(check (list string)) "as it was: suspended" (forced id) (fst (gone ()))
+
+(* The command itself: the sandbox suspended, then today's error. *)
+let test_gone_command () =
+  with_stopped_host @@ fun ~tmp ~admin ~fake ~server ~token ~access ~key ~id ~running:_ ~start:_ ~gone:_ ~url ->
+  revoke_token admin "test";
+  let run ?(control_token = "control-token") () =
+    let file = Filename.concat tmp "control-token" in
+    if control_token = "" then (if Sys.file_exists file then Sys.remove file) else Out_channel.with_open_bin file (fun oc -> output_string oc control_token);
+    let err = Buffer.create 200 in
+    Eio.Switch.run @@ fun sw ->
+    let p =
+      Eio.Process.spawn ~sw (Eio.Stdenv.process_mgr (env ())) ~stderr:(Eio.Flow.buffer_sink err)
+        ~env:[| "HOME=" ^ tmp; "XDG_STATE_HOME=" ^ tmp; "COALESCE_SERVER=" ^ server; "COALESCE_TOKEN=" ^ token; "PATH=" ^ Sys.getenv "PATH" |]
+        [ coalesce_exe (); "agent"; "host"; "--project"; "demo"; "--sandboxes"; "--control"; url; "--control-token-file"; file ]
+    in
+    let status = match Eio.Process.await p with `Exited n -> n | `Signaled _ -> -1 in
+    (status, Buffer.contents err)
+  in
+  let status, said = run () in
+  Alcotest.(check (pair (list string) bool)) ("suspended: " ^ said) (forced id, true) (List.filter (String.starts_with ~prefix:"SUSPEND") fake.calls, is_suspended fake key);
+  Alcotest.(check bool) "stopped with an error, the file gone" true (status <> 0 && not (Sys.file_exists access));
+  (* As a host without sandboxes: no control plane's token needed. *)
+  let status', said' = run ~control_token:"" () in
+  Alcotest.(check bool) ("the same error, nothing else: " ^ said') true (status' = status && not (contains said' "control plane"))
 
 (* The reconciler's passes close together: a sandbox that ended is
    recreated by one. *)
@@ -18183,6 +18321,12 @@ let () =
           Alcotest.test_case "a recreate not deleted, after failed resumes (n2epk78x)" `Quick test_recreate_not_deleted_after_resumes;
           Alcotest.test_case "cut off: an old start (pxeh5qns)" `Quick test_cut_off_old_start;
           Alcotest.test_case "cut off in a turn: a whole host (pxeh5qns)" `Quick test_host_cut_off_in_turn;
+          Alcotest.test_case "started, its token revoked (pe3bcmze)" `Quick (test_gone_at_start `Revoked);
+          Alcotest.test_case "started, its agent disabled (pe3bcmze)" `Quick (test_gone_at_start `Disabled);
+          Alcotest.test_case "started without access, twice (pe3bcmze)" `Quick test_gone_unfinished;
+          Alcotest.test_case "started with a token replaced since (pe3bcmze)" `Quick test_gone_replaced;
+          Alcotest.test_case "started, its access not known (pe3bcmze)" `Quick test_gone_not_known;
+          Alcotest.test_case "started without access: the command (pe3bcmze)" `Quick test_gone_command;
         ] );
       ("attach", [ Alcotest.test_case "reattach, exit, refusals" `Quick test_attach; Alcotest.test_case "closed from this side" `Quick test_attach_close;
           Alcotest.test_case "later attaches of a sandbox, in one run" `Quick test_attach_later; Alcotest.test_case "back-pressure" `Quick test_attach_back_pressure; Alcotest.test_case "our unconfirmed frames, bounded" `Quick test_attach_unconfirmed; Alcotest.test_case "the relay's acks" `Quick test_attach_acks; Alcotest.test_case "a relay that stops reading" `Quick test_attach_stalled_relay; Alcotest.test_case "ACP after the agent ended" `Quick test_acp_after_end; Alcotest.test_case "ACP: gone is not the agent's to say" `Quick test_acp_gone_not_faked; Alcotest.test_case "ACP: an agent that reads nothing" `Quick test_acp_stalled; Alcotest.test_case "every request has a deadline" `Quick test_deadlines; Alcotest.test_case "the WebSocket client's limits" `Quick test_websocket_limits; Alcotest.test_case "WebSocket: no write protected" `Quick test_websocket_writes; Alcotest.test_case "a child's environment, built once" `Quick test_child_env; Alcotest.test_case "control's records, read tolerantly" `Quick test_control_records; Alcotest.test_case "a wanted sandbox, its record unreadable" `Quick test_unreadable_record; Alcotest.test_case "a visit's sandbox recreated on its volumes" `Quick test_visit_recreate; Alcotest.test_case "which sandbox: pins, then the tree" `Quick test_workstream_pins; Alcotest.test_case "the collector and a pinned workstream" `Quick test_collect_pinned; Alcotest.test_case "a pinned workstream's volume, not for ever" `Quick test_collect_pinned_end; Alcotest.test_case "a sandbox held for a moved task" `Quick test_sandbox_held; Alcotest.test_case "every sandbox problem said on one task (fzjz78pg)" `Quick test_problems_said_somewhere; Alcotest.test_case "a problem said once it lasted (mrkr3h4j)" `Quick test_problem_waits; Alcotest.test_case "the local integration's sweep (vaz0thbc)" `Quick test_local_sweep; Alcotest.test_case "a task's path, checked (b7vre2z2)" `Quick test_local_workdir; Alcotest.test_case "a path refused, in a host (b7vre2z2)" `Quick test_host_workdir_refused; Alcotest.test_case "resumed by a local host (5ebk0g4g)" `Quick test_host_resume_not_known; Alcotest.test_case "a message after a permission (shmahnv3)" `Quick test_host_message_after_permission; Alcotest.test_case "a permission after completing (dncsnw0y)" `Quick test_host_permission_after_complete; Alcotest.test_case "the first prompt leads (bn0saf2x)" `Quick test_first_prompt_leads; Alcotest.test_case "the first prompt fails (bn0saf2x)" `Quick test_first_prompt_fails; Alcotest.test_case "a lead made as its prompt goes (rtfvdnq5)" `Quick test_led_after_gate; Alcotest.test_case "one lead for a prompt (rtfvdnq5)" `Quick test_led_once; Alcotest.test_case "the link ends in the opening (bn0saf2x)" `Quick test_link_ends_in_opening; Alcotest.test_case "feedback that fails in an earlier turn (bn0saf2x)" `Quick test_feedback_fails_in_turn; Alcotest.test_case "an earlier turn ends in the opening (bn0saf2x)" `Quick test_earlier_turn_ends_in_opening; Alcotest.test_case "feedback on a dead link (b33sn9wx)" `Quick test_feedback_on_dead_link; Alcotest.test_case "told to an ended session (b33sn9wx)" `Quick test_told_to_ended; Alcotest.test_case "ended while told in a turn (b33sn9wx)" `Quick test_ends_while_told_in_turn; Alcotest.test_case "an opening that takes long (416jscq6)" `Quick test_slow_opening; Alcotest.test_case "reassigned while being opened (416jscq6)" `Quick test_reassigned_in_opening; Alcotest.test_case "a subtask ready while being opened (416jscq6)" `Quick test_subtask_ready_in_opening; Alcotest.test_case "an opening that fails late (416jscq6)" `Quick test_opening_fails_late; Alcotest.test_case "a model never set (416jscq6)" `Quick test_model_never_set; Alcotest.test_case "ACP: no answer in time (416jscq6)" `Quick test_acp_silent; Alcotest.test_case "away and back (42dfjdsj)" `Quick test_away_and_back; Alcotest.test_case "assigned during a visit (42dfjdsj)" `Quick test_assigned_in_visit; Alcotest.test_case "ready below a visit (42dfjdsj)" `Quick test_ready_below_visit; Alcotest.test_case "a visit's task not read (42dfjdsj)" `Quick test_visit_not_read; Alcotest.test_case "reopened at its end (42dfjdsj)" `Quick test_reopened_at_end; Alcotest.test_case "a message at its end (42dfjdsj)" `Quick test_message_at_end; Alcotest.test_case "a late stop (42dfjdsj)" `Quick test_late_stop; Alcotest.test_case "ready with the stop (42dfjdsj)" `Quick test_ready_with_stop; Alcotest.test_case "one opening at a time (qehtqj3c)" `Quick test_host_one_opening; Alcotest.test_case "turned away, then woken (qehtqj3c)" `Quick test_host_opening_wakes; Alcotest.test_case "a reopened task's start held (qehtqj3c)" `Quick test_host_start_reopened; Alcotest.test_case "one task, two sandboxes" `Quick test_two_slots; Alcotest.test_case "how an agent ended" `Quick test_exit_status; Alcotest.test_case "a request's exceptions, sorted" `Quick test_guard; Alcotest.test_case "random bytes and hex" `Quick test_secret; Alcotest.test_case "WebSocket: RFC 6455's violations" `Quick test_websocket_protocol; Alcotest.test_case "WebSocket: RFC 6455's example" `Quick test_websocket_known_answer; Alcotest.test_case "a rewrite, what is pushed not known" `Quick test_code_receive_pushed_unknown; Alcotest.test_case "Code.receive refusals" `Quick test_code_receive_refusals; Alcotest.test_case "pushed before, another's on top (ch9bsx2z)" `Quick test_code_push_landed; Alcotest.test_case "the last copy of refused work (fkdqv3ck)" `Quick test_code_last_copy; Alcotest.test_case "the forge's refusal, by its status line" `Quick test_push_refusal; Alcotest.test_case "a forge that never answers" `Quick test_code_forge_stalls; Alcotest.test_case "the mirror's fetches back off" `Quick test_fetch_backoff; Alcotest.test_case "the seed's since, checked" `Quick test_code_seed_since; Alcotest.test_case "what a sandbox sends, checked" `Quick test_code_sandbox_data; Alcotest.test_case "the mirror's refs, qualified" `Quick test_code_refs ]);

@@ -178,6 +178,23 @@ Principals belong to the server, not to a project. A principal has:
   minutes are counted): its sandbox is
   suspended too, though it reads as suspended or isn't listed yet. Its log says
   which sandboxes may still run, as the board refuses it.
+  A host **started** when its access is already gone (a 401 to its first
+  request: pe3bcmze) does the same before it stops, as its sandboxes may run on
+  from its last run. The board doesn't tell it which are its own, so a good
+  start with sandboxes keeps that in a file beside its state file (`.access`,
+  mode 0600): the principal, the server's identity, the project, and the SHA-256
+  of the token. Only a start with that token uses it, and only if the server at
+  the address still has that identity (`GET /api`, which needs no token).
+  - **Once:** when nothing may run any more, the file is removed, by a running
+    host's cut-off too. A supervisor that starts the host over and over then
+    suspends nothing that another host runs by then. Until then, the next start
+    goes on.
+  - **A token replaced:** a good start with the new one replaces the file, so the
+    old one's 401, which says nothing of the agent's access, stops nothing. On
+    another machine the file stays: a host started there with the old token ends
+    the turns of the new one's agents, once.
+  - **Not covered:** a create or a resume that was under way when the last run
+    died isn't known to the next one. What it starts after the listing goes on.
 
 ---
 

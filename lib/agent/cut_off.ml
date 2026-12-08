@@ -92,6 +92,15 @@ let pass ~dry_run t why records =
 
 type left = { listed : bool; may_run : string list; not_ours : string list }
 
+let settled l = l.listed && l.may_run = []
+
+let say_left log = function
+  | { listed = false; _ } -> log "cut off: the control plane did not say which sandboxes there are: they may still run, and their agents with them"
+  | { may_run = []; not_ours = []; _ } -> log "cut off: every sandbox is suspended"
+  | { may_run; not_ours; _ } ->
+      if may_run <> [] then log ("cut off: these sandboxes may still run, and their agents with them: " ^ String.concat ", " may_run);
+      if not_ours <> [] then log ("cut off: these sandboxes can't be stopped from here, as they aren't this server's by their label: " ^ String.concat ", " not_ours)
+
 let stop ?(every = 5.) ?(within = 300.) ~clock t =
   drop_old_starts t;
   let left = ref { listed = false; may_run = []; not_ours = [] } in

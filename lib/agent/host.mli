@@ -109,7 +109,8 @@ val agent_lines : ?prefix:string -> (string -> unit) -> string -> unit
     it is said on the board (default 10 minutes). [start_waits]: the waits
     after a sandbox's failed starts ({!Sandbox.run}). [cut_off]: how often
     and for how long it tries to suspend its sandboxes before it stops, its
-    access gone ({!val:Cut_off.request}). *)
+    access gone ({!val:Cut_off.request}). [token]: the one [client] uses, for
+    {!Last_access}. *)
 val run :
   ?log:(string -> unit) ->
   ?lease_ttl:int ->
@@ -128,6 +129,7 @@ val run :
   ?held_said:float ->
   ?start_waits:float list ->
   ?cut_off:Cut_off.request ->
+  ?token:string ->
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Resource.t ->
   fs:[> Eio.Fs.dir_ty ] Eio.Path.t ->
@@ -137,3 +139,20 @@ val run :
   server:string ->
   config ->
   'a
+
+(** A host started with its access gone (a 401: pe3bcmze): the sandboxes of its last
+    good start with [token] ({!Last_access}, in [dir]) are stopped, as those of a
+    running host are ({!Cut_off.stop}), once the server says that it is the same one.
+    Nothing without such a start; [control] is asked for only with one. *)
+val access_gone :
+  ?log:(string -> unit) ->
+  ?every:float ->
+  ?within:float ->
+  clock:[> float Eio.Time.clock_ty ] Eio.Resource.t ->
+  client:C.t ->
+  dir:string ->
+  token:string ->
+  project:string ->
+  control:(unit -> Control_plane.control) ->
+  unit ->
+  unit

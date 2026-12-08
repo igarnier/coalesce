@@ -177,7 +177,22 @@ let migrate_state ~log ~legacy (sb : sandboxes) =
       with Sys_error e -> log ("renaming the mirror: " ^ e)
   end
 
-let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(stale_every = 15.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?(fetch_retry = (30., 300.)) ?collect_hold ?(retry_every = 15.) ?(held_wait = (15., 300.)) ?held_said ?start_waits ?cut_off ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
+let access_gone ?(log = default_log) ?every ?within ~clock ~client ~dir ~token ~project ~control () =
+  match Last_access.find ~log ~dir ~token ~project with
+  | None -> ()
+  | Some (state_file, a) -> (
+      (* Another server behind the address, or a proxy, may answer 401 too. *)
+      match C.server_id client with
+      | Ok (Some id) when id = a.server ->
+          log (Printf.sprintf "%s is no longer authorised (token revoked, or disabled); suspending its sandboxes, then stopping" (Handle.to_string a.me));
+          let t = Cut_off.make ~now:(fun () -> Eio.Time.now clock) ~control:(control ()) ~server:(Some a.server) ~project ~me:a.me ~log () in
+          let left = Cut_off.stop ?every ?within ~clock t in
+          Cut_off.say_left log left;
+          if Cut_off.settled left then Last_access.remove ~log ~state_file
+      | Ok _ -> log "the server that refused this host isn't the one it last ran for: its sandboxes are left as they are"
+      | Error e -> log (Format.asprintf "the server's identity: %a: its sandboxes are left as they are" C.pp_error e))
+
+let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_state_file ?(profile_interval = 30.) ?(stale_timeout = 1800.) ?(stale_every = 15.) ?(push_wait = 1800.) ?git_ceiling ?push_retry ?(fetch_retry = (30., 300.)) ?collect_hold ?(retry_every = 15.) ?(held_wait = (15., 300.)) ?held_said ?start_waits ?cut_off ?token ~sw ~net ~fs ~process_mgr ~clock ~client ~server config =
   let me = match C.whoami client with Ok p -> p | Error e -> failwith (Format.asprintf "%a" C.pp_error e) in
   (* Step 3.0's shadow, once made (below, with the sandboxes): asked by
      the reconciler's gate, poked by a turn's end and an export's outcome. *)
@@ -238,6 +253,15 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
       renew ());
   (* The lease held: the state file and the mirror are this host's. *)
   (match (config.sandboxes, legacy_state_file) with Some sb, Some legacy -> migrate_state ~log ~legacy sb | _ -> ());
+  (* Who it is, before the first sandbox, for a start without access. *)
+  (match (config.sandboxes, token) with
+  | Some sb, Some token -> (
+      match C.server_id client with
+      | Ok (Some id) -> Last_access.write ~log ~state_file:sb.state_file ~token { me = me.handle; server = id; project = config.project }
+      (* An older server: no sandbox is ours by its label. *)
+      | Ok None -> ()
+      | Error e -> log (Format.asprintf "the server's identity: %a" C.pp_error e))
+  | _ -> ());
   let sessions = Sessions.create ~log in
   (* A session's update, to its transcript. One for a session this link
      has not opened (an earlier link's, replayed to a later attach) is
@@ -1061,12 +1085,10 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
            stops. What may still run is said here: the board refuses us. *)
         log (Format.asprintf "inbox: %a: no longer authorised; suspending the sandboxes, then stopping" C.pp_error e);
         if config.sandboxes <> None then begin
-          match Cut_off.now cut_off with
-          | { listed = false; _ } -> log "cut off: the control plane did not say which sandboxes there are: they may still run, and their agents with them"
-          | { may_run = []; not_ours = []; _ } -> log "cut off: every sandbox is suspended"
-          | { may_run; not_ours; _ } ->
-              if may_run <> [] then log ("cut off: these sandboxes may still run, and their agents with them: " ^ String.concat ", " may_run);
-              if not_ours <> [] then log ("cut off: these sandboxes can't be stopped from here, as they aren't this server's by their label: " ^ String.concat ", " not_ours)
+          let left = Cut_off.now cut_off in
+          Cut_off.say_left log left;
+          (* Not again at the next start. *)
+          match config.sandboxes with Some sb when Cut_off.settled left -> Last_access.remove ~log ~state_file:sb.state_file | _ -> ()
         end;
         failwith "this host's principal is no longer authorised (token revoked, or disabled)"
     | Error e ->

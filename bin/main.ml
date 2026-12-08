@@ -1511,7 +1511,23 @@ let agent_cmds =
           §9.2, Profiles), which then decides, but for what this machine
           executes: a local agent's command is the operator's, its --exec
           (csdm1w1t), unless --trust-profile-command; otherwise the flags. *)
-       let me = ok (C.whoami client) in
+       let state_dir =
+         match Sys.getenv_opt "XDG_STATE_HOME" with
+         | Some d when d <> "" -> d
+         | _ -> Filename.concat (Sys.getenv "HOME") ".local/state"
+       in
+       let control_client () =
+         Coalesce_agent.Control_plane.control ~sw ~net:(Eio.Stdenv.net env) ~base:control ~token:(control_token ()) ()
+       in
+       let me =
+         let me = C.whoami client in
+         (match me with
+         | Error (C.Api { status = 401; _ }) ->
+             Coalesce_agent.Host.access_gone ~clock:(Eio.Stdenv.clock env) ~client ~dir:(Filename.concat state_dir "coalesce") ~token ~project:p
+               ~control:control_client ()
+         | _ -> ());
+         ok me
+       in
        let profile =
          match me.profile with
          | Some name -> Some (ok (C.profile client name))
@@ -1597,10 +1613,7 @@ let agent_cmds =
           is the name before, renamed once by the host. *)
        let state_file who =
          Coalesce_agent.Host.state_file_name ~server ~who ~project:p
-           ~dir:
-             (match Sys.getenv_opt "XDG_STATE_HOME" with
-             | Some d when d <> "" -> d
-             | _ -> Filename.concat (Sys.getenv "HOME") ".local/state")
+           ~dir:state_dir
        in
        (* SIGINT and SIGTERM stop the host cleanly: its own switch ends, which
           releases its lease (§9.2), so that its principal shows offline at
@@ -1611,7 +1624,7 @@ let agent_cmds =
        Sys.set_signal Sys.sigterm on_signal;
        Eio.Fiber.first (fun () -> Eio.Condition.await_no_mutex interrupted) @@ fun () ->
        Eio.Switch.run @@ fun hsw ->
-       Coalesce_agent.Host.run ~legacy_state_file:(state_file token) ?git_ceiling:git_timeout ~sw:hsw ~net:(Eio.Stdenv.net env) ~fs:(Eio.Stdenv.fs env) ~process_mgr:(Eio.Stdenv.process_mgr env)
+       Coalesce_agent.Host.run ~token ~legacy_state_file:(state_file token) ?git_ceiling:git_timeout ~sw:hsw ~net:(Eio.Stdenv.net env) ~fs:(Eio.Stdenv.fs env) ~process_mgr:(Eio.Stdenv.process_mgr env)
          ~clock:(Eio.Stdenv.clock env) ~client ~server
          {
            project = p;
@@ -1620,7 +1633,7 @@ let agent_cmds =
              (if sandboxes then
                 Some
                   {
-                    control = Coalesce_agent.Control_plane.control ~sw ~net:(Eio.Stdenv.net env) ~base:control ~token:(control_token ()) ();
+                    control = control_client ();
                     forge = forge_options ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env);
                     spec = sandbox_spec ~project:p;
                     follow = 120.;

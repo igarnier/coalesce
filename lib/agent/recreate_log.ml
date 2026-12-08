@@ -2,11 +2,12 @@ module K = Control_plane.Problem_kind
 
 type entry = { at : float; count : int; last : float; told : bool; persisted : bool }
 
-(* By sandbox, then kind (their names): two parts, never joined, so no
-   character of a sandbox's key or id is reserved. *)
 (* What was said of a recreate not done yet: announced, and perhaps also that its
    deletion failed. *)
 type said = { made : string option; not_deleted : bool }
+
+(* By sandbox, then kind (their names): two parts, never joined, so no
+   character of a sandbox's key or id is reserved. *)
 type t = { file : string option; tbl : (string * string, entry) Hashtbl.t; said : (string * string, said) Hashtbl.t; log : string -> unit }
 
 type cause = Problem of K.recreatable | Egress_not_accepted | Crashed

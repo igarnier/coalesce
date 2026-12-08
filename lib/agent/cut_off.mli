@@ -41,6 +41,12 @@ val pass : dry_run:bool -> t -> string -> Control_plane.record list -> unit
     [listed]: the control plane never said which there are. *)
 type left = { listed : bool; may_run : string list; not_ours : string list }
 
+(** Nothing more to do from here: listed, and none may run. *)
+val settled : left -> bool
+
+(** In the host's log: the board refuses it. *)
+val say_left : (string -> unit) -> left -> unit
+
 (** Every sandbox of the principal in the project: tried again [every] 5 seconds
     until none may run, [within] 5 minutes. *)
 val stop : ?every:float -> ?within:float -> clock:[> float Eio.Time.clock_ty ] Eio.Resource.t -> t -> left
