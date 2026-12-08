@@ -2369,7 +2369,11 @@ reconciler does the same when it writes the typed value (`shadow`).
   recreate always keeps the volumes (`?keepVolume=1`), a visit's too, so
   the agent's work and its session state survive. The agent's process is
   a new one: its sessions are resumed only as far as the agent can
-  reload them, and a turn in progress is over.
+  reload them, and a turn in progress is over. Its note goes before its
+  deletion, and once for that sandbox and cause, however often the deletion
+  must be tried (n2epk78x; a host started again may say it once more). A
+  deletion that fails is said once too (`**Sandbox not recreated:**`, the task's
+  field `failed`), and tried again at each pass.
   **A start that fails** (6qbky6sc), a resume's or a create's, is not
   tried again at once: 30 s later, then a minute, then every 5 minutes,
   whatever wakes the reconciler meanwhile. Only a start that the control

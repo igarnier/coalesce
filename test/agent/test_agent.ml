@@ -3383,7 +3383,7 @@ let test_problem_waits () =
   pass ();
   set ka [ ("ca-replaced", 1) ];
   pass ();
-  Alcotest.(check int) "a CA replaced: recreated" 1 (notes a "**Sandbox recreated** (`ca-replaced`): the control plane's CA was replaced");
+  Alcotest.(check int) "a CA replaced: recreated" 1 (notes a "**Recreating the sandbox** (`ca-replaced`): the control plane's CA was replaced");
   Alcotest.(check int) "  without control's advice" 0 (notes a "about ca-replaced");
   (* A review's sandbox. *)
   let rev = Handle.of_string_exn "rev" in
@@ -3822,7 +3822,7 @@ let test_egress_recreate () =
       poke ();
       eventually "recreated on its volumes, a turn running" (fun () -> (deletes (), puts ()) = (1, 2));
       Alcotest.(check int) "said on the task, the turn lost" 1
-        (List.length (entries_with admin a ~sub:"**Sandbox recreated** (egress): its egress is `open`"));
+        (List.length (entries_with admin a ~sub:"**Recreating the sandbox** (egress): its egress is `open`"));
       Alcotest.(check bool) "an allow-list required" true
         (match List.assoc_opt ka fake.sandboxes with
         | Some (spec, _) -> Yojson.Safe.Util.(member "egress" spec |> member "require") = `String "allowlist"
@@ -3844,7 +3844,7 @@ let test_egress_recreate () =
       passes_settle ();
       Alcotest.(check (pair int int)) "nothing more created or deleted" (2, 2) (deletes (), puts ());
       Alcotest.(check int) "refused once" 1 (List.length (entries_with admin a ~sub:"**Sandbox refused:**"));
-      Alcotest.(check int) "recreated once" 1 (List.length (entries_with admin a ~sub:"**Sandbox recreated** (egress)"));
+      Alcotest.(check int) "recreated once" 1 (List.length (entries_with admin a ~sub:"**Recreating the sandbox** (egress)"));
       Alcotest.(check int) "its deletion said once" 1 (List.length (entries_with admin a ~sub:"**Sandbox deleted** (egress)")))
 
 (* While nothing can be created (a refused image, d1pma4vc), no recreate:
@@ -3881,7 +3881,7 @@ let test_egress_while_refused () =
   pass refused_image;
   Alcotest.(check (pair int int)) "a: deleted, not made again" (1, 1) (deletes a, puts a);
   Alcotest.(check (pair int int)) "b: its problem not recreated" (0, 1) (deletes b, puts b);
-  Alcotest.(check int) "no recreate said" 0 (List.length (entries_with admin a ~sub:"**Sandbox recreated**"));
+  Alcotest.(check int) "no recreate said" 0 (List.length (entries_with admin a ~sub:"**Recreating the sandbox**"));
   Alcotest.(check int) "the deletion said, the turn lost" 1
     (List.length (entries_with admin a ~sub:"**Sandbox deleted** (egress): its egress is `open`"));
   pass refused_image;
@@ -3990,7 +3990,7 @@ let test_problem_recreate () =
   pass ();
   Alcotest.(check (pair int int)) "deleted, its volumes kept, and made again" (1, 2) (deletes ka, puts ka);
   Alcotest.(check int) "never destroyed" 0 (destroys ka);
-  Alcotest.(check int) "said on the task" 1 (List.length (entries_with admin a ~sub:"**Sandbox recreated** (`proxy-token-lost`): about proxy-token-lost"));
+  Alcotest.(check int) "said on the task" 1 (List.length (entries_with admin a ~sub:"**Recreating the sandbox** (`proxy-token-lost`): about proxy-token-lost"));
   Alcotest.(check int) "not to the sponsor" 0 (List.length (on_log "proxy-token-lost"));
   (* 1b. A recreate whose deletion is refused is no recreate: no word of
      one coming back; tried again at the next pass. *)
@@ -4030,7 +4030,7 @@ let test_problem_recreate () =
   busy := (fun _ -> false);
   pass ();
   Alcotest.(check int) "idle: recreated" 1 (deletes kb);
-  Alcotest.(check int) "said on its task" 1 (List.length (entries_with admin b ~sub:"**Sandbox recreated** (`log-unbounded`)"));
+  Alcotest.(check int) "said on its task" 1 (List.length (entries_with admin b ~sub:"**Recreating the sandbox** (`log-unbounded`)"));
   (* 5. A stale or unread policy: never recreated; the unread one, the
      sponsor's to act on. *)
   set_problems kb [ "egress-policy-stale"; "egress-policy-unread" ];
@@ -4888,6 +4888,47 @@ let test_sandbox_failure_said () =
   Alcotest.(check int) "said once, with the control plane's reason" 1
     (List.length (entries_with admin a ~sub:"agent must be one of: mock"))
 
+
+(* A recreate whose deletion fails, over several passes (n2epk78x): announced
+   once, the failure said once, and shown; then made again. The next one is
+   announced again. *)
+let test_recreate_not_deleted () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let a = create admin ~owner:bob "a" in
+  let key = "demo/" ^ Id.to_string a and id = "abscind-demo-" ^ Id.to_string a in
+  let recreates = Coalesce_agent.Recreate_log.create ~file:None ~log:quiet in
+  let pass () = S.run ~recreates ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let ends () =
+    fake.sandboxes <-
+      List.map
+        (fun (k, (sp, f)) -> if k = key then (k, (sp, ("state", `String "exited") :: ("exitStatus", `Int 1) :: List.remove_assoc "state" (List.remove_assoc "exitStatus" f))) else (k, (sp, f)))
+        fake.sandboxes
+  in
+  let said () = List.map (fun sub -> List.length (entries_with admin a ~sub)) [ "**Sandbox ended by itself**"; "**Sandbox not recreated:** its deletion failed" ] in
+  let puts () = List.length (List.filter (( = ) ("PUT " ^ key)) fake.calls) in
+  pass ();
+  ends ();
+  fake.refuse_delete <- [ id; id; id ];
+  for _ = 1 to 3 do
+    pass ();
+    Alcotest.(check (pair (list int) (option string))) "not deleted: each said once, shown failed" ([ 1; 1 ], Some "failed") (said (), field admin a)
+  done;
+  Alcotest.(check int) "not made again" 1 (puts ());
+  pass ();
+  Alcotest.(check (pair (list int) (option string))) "deleted: made again, with no other word" ([ 1; 1 ], Some "running") (said (), field admin a);
+  Alcotest.(check int) "  once" 2 (puts ());
+  ends ();
+  fake.refuse_delete <- [ id ];
+  pass ();
+  Alcotest.(check (list int)) "the next one: both said again" [ 2; 2 ] (said ());
+  (* Gone by a person's hand instead, and another made: its own end is said. *)
+  fake.sandboxes <- List.remove_assoc key fake.sandboxes;
+  pass ();
+  ends ();
+  pass ();
+  Alcotest.(check int) "another sandbox's end: announced" 3 (List.hd (said ()))
 
 (* Cut off from the project (SPEC §1.3, bsterhc5): its agent removed, the
    host suspends what it runs there at once, instead of letting it run on, a
@@ -17869,6 +17910,7 @@ let () =
           Alcotest.test_case "cut off: what is left (pxeh5qns)" `Quick test_cut_off_left;
           Alcotest.test_case "cut off: suspended, and running (n2epk78x)" `Quick test_cut_off_not_done;
           Alcotest.test_case "suspended, and running (n2epk78x)" `Quick test_suspend_not_done;
+          Alcotest.test_case "a recreate not deleted (n2epk78x)" `Quick test_recreate_not_deleted;
           Alcotest.test_case "cut off: an old start (pxeh5qns)" `Quick test_cut_off_old_start;
           Alcotest.test_case "cut off in a turn: a whole host (pxeh5qns)" `Quick test_host_cut_off_in_turn;
         ] );

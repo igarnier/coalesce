@@ -58,6 +58,15 @@ val recreated : t -> sandbox:string -> cause -> at:float -> recorded
     saved at once. *)
 val forget : t -> recorded -> unit
 
+(** Whether the recreate of [sandbox], the one created at [made], for this
+    cause is to be said: not yet, in this run. Its deletion may fail, and the
+    recreate is tried again at each pass (n2epk78x). In memory only: a host
+    started again may say it once more. *)
+val first_said : t -> sandbox:string -> made:string option -> cause -> bool
+
+(** Its deletion done: the next recreate is another, to be said. *)
+val deleted : t -> recorded -> unit
+
 (** Seen persisting in its window (the plan's Persists carried out for
     that sandbox and cause): saved at once. *)
 val persisted : t -> sandbox:string -> cause -> unit

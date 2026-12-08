@@ -4,7 +4,7 @@ type entry = { at : float; count : int; last : float; told : bool; persisted : b
 
 (* By sandbox, then kind (their names): two parts, never joined, so no
    character of a sandbox's key or id is reserved. *)
-type t = { file : string option; tbl : (string * string, entry) Hashtbl.t; log : string -> unit }
+type t = { file : string option; tbl : (string * string, entry) Hashtbl.t; said : (string * string, string option) Hashtbl.t; log : string -> unit }
 
 type cause = Problem of K.recreatable | Egress_not_accepted | Crashed
 
@@ -67,7 +67,7 @@ let load ~log file =
      | exception (Sys_error e | Yojson.Json_error e) -> bad e);
   tbl
 
-let create ~file ~log = { file; tbl = (match file with Some f -> load ~log f | None -> Hashtbl.create 8); log }
+let create ~file ~log = { file; tbl = (match file with Some f -> load ~log f | None -> Hashtbl.create 8); said = Hashtbl.create 8; log }
 let file_for ~state_file = state_file ^ ".recreates"
 
 let save t =
@@ -128,6 +128,13 @@ let forget t { r_sandbox = sandbox; r_cause = k; r_last } =
       Hashtbl.remove t.tbl (sandbox, kind k);
       save t
   | None -> ()
+
+let first_said t ~sandbox ~made k =
+  let first = Hashtbl.find_opt t.said (sandbox, kind k) <> Some made in
+  Hashtbl.replace t.said (sandbox, kind k) made;
+  first
+
+let deleted t { r_sandbox; r_cause; _ } = Hashtbl.remove t.said (r_sandbox, kind r_cause)
 
 let told t ~sandbox k =
   match Hashtbl.find_opt t.tbl (sandbox, kind k) with
