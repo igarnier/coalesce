@@ -187,7 +187,8 @@ type record = {
   problems : problem list;
   suspended : string option;
       (** "stop" or "pause": set aside on purpose (abscind's suspend), not
-          crashed; [None] otherwise *)
+          crashed; [None] otherwise, and for one that runs, or may
+          ([record_of_json]) *)
   created : string option;
       (** its [createdAt], as given: tells a sandbox from one made again
           under the same key, which has the same id (53fz0s4n) *)
@@ -196,11 +197,12 @@ type record = {
 let record_of_json (j : Yojson.Safe.t) =
   let open Yojson.Safe.Util in
   try
+    let state = State.of_string (j |> member "state" |> to_string) in
     Ok
       {
         id = j |> member "id" |> to_string;
         key = j |> member "key" |> to_string_option;
-        state = State.of_string (j |> member "state" |> to_string);
+        state;
         detail = (match j |> member "detail" with `String s -> s | _ -> "");
         exit_status = Exit_status.of_json (j |> member "exitStatus");
         egress = (match j |> member "egress" with `String s -> Egress.of_string s | _ -> Open);
@@ -208,7 +210,14 @@ let record_of_json (j : Yojson.Safe.t) =
           (match j |> member "labels" with
           | `Assoc l -> List.filter_map (function k, `String v -> Some (k, v) | _ -> None) l
           | _ -> []);
-        suspended = (match j |> member "suspended" with `String s -> Some s | _ -> None);
+        (* Set aside: nothing runs in it. One that runs is not, whatever else
+           its record says, nor is one that may run, its state not known: every
+           reader takes a suspended one as needing no stop (n2epk78x). *)
+        suspended =
+          (match (state, j |> member "suspended") with
+          | (Running | Creating | Unknown _), _ -> None
+          | (Paused | Exited | Deleting | Gone), `String s -> Some s
+          | (Paused | Exited | Deleting | Gone), _ -> None);
         created = (match j |> member "createdAt" with `String s -> Some s | _ -> None);
         problems =
           (match j |> member "problems" with
@@ -467,6 +476,12 @@ let error_of status text =
      log line, at its sink. *)
   Printf.sprintf "control plane: %d %s" status (Log_text.bounded ~max:1000 m)
 
+(* An error's machine-readable reason, if any. *)
+let reason_of text =
+  match json text with
+  | Ok (`Assoc l) -> ( match List.assoc_opt "reason" l with Some (`String r) -> Some r | _ -> None)
+  | _ -> None
+
 let enc = Uri.pct_encode ~component:`Authority
 
 (** A sandbox's volumes as the control plane keeps them (GET /v1/volumes):
@@ -676,7 +691,8 @@ let put c ~key spec =
     sandbox recreated for the same key reuses them. *)
 (** Set a sandbox aside (abscind's suspend, mode stop: its container
     stopped, volumes kept, surviving restarts), or bring it back.
-    [Error `Unsupported] from a control plane without these endpoints. *)
+    [Error `Unsupported] from a control plane without these endpoints;
+    [Error (`Unfinished _)] for one whose creation didn't finish. *)
 let suspend c (s : Suspendable.t) =
   let id = (Suspendable.record s).id in
   let force = if Suspendable.forced s then "&force=1" else "" in
@@ -687,6 +703,7 @@ let suspend c (s : Suspendable.t) =
     when Option.is_none (Stringext.find_from text ~pattern:"no sandbox") ->
       (* Not "no such sandbox": no such endpoint. *)
       Error `Unsupported
+  | Ok (409, text) when reason_of text = Some "creation_unfinished" -> Error (`Unfinished (error_of 409 text))
   | Ok (status, text) -> Error (`Failed (error_of status text))
 
 let resume c id =
@@ -760,12 +777,6 @@ let events c ~labels f =
 
 
 (* ---------- Code (abscind A3) ---------- *)
-
-(* An error's machine-readable reason, if any. *)
-let reason_of text =
-  match json text with
-  | Ok (`Assoc l) -> ( match List.assoc_opt "reason" l with Some (`String r) -> Some r | _ -> None)
-  | _ -> None
 
 type git_state = {
   upstream : (string * string) list;  (** the upstream refs: (branch, sha) *)

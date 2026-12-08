@@ -167,7 +167,9 @@ Principals belong to the server, not to a project. A principal has:
   its agents stopped, and a suspension keeps everything); it lasts only
   while such unlabelled sandboxes remain, and it never removes one. The
   suspend is forced (abscind's `force=1`: without it, a sandbox in a turn is
-  refused); no other suspend is. Several are sent at once, and each is tried on
+  refused); no other suspend is. One recorded as suspended that may still run is
+  suspended too, and one whose creation didn't finish is deleted, its volumes
+  kept, if it is this server's (§10.4, *Actions*). Several are sent at once, and each is tried on
   its own, so that one that hangs holds no other. With its token
   revoked or its principal disabled (401 on its inbox), the host ends the pass
   it is in, does this, and then stops (pxeh5qns): once nothing may run any
@@ -2338,12 +2340,18 @@ reconciler does the same when it writes the typed value (`shadow`).
   control plane's suspend (`POST /v1/sandboxes/ID/suspend?mode=stop`: the
   container stopped, kept with its volumes, surviving restarts; the record
   says `suspended`), and a suspended sandbox wanted again is resumed
-  (`POST …/resume`, the same container), not recreated. A control plane
+  (`POST …/resume`, the same container), not recreated. **Suspended, and
+  running** (n2epk78x): a record that says `suspended` with the state
+  `running`, `creating` or one not known is read as not suspended, since its
+  container runs, or may. A suspend answered 409 with the reason
+  `creation_unfinished` can't be done: that sandbox is deleted, its volumes
+  kept (a review's or an answer's too). A control plane
   without these endpoints gets the earlier behaviour: suspending deletes
   the sandbox keeping its volumes, which a recreated one reuses. One that
   stopped by itself (`exited`, not `suspended`) while it should run is
   deleted and recreated, with a note on the task saying how it ended
-  (its exit status and detail: a crash, a signal, or exit 0). At most
+  (its exit status and detail: a crash, a signal, or exit 0; without an exit
+  status, its detail only, as its creation may not have finished). At most
   three times within an hour (x8bmhnqy: one rule for every recreate,
   each recorded before its deletion, a budget per cause: a problem or an
   egress, once an hour; ending by itself, three times); past it, it is

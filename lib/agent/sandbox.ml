@@ -601,10 +601,11 @@ let create t ?root ?(holders = []) ~(purpose : Sandbox_rules.purpose) (v : Task_
 
 (* Its outcome, logged here and returned: a caller that writes the field
    writes it only when the deletion was done (1dqpgk8y). *)
-let remove t ?(why = "removed") (o : Owned.t) =
+let remove t ?(why = "removed") ?(keep = false) (o : Owned.t) =
   let r = Owned.record o in
-  (* A review's volumes are of no use once its verdict is given. *)
-  let outcome = if is_visit r then destroy t.control ~log:t.log Visit_over o else delete t.control o in
+  (* A review's volumes are of no use once its verdict is given ([keep]: it is
+     not). *)
+  let outcome = if is_visit r && not keep then destroy t.control ~log:t.log Visit_over o else delete t.control o in
   (match outcome with Ok () -> t.log (Printf.sprintf "%s: %s" r.id why) | Error e -> t.log (Printf.sprintf "%s: %s" r.id e));
   outcome
 
@@ -796,9 +797,15 @@ let execute t idx = function
       | Stopped ->
           let count = match Recreate_log.find t.recreates ~sandbox:(sandbox_name r) Crashed with Some e -> e.count | None -> 1 in
           note t task
-            (Printf.sprintf "**Sandbox ended by itself** (%s, %s: %s); recreating it on its volumes (%d of %d within the hour)."
-               (Control_plane.State.to_string r.state) (Control_plane.Exit_status.describe r.exit_status) r.detail count
-               (Recreate_log.budget Crashed))
+            (Printf.sprintf "%s; recreating it on its volumes (%d of %d within the hour)."
+               (match r.exit_status with
+               | Some s ->
+                   Printf.sprintf "**Sandbox ended by itself** (%s, %s: %s)" (Control_plane.State.to_string r.state)
+                     (Control_plane.Exit_status.to_string s) r.detail
+               (* Without one, nothing says that it ever ran: its creation may
+                  not have finished (its detail). *)
+               | None -> Printf.sprintf "**Sandbox not running** (%s: %s)" (Control_plane.State.to_string r.state) r.detail)
+               count (Recreate_log.budget Crashed))
       | Resume_failed ->
           let start = Start_hold.Resume { made = r.created } in
           let count = match Recreate_log.find t.recreates ~sandbox:(sandbox_name r) Crashed with Some e -> e.count | None -> 1 in
@@ -924,6 +931,7 @@ let execute t idx = function
             t.log (Printf.sprintf "%s: suspended (stopped, volumes kept)" r.id);
             true
         | Error `Unsupported -> Result.is_ok (remove t ~why:"suspended (volumes kept)" o)
+        | Error (`Unfinished e) -> Result.is_ok (remove t ~keep:true ~why:("not suspended, removed (volumes kept): " ^ e) o)
         | Error (`Failed e) ->
             t.log (Printf.sprintf "%s: suspend: %s" r.id e);
             false
@@ -1250,7 +1258,8 @@ let stop_cut_off t (r : record) =
       (* Its outcome logged by [remove]; no field to write: a cut-off
          sandbox is no workstream's of this host's to show. *)
       | Error `Unsupported, Some o -> if Result.is_ok (remove t ~why:"cut off (volumes kept)" o) then `Settled else `May_run
-      | Error `Unsupported, None ->
+      | Error (`Unfinished _), Some o -> if Result.is_ok (remove t ~keep:true ~why:"cut off, its creation not finished: removed (volumes kept)" o) then `Settled else `May_run
+      | Error (`Unsupported | `Unfinished _), None ->
           t.log (Printf.sprintf "%s: cut off, not ours by label: left running" r.id);
           `Not_ours
       | Error (`Failed e), _ ->
@@ -1716,13 +1725,11 @@ let after t idx ~reassigned ~refused ~tasks ~acted records =
               match (Host_fields.Sandbox_state.get c, record_field rec_) with
               | (None | Some (Running | Suspended)), (Some _ as want) when not (Host_fields.Sandbox_state.is c want) -> set_field t c want
               (* A start that failed, over (6qbky6sc): it runs, or is set aside
-                 and no longer wanted running. Not one whose container runs
-                 with [suspended] still there: control could neither resume it
-                 nor stop it again. *)
+                 and no longer wanted running. *)
               | Some Failed, (Some state as now)
                 when match List.assoc_opt (Sandbox_rules.work root) tasks with
-                     | Some Running -> state = Running && rec_.suspended = None
-                     | Some Suspended -> state = Suspended || rec_.suspended <> None
+                     | Some Running -> state = Running
+                     | Some Suspended -> state = Suspended
                      | Some Absent | None -> false ->
                   set_field t c now
               | _ -> ())

@@ -110,7 +110,9 @@ type record = {
   problems : problem list;
   suspended : string option;
       (** "stop" or "pause": set aside on purpose (abscind's suspend), not
-          crashed; [None] otherwise *)
+          crashed, and nothing runs in it; [None] otherwise, and for one that
+          runs or whose state is not known, whatever its record says
+          (n2epk78x) *)
   created : string option;
       (** its [createdAt], as given: tells a sandbox from one made again
           under the same key, which has the same id (53fz0s4n) *)
@@ -285,8 +287,10 @@ val put : control -> key:string -> Yojson.Safe.t -> (put_result, start_error) re
 
 (** Set it aside (abscind's suspend, mode stop: volumes kept, surviving
     restarts). During a turn, refused by control unless it is
-    {!Suspendable.forced}. [`Unsupported] from a control plane without it. *)
-val suspend : control -> Suspendable.t -> (unit, [ `Failed of string | `Unsupported ]) result
+    {!Suspendable.forced}. [`Unsupported] from a control plane without it;
+    [`Unfinished] for a sandbox whose creation didn't finish (n2epk78x): it may
+    run, and can only be deleted or made again. *)
+val suspend : control -> Suspendable.t -> (unit, [ `Failed of string | `Unfinished of string | `Unsupported ]) result
 
 (** Bring a suspended sandbox back (ours or adoptable). *)
 val resume : control -> string -> (unit, start_error) result
