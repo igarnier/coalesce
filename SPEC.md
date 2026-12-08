@@ -2276,7 +2276,13 @@ reconciler does the same when it writes the typed value (`shadow`).
   workstream sandbox of the host's is kept running by its hold (SH-1)
   while its slot's last comparison found something of the host's due
   there (an export, a write, a mark), whatever the workstream would
-  otherwise be (absent, suspended, a done root), and resumed for it; and
+  otherwise be (absent, suspended, a done root). One that is suspended or
+  exited (qvrt4rt7) is started again for it only when there is something to
+  read there: a task's export, a comparison of a task not made with its values
+  as they are, or a slot written in since it was last read, unless that read
+  left only another owner's task unsettled and nothing of it has changed.
+  Otherwise it stays as it is, for as long as a question waits; a host just
+  started leaves a suspended one as it is until it has judged it. And
   a task's work that must be read or exported again from its kept volume
   (the task rows U-2 and W-3: unknown, or waiting with the mirror having
   lost it) has its root's sandbox made again on that volume by the

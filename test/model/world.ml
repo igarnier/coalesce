@@ -56,6 +56,10 @@ module type Under_test = sig
       what its last read left unsettled (Host_needs.sweep_again). *)
   val sweep_again : N.slot_observed -> N.last_read option -> bool
 
+  (** Whether a sandbox that is down is started again to be read
+      (Host_needs.wakes). *)
+  val wakes : N.slot_observed -> rows:N.need list -> compared:bool -> N.verdict option -> bool
+
   (** A variant's: a person's reset written the first way (a clean mark
       with no occupants before the destroy), not [Resetting]. *)
   val reset_marks_clean : bool
@@ -76,6 +80,7 @@ module Real : Under_test = struct
   let turn_restarts = false
   let releasable ~me:_ so c = N.releasable so c
   let sweep_again = N.sweep_again
+  let wakes = N.wakes
   let reset_marks_clean = false
   let others_absent = false
 end
@@ -99,6 +104,7 @@ type action =
           sandbox of its own, A6) *)
   | Commit of int * int  (** a task's index, naming the slot; the committing task's index *)
   | Turn_end of int
+  | Ask of int  (** a task's index, naming the slot: a question there waits on a person, until its next turn *)
   | Complete of int
   | Stray_commit of int * int
       (** F4: during a turn in the slot a task's index names, a commit on
@@ -165,6 +171,7 @@ let rec show_action = function
   | Turn_start t -> Printf.sprintf "Turn_start %d" t
   | Commit (r, t) -> Printf.sprintf "Commit (%d, %d)" r t
   | Turn_end r -> Printf.sprintf "Turn_end %d" r
+  | Ask t -> Printf.sprintf "Ask %d" t
   | Complete t -> Printf.sprintf "Complete %d" t
   | Stray_commit (r, t) -> Printf.sprintf "Stray_commit (%d, %d)" r t
   | Checkout (r, t) -> Printf.sprintf "Checkout (%d, %d)" r t
@@ -255,9 +262,12 @@ module World (U : Under_test) = struct
     mutable made_by : int Id.Map.t;  (** a root's sandbox: the principal whose host made it (its label) *)
     mutable vol_made_by : int Id.Map.t;  (** a root's volume: its first maker (abscind labels a volume once) *)
     mutable resetting : (Id.t * Hosted.slot) list;  (** marks a reset said itself on, as they were (R-1) *)
-    mutable last : ((int * Id.t) * (int * bool * N.last_read option)) list;
-        (** a host's last verdict on a root: the mark's turn, releasable,
-            what its last read left unsettled (7a; W1) *)
+    mutable last : ((int * Id.t) * N.verdict) list;  (** a host's last verdict on a root (7a; W1) *)
+    mutable rows_compared : ((int * Id.t) * (int * (Id.t * Hosted.work) list)) list;
+        (** the mark's turn and the values of its tasks that wanted one, at a
+            host's last comparison of a root (the shadow's row_compared) *)
+    mutable asking : Id.Set.t;  (** the slots where a question waits on a person: suspended, not deleted *)
+    mutable resumed : int Id.Map.t;  (** the resumes of a suspended sandbox by the hosts, by root *)
     mutable remakes : int;  (** the sweep's remakes of a slot read before *)
     mutable forces : int;
         (** members' forges read (B2b-2c: each force sits in the rule that
@@ -278,6 +288,7 @@ module World (U : Under_test) = struct
     mutable ever_volume : Id.Set.t;  (** the roots that had a volume in the run *)
     mutable p5 : (string * int) list;  (** P5's count: the slots it judged, and those it left out, by why *)
     mutable r3 : (string * int) list;  (** R-3's count, as P5's *)
+    mutable r4 : int;  (** R-4's: judged with a sandbox suspended *)
     (* Counts *)
     mutable resets : int;
     mutable resets_stopped : int;
@@ -728,13 +739,33 @@ module World (U : Under_test) = struct
           (* The mark's turn now, which a verdict of this host's on it is
              kept at (7a). *)
           let turn_now () = match (State.get w.state r).hosted.slot with Some sl -> sl.turn | None -> 0 in
-          let verdict () = match List.assoc_opt (p, r) w.last with Some (at, rel, _) when at = turn_now () -> Some rel | _ -> None in
-          let seen = match List.assoc_opt (p, r) w.last with Some (_, _, sn) -> sn | None -> None in
+          let verdict () = match List.assoc_opt (p, r) w.last with Some v when v.at = turn_now () -> Some v.releasable | _ -> None in
+          let seen = match List.assoc_opt (p, r) w.last with Some v -> v.seen | None -> None in
+          let own_sandbox () = match Id.Map.find_opt r w.made_by with Some q -> q = p | None -> true in
+          (* The values its tasks want a comparison with (the shadow's
+             row_key). *)
+          let row_key =
+            ( (match so.root.task.hosted.slot with Some sl -> sl.turn | None -> 0),
+              List.filter_map (fun (id, n) -> if n = N.Compare then Some (id, (Id.Map.find id mine).task.task.hosted.work) else None) task_needs )
+          in
+          let suspended () = Id.Map.find_opt r w.sandbox = Some Suspended in
+          (* A suspended sandbox (qvrt4rt7): started again for its host's own
+             sake only by the rule, whatever is wanted of one not there. *)
+          if
+            suspended () && own_sandbox ()
+            && U.wakes so ~rows:(List.map snd task_needs) ~compared:(List.assoc_opt (p, r) w.rows_compared = Some row_key) (List.assoc_opt (p, r) w.last)
+          then begin
+            step ();
+            ignore
+              (call w p Create (fun () ->
+                   w.sandbox <- Id.Map.add r Live w.sandbox;
+                   w.resumed <- Id.Map.update r (fun n -> Some (1 + Option.value n ~default:0)) w.resumed))
+          end;
           (* SH-2: the sweep leaves alone a slot its last verdict says so of. *)
           (* Read only when a make is wanted (B2b-2c: sweep_again reads the
              members' forges, as the host's sweep after its volume check). *)
           let swept_off () = not (U.sweep_again so seen) in
-          if wants N.Make_sandbox && Id.Map.find_opt r w.sandbox <> Some Live && not (swept_off ()) then begin
+          if wants N.Make_sandbox && Id.Map.find_opt r w.sandbox <> Some Live && (not (suspended ())) && not (swept_off ()) then begin
             (* R-2 (W1): the sweep makes a slot it read before again only
                when something it was read from changed, by the real rule
                (a remake for nothing costs a sandbox); its remakes
@@ -756,7 +787,7 @@ module World (U : Under_test) = struct
                    w.sandbox <- Id.Map.add r Live w.sandbox;
                    w.made_by <- Id.Map.add r p w.made_by))
           end;
-          if wants N.Compare then begin
+          if wants N.Compare && not (suspended ()) then begin
             step ();
             (* The status, read now; the mark's turn read with the
                observation (right), or after the status (variant 4). *)
@@ -851,7 +882,9 @@ module World (U : Under_test) = struct
             (* What the read left unsettled, kept across passes that read
                nothing (as the shadow's). *)
             let seen' = match so_now.status with Seen _ -> if fresh then N.last_read so_now c else None | Not_known _ | Not_asked -> seen in
-            w.last <- ((p, r), (at, rel, seen')) :: List.remove_assoc (p, r) w.last;
+            let read = match so_now.status with Seen _ -> true | Not_known _ | Not_asked -> false in
+            w.last <- ((p, r), { at; releasable = rel; read; seen = seen' }) :: List.remove_assoc (p, r) w.last;
+            if read then w.rows_compared <- ((p, r), row_key) :: List.remove_assoc (p, r) w.rows_compared;
             List.iter (fun id -> export w p r id step in_export) c.exports
           end;
           List.iter
@@ -970,7 +1003,10 @@ module World (U : Under_test) = struct
              until this host's last verdict, at the mark's turn now, lets it
              go. Its own sandbox only (by its label). *)
           else
-            let own = match Id.Map.find_opt r w.made_by with Some q -> q = p | None -> true in
+            let own = own_sandbox () in
+            (* Suspended while a question waits on an open task of this
+               host's there (qvrt4rt7), else deleted. *)
+            let waits = Id.Set.mem r w.asking && Id.Map.exists (fun _ (o : N.observed) -> not (Eff.is_terminal o.task.effective_status)) mine in
             let released = match verdict () with Some true -> true | _ -> false in
             if
               (not (Id.Set.mem r w.turn))
@@ -981,6 +1017,10 @@ module World (U : Under_test) = struct
             then begin
               step ();
               if wants N.Compare then w.released_dirty <- w.released_dirty + 1;
+              ignore (call w p Delete (fun () -> w.sandbox <- Id.Map.add r (if waits then Suspended else Absent) w.sandbox))
+            end
+            else if suspended () && own && not waits then begin
+              step ();
               ignore (call w p Delete (fun () -> w.sandbox <- Id.Map.add r Absent w.sandbox))
             end)
         seen;
@@ -995,7 +1035,7 @@ module World (U : Under_test) = struct
           ignore (call w p Delete (fun () -> w.sandbox <- Id.Map.add r Absent w.sandbox)))
         (Id.Map.fold
            (fun r sb acc ->
-             if sb = Live && Id.Map.find_opt r w.made_by = Some p && (not (List.mem r roots)) && not (Id.Set.mem r w.turn) then r :: acc else acc)
+             if (sb = Live || sb = Suspended) && Id.Map.find_opt r w.made_by = Some p && (not (List.mem r roots)) && not (Id.Set.mem r w.turn) then r :: acc else acc)
            w.sandbox []);
       (* B2b-2c's gating (coalesce-e8's condition 2, as restated for F's
          watches): a pass forces a member's forge only when some task is
@@ -1102,6 +1142,7 @@ module World (U : Under_test) = struct
             let expected = Option.map (fun (s : Hosted.slot) -> s.turn) (State.get w.state r).hosted.slot in
             if write_ok w p r [ Turn { expected } ] then begin
               w.turn <- Id.Set.add r w.turn;
+              w.asking <- Id.Set.remove r w.asking;
               (* A task's turns run in one slot, for good: its pin's (or,
                  unpinned, its rule's), never moved once set (80f2dfbq,
                  B5a; coalesce-e8 on 1eb60fe). Before Set_pin's
@@ -1179,6 +1220,7 @@ module World (U : Under_test) = struct
               w.volumes <- Id.Map.add r { branches = Id.Map.remove id v.branches; ghost = Id.Map.remove id v.ghost } w.volumes
             end
         | _ -> ())
+    | Ask ti -> w.asking <- Id.Set.add (slot w ti) w.asking
     | Complete ti ->
         let id = task w ti in
         let t = State.get w.state id in
@@ -1303,7 +1345,7 @@ module World (U : Under_test) = struct
         clock = Timestamp.to_unix_seconds (Timestamp.of_string_exn "2026-11-27T12:00:00Z"); stop = []; stop_export = []; during = []; during_collection = []; fails = []; stalled = []; late = [];
         order; collected = 0; stopped_in_export = 0; two_owner_comparisons = 0; strays = Id.Set.empty; strays_said = 0; strays_taken_back = 0; copies_collected = 0; unpinned_commits = []; handoff = Id.Set.empty; handoff_unsaid = Id.Set.empty; pushes = []; gone = []; rule = None;
         made_by = Id.Map.empty; vol_made_by = Id.Map.empty; resetting = []; last = []; resets = 0; resets_stopped = 0; resets_refused = 0;
-        others_listed = 0; released_dirty = 0; remakes = 0; forces = 0; forge_unknown = 0; pins_stale = 0; pins_stale_elsewhere = 0; turn_slot = Id.Map.empty; ever_volume = Id.Set.empty; p5 = []; r3 = [];
+        others_listed = 0; released_dirty = 0; remakes = 0; forces = 0; forge_unknown = 0; pins_stale = 0; pins_stale_elsewhere = 0; turn_slot = Id.Map.empty; ever_volume = Id.Set.empty; p5 = []; r3 = []; r4 = 0; rows_compared = []; asking = Id.Set.empty; resumed = Id.Map.empty;
       }
     in
     let roots = ref [] and tasks = ref [] in
@@ -1458,6 +1500,29 @@ module World (U : Under_test) = struct
                   raise (Broken (Printf.sprintf "R-3: %s's sandbox left running, its slot waiting only on others or settled" (Id.to_string r)))
               end)
       w.volumes
+
+  (* R-4 (qvrt4rt7): a suspended sandbox stays so. Over more fair rounds in
+     which nothing changes (the board, the forge), no slot is resumed more
+     than once: a person's question may wait for days. Counted: the runs
+     judged, with a sandbox suspended. *)
+  let r4 w =
+    let facts () = (w.state, w.forge, w.base, w.merged, w.mirror) in
+    let same (a, b, c, d, e) (a', b', c', d', e') =
+      let commits = Id.Map.equal (List.equal Int.equal) in
+      a == a' && commits b b' && List.equal Int.equal c c' && Id.Map.equal ( = ) d d' && commits e e'
+    in
+    let before = facts () in
+    w.resumed <- Id.Map.empty;
+    let down = Id.Map.exists (fun _ sb -> sb = Suspended) w.sandbox in
+    for _ = 1 to 4 do
+      Array.iteri (fun p _ -> act w (Pass p)) w.principals
+    done;
+    if same before (facts ()) then begin
+      if down then w.r4 <- w.r4 + 1;
+      Id.Map.iter
+        (fun r n -> if n > 1 then raise (Broken (Printf.sprintf "R-4: %s's suspended sandbox resumed %d times with nothing changed" (Id.to_string r) n)))
+        w.resumed
+    end
 
   let p5 w =
     let count k = w.p5 <- (k, 1 + Option.value (List.assoc_opt k w.p5) ~default:0) :: List.remove_assoc k w.p5 in

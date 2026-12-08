@@ -96,7 +96,7 @@ val info_outage : unit -> info_outage
     the host's reads. *)
 type gate = {
   collect : root:Id.t -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
-  keep : root:Id.t -> turn:int option -> bool;  (** SH-1: a running sandbox of [root] kept, its slot not releasable *)
+  keep : root:Id.t -> turn:int option -> suspended:bool -> Shadow.hold;  (** SH-1: what holds [root]'s sandbox ({!Shadow.keep}) *)
   candidate : root:Id.t -> bool;  (** the last pass found it collectable: tried (else not, and no read) *)
   sweep : unit -> Id.t option;  (** SH-2: the slot whose sandbox is made on its kept volume, to be read *)
 }

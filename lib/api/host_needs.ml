@@ -801,3 +801,17 @@ let sweep_again (s : slot_observed) = function
       || (not (Id.Set.equal l.markless.maybe now.markless.maybe && Id.Set.equal l.markless.seen now.markless.seen))
       || List.map fst l.members <> List.map fst now.members
       || not (List.for_all2 (fun (_, a) (_, b) -> same_member a b) l.members now.members)
+
+type verdict = { at : int; releasable : bool; read : bool; seen : last_read option }
+
+let wakes (s : slot_observed) ~rows ~compared last =
+  collecting_at s = None
+  && resetting_at s = None
+  && (List.mem Export rows
+     || ((not compared) && (List.mem Compare rows || List.mem Make_sandbox rows))
+     || dirty s
+        &&
+        let turn = match s.root.task.hosted.slot with Some m -> m.turn | None -> 0 in
+        match last with
+        | Some { at; releasable = true; read = true; seen = Some _ as seen } when at = turn -> sweep_again s seen
+        | _ -> true)

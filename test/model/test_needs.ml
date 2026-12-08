@@ -441,6 +441,47 @@ let test_releasable () =
     (N.sweep_again (N.Testing.unchecked_slot ~root:(root 3 2) ~members:(members [ others_m; mine_open; member "p" ]) ~sandbox:live ~status:(status [])
        ~forges:(Id.Map.of_list [ (id "m", { N.branch = N.Seen (Some (hd 'a')); merged = None; pending = N.Not_asked }); (id "n", { N.branch = N.Seen None; merged = None; pending = N.Not_asked }) ]) ()) lr2)
 
+(* A sandbox that is down, started again to be read or not (qvrt4rt7). *)
+let test_wakes () =
+  let other = Handle.of_string_exn "bob" in
+  let sl turn compared = Result.get_ok (Hosted.slot_of_ints ~turn ~compared:(Some compared) ~occupants:(Some { at = turn; tasks = Id.Set.empty })) in
+  let m =
+    let v = view ~i:"m" ~hosted:(with_work (Hosted.At_forge { head = hd 'a'; round = None })) () in
+    { v with task = { v.task with owner = other } }
+  in
+  let mk ?(branch = hd 'a') ?(status = N.Not_asked) ?(sandbox = N.Seen (N.Sandbox_obs.Ended { problems = [] })) mark =
+    N.Testing.unchecked_slot ~root:(view ~i:"r" ~hosted:(Hosted.with_slot (Some mark) Hosted.empty) ()) ~members:(Id.Map.singleton m.task.id m) ~sandbox ~status
+      ~forges:(Id.Map.singleton m.task.id { N.branch = N.Seen (Some branch); merged = None; pending = N.Not_asked }) ()
+  in
+  let clean = mk (sl 3 3) and dirty = mk (sl 3 2) in
+  let wakes ?(rows = []) ?(compared = false) ?last s = N.wakes s ~rows ~compared last in
+  let check what expected got = Alcotest.(check bool) what expected got in
+  check "clean: not" false (wakes clean);
+  check "clean, an export: yes" true (wakes ~rows:[ N.Make_sandbox; N.Compare; N.Export ] ~compared:true clean);
+  check "clean, a comparison: yes" true (wakes ~rows:[ N.Make_sandbox; N.Compare ] clean);
+  check "  made with these values: not" false (wakes ~rows:[ N.Make_sandbox; N.Compare ] ~compared:true clean);
+  check "clean, a push from the mirror: not" false (wakes ~rows:[ N.Push (hd 'a') ] clean);
+  (* Dirty: by the last verdict, its read having left another's member. *)
+  let read = mk ~sandbox:live ~status:(N.Seen { N.tips = Id.Map.singleton (id "m") (tip ~head:(hd 'b') 2); turn_running = false }) (sl 3 2) in
+  let seen = N.last_read read (N.comparison ~me:ilias read) in
+  check "a record" true (seen <> None);
+  let last = { N.at = 3; releasable = true; read = true; seen } in
+  check "dirty, no verdict: yes" true (wakes dirty);
+  check "dirty, released by a read, nothing changed: not" false (wakes ~last dirty);
+  check "  at another turn: yes" true (wakes ~last:{ last with at = 2 } dirty);
+  check "  not released: yes" true (wakes ~last:{ last with releasable = false } dirty);
+  check "  by no read: yes" true (wakes ~last:{ last with read = false } dirty);
+  check "  nothing recorded: yes" true (wakes ~last:{ last with seen = None } dirty);
+  check "  the other's branch moved: yes" true (wakes ~last (mk ~branch:(hd 'c') (sl 3 2)));
+  (* Collected or reset: nothing that needs the sandbox. *)
+  let resetting =
+    match Hosted.update ~round:0 ~export_work:false (Hosted.with_slot (Some (sl 3 2)) Hosted.empty) (Resetting { turn = 3 }) with
+    | Ok { slot = Some s; _ } -> s
+    | _ -> Alcotest.fail "no resetting mark"
+  in
+  check "being collected: not" false (wakes ~rows:[ N.Export ] (mk (Option.get (Hosted.slot_collecting (sl 3 3)))));
+  check "being reset: not, though dirty" false (wakes (mk resetting))
+
 (* C2 of the review of the world change: the sweep's record is what the
    comparison reads; changing any of it makes the sweep again. *)
 let test_sweep_inputs () =
@@ -728,6 +769,7 @@ let () =
       ( "comparison",
         [ Alcotest.test_case "the comparison as a whole" `Quick test_comparison;
           Alcotest.test_case "releasable (7a)" `Quick test_releasable;
+          Alcotest.test_case "a sandbox that is down, started again" `Quick test_wakes;
           Alcotest.test_case "the sweep's record: what the comparison reads (C2)" `Quick test_sweep_inputs;
           Alcotest.test_case "collectable" `Quick test_collectable;
           Alcotest.test_case "the occupants" `Quick test_occupants;

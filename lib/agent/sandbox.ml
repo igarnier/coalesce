@@ -83,7 +83,7 @@ type collect_mode = [ `Off | `Report | `On ]
    host's reads). *)
 type gate = {
   collect : root:Id.t -> destroy:(unit -> (unit, string) result) -> Shadow.collected;
-  keep : root:Id.t -> turn:int option -> bool;  (** SH-1: a running sandbox of [root] kept *)
+  keep : root:Id.t -> turn:int option -> suspended:bool -> Shadow.hold;  (** SH-1: what holds [root]'s sandbox *)
   candidate : root:Id.t -> bool;  (** the last pass found it collectable: tried (else not, and no read) *)
   sweep : unit -> Id.t option;  (** SH-2: the slot to make, to be read *)
 }
@@ -1243,7 +1243,7 @@ type desired_state = {
 (* Desired (pure, given its predicates): the tasks wanted, and how. [code]
    is asked only when a done task's unexported work would keep a
    sandbox. *)
-let desired ?(shadow_hold = fun _ -> false) ?sweep ~me ~busy ~attached ~ended ~expects_push ~code idx records =
+let desired ?(shadow_hold = fun _ ~suspended:_ -> Shadow.Free) ?sweep ~me ~busy ~attached ~ended ~expects_push ~code idx records =
   (* The pass's index: every workstream question over its views. *)
   let views = Workstreams.views idx in
   let exists s = List.exists (fun r -> Sandbox_rules.slot_of r = Some s) records in
@@ -1301,14 +1301,24 @@ let desired ?(shadow_hold = fun _ -> false) ?sweep ~me ~busy ~attached ~ended ~e
   (* Step 3.0's shadow (7a). SH-1: a workstream's sandbox that exists is
      kept running while its slot is not releasable (not read since its
      last turn with nothing of this host's left to write, export or mark),
-     whatever today's rule wants of it. SH-2: the sweep's slot is made, on
-     its kept volume, to be read. *)
+     whatever today's rule wants of it. A suspended one not judged yet is
+     left so, unless today's rule wants it running. SH-2: the sweep's slot is
+     made, on its kept volume, to be read. *)
+  let held (s : Sandbox_rules.slot) d =
+    match List.find_opt (fun r -> Sandbox_rules.slot_of r = Some s) records with
+    | Some r when s.purpose = Work -> (
+        match (shadow_hold s.task ~suspended:(r.Control_plane.suspended <> None), d) with
+        | Shadow.Hold, _ | As_it_is, Some Running -> Some Running
+        | As_it_is, (Some (Suspended | Absent) | None) -> Some Suspended
+        | Free, d -> d)
+    | _ -> d
+  in
   let tasks =
-    List.map (fun ((s : Sandbox_rules.slot), d) -> if s.purpose = Work && shadow_hold s.task && exists s then (s, Running) else (s, d)) tasks
+    List.filter_map (fun (s, d) -> Option.map (fun d -> (s, d)) (held s (Some d))) tasks
     @ List.filter_map
         (fun rec_ ->
           match Sandbox_rules.slot_of rec_ with
-          | Some ({ purpose = Work; task } as s) when shadow_hold task && not (List.mem_assoc s tasks) -> Some (s, Running)
+          | Some s when not (List.mem_assoc s tasks) -> Option.map (fun d -> (s, d)) (held s None)
           | _ -> None)
         records
   in
@@ -1544,7 +1554,7 @@ let pass ?(dry_run = false) t =
       let idx = Workstreams.index ~me:t.me views in
       let d =
         let mark_turn r = Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> Option.map (fun (s : Hosted.slot) -> s.turn) v.task.hosted.slot) in
-        let shadow_hold r = match t.gate with Some g -> g.keep ~root:r ~turn:(mark_turn r) | None -> false in
+        let shadow_hold r ~suspended = match t.gate with Some g -> g.keep ~root:r ~turn:(mark_turn r) ~suspended | None -> Shadow.Free in
         let sweep = Option.bind t.gate (fun g -> g.sweep ()) in
         desired ~shadow_hold ?sweep ~me:t.me ~busy:t.busy ~attached:t.attached ~ended:t.ended ~expects_push:(Push_expected.expects t.push)
           ~code:t.code idx records

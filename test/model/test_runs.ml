@@ -109,6 +109,10 @@ let shape : ((int * int list) list * (int * int) list) Gen.t =
 
 let case = Gen.pair shape (Gen.list (Range.linear 0 60) action)
 
+(* Questions among them (qvrt4rt7): a case of their own, so that the others
+   are drawn as before. *)
+let asked_case = Gen.pair shape (Gen.list (Range.linear 0 60) (Gen.frequency [ (1, Gen.map (fun t -> Ask t) idx); (11, action) ]))
+
 (* ---------- Our runner: fixed seeds, Hedgehog's shrink tree ---------- *)
 
 let rec smallest fails (Tree.Node (x, children)) =
@@ -180,6 +184,7 @@ type outcome_of_run = {
   pins_stale_elsewhere : int;  (** of them, to another root than the pin written *)
   p5 : (string * int) list;
   r3 : (string * int) list;
+  r4 : int;  (** R-4 judged, a sandbox suspended *)
 }
 
 module Run (U : Under_test) = struct
@@ -187,7 +192,7 @@ module Run (U : Under_test) = struct
 
   let none =
     { broke = None; unbuilt = false; collected = 0; stopped_in_export = 0; two_owner = 0; strays = 0; provoked = false; unexplained = 0; strays_said = 0; strays_taken_back = 0; copies_collected = 0; resets = 0; resets_stopped = 0; resets_refused = 0;
-      others_listed = 0; released_dirty = 0; handoff = 0; handoff_unsaid = 0; remakes = 0; forge_unknown = 0; pins_stale = 0; pins_stale_elsewhere = 0; p5 = []; r3 = [] }
+      others_listed = 0; released_dirty = 0; handoff = 0; handoff_unsaid = 0; remakes = 0; forge_unknown = 0; pins_stale = 0; pins_stale_elsewhere = 0; p5 = []; r3 = []; r4 = 0 }
 
   let run ?(order = Turn_before_status) ((shape, pins), actions) =
     if shape = [] then none
@@ -200,6 +205,19 @@ module Run (U : Under_test) = struct
         let broke =
           match
             W.run w actions;
+            (* Questions still waiting (qvrt4rt7): what is the hosts' to
+               settle is, and the suspended sandboxes stay so. Then they are
+               answered: a slot of two owners waits for that, unsaid today
+               (mwm1wetk: a suspended sandbox is its maker's, which the other's host
+               cannot read). *)
+            if not (Id.Set.is_empty w.asking) then begin
+              let q = W.copy w in
+              W.fair_suffix q ~rounds:5;
+              W.p1 q;
+              W.r4 q;
+              w.r4 <- q.r4;
+              w.asking <- Id.Set.empty
+            end;
             (* Five rounds (four before kx0m7ttm's S2): an unpinned task's
                stray, its other volume collected, is pinned by the mark
                and compared a pass later (deep seed 2029946). *)
@@ -235,7 +253,7 @@ module Run (U : Under_test) = struct
                    not (List.exists (fun (t, r) -> Id.equal t id && pin <> Some r) w.unpinned_commits))
                  w.strays);
           strays_said = w.strays_said; strays_taken_back = w.strays_taken_back; copies_collected = w.copies_collected; resets = w.resets; resets_stopped = w.resets_stopped; resets_refused = w.resets_refused;
-          others_listed = w.others_listed; released_dirty = w.released_dirty; handoff = Id.Set.cardinal w.handoff; handoff_unsaid = Id.Set.cardinal w.handoff_unsaid; remakes = w.remakes; forge_unknown = w.forge_unknown; pins_stale = w.pins_stale; pins_stale_elsewhere = w.pins_stale_elsewhere; p5 = w.p5; r3 = w.r3;
+          others_listed = w.others_listed; released_dirty = w.released_dirty; handoff = Id.Set.cardinal w.handoff; handoff_unsaid = Id.Set.cardinal w.handoff_unsaid; remakes = w.remakes; forge_unknown = w.forge_unknown; pins_stale = w.pins_stale; pins_stale_elsewhere = w.pins_stale_elsewhere; p5 = w.p5; r3 = w.r3; r4 = w.r4;
         }
 end
 
@@ -491,6 +509,19 @@ module Always_swept_again : Under_test = struct
   let sweep_again _ _ = true
 end
 
+(* A suspended sandbox (qvrt4rt7). Always started again: as it was, suspended
+   and resumed in turn for as long as a question waits (R-4). Never: what is
+   due there is never read, so never settled (P1). *)
+module Always_woken : Under_test = struct
+  include Real
+  let wakes _ ~rows:_ ~compared:_ _ = true
+end
+
+module Never_woken : Under_test = struct
+  include Real
+  let wakes _ ~rows:_ ~compared:_ _ = false
+end
+
 (* The comparison's list filtered by the told marks, as before R1 of the
    review of ae05112: what holds the slot and what is left to say made
    one. A slot waiting on another's member is released at the comparison
@@ -632,6 +663,21 @@ let test_lost_properties () =
   | None -> ()
   | Some (seed, c) -> Alcotest.failf "lost work, seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed (Option.get (Real_run.run c).broke) (show_case c)
 
+let test_asked_properties () =
+  let judged = ref 0 in
+  (match
+     search asked_case (fun c ->
+         let o = Real_run.run c in
+         if o.r4 > 0 then incr judged;
+         o.broke <> None || o.handoff > 0)
+   with
+  | None -> ()
+  | Some (seed, c) ->
+      Alcotest.failf "questions, seed %d (COALESCE_SEED=%d replays it): %s\n  %s" seed seed
+        (Option.value (Real_run.run c).broke ~default:"ends in the world's hand-off gap") (show_case c));
+  Printf.printf "R-4: judged with a sandbox suspended in %d runs\n" !judged;
+  if !judged < 100 then Alcotest.failf "R-4: judged with a sandbox suspended in %d runs only" !judged
+
 let must_fail name ?order ?(gen = case) ?(by = "S1") (module U : Under_test) () =
   let module R = Run (U) in
   (* Caught only by S1 (or the check [by] names): a variant is a way to
@@ -708,6 +754,7 @@ let () =
           Alcotest.test_case "the runs reach what S1 judges" `Quick test_counts;
           Alcotest.test_case "S1, P1 over late answers (T1)" `Quick test_late_properties;
           Alcotest.test_case "S1, P1 over lost work (L1)" `Quick test_lost_properties;
+          Alcotest.test_case "S1, P1, R-4 over questions (qvrt4rt7)" `Quick test_asked_properties;
           Alcotest.test_case "S1, P1 and its converse over strays (S2)" `Quick test_stray_properties ] );
       ( "wrong variants fail",
         [ Alcotest.test_case "SH-4 dropped" `Quick (must_fail "SH-4 dropped" (module Sh4_dropped));
@@ -723,6 +770,8 @@ let () =
             (must_fail_progress "releasable reads the said list" ~by:"R-3" ~gen:shared_case (module Releasable_reads_said));
           Alcotest.test_case "K-3 on an absent branch (L1, P1 not S1)" `Quick
             (must_fail_progress "K-3 on an absent branch" ~gen:lost_case (module K3_on_absent_branch));
+          Alcotest.test_case "a suspended sandbox always woken (R-4)" `Quick (must_fail "always woken" ~gen:asked_case ~by:"R-4" (module Always_woken));
+          Alcotest.test_case "never woken (P1, not S1)" `Quick (must_fail_progress "never woken" ~gen:asked_case (module Never_woken));
           Alcotest.test_case "always swept again (R-2)" `Quick (must_fail "always swept again" ~by:"R-2" ~gen:resweep_case (module Always_swept_again));
           Alcotest.test_case "another principal's slot read as absent" `Quick
             (must_fail "others absent" ~by:"Lost said" (module Others_absent)); ] );

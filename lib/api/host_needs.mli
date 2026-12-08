@@ -382,10 +382,10 @@ val comparison : me:Handle.t -> slot_observed -> comparison
     the only reads of the told marks for what is said.
 
     The invariant (R1 of the review of ae05112): a verdict never reads the
-    told marks, and {!releasable} holds only when every unsettled entry
+    told marks, and {!val:releasable} holds only when every unsettled entry
     but a stray's is another owner's member (markless entries hold the
     slot). {!val:comparison}'s [mark], [updates] (but the strays' marks
-    taken back) and [unsettled], {!releasable}, {!val:last_read} and
+    taken back) and [unsettled], {!val:releasable}, {!val:last_read} and
     {!sweep_again} are the same whether a saying was told or not; a told
     mark lost only makes it said again. *)
 val to_say : slot_observed -> comparison -> (Id.t * saying) list
@@ -415,7 +415,7 @@ val collectable : slot_observed -> bool
     caller adds what only it knows (its writes taken). *)
 val releasable : ?due:(Id.t -> bool) -> slot_observed -> comparison -> bool
 
-(** What {!val:comparison} and {!releasable} read of a slot to reach their
+(** What {!val:comparison} and {!val:releasable} read of a slot to reach their
     verdict, but the status (only a read of its running sandbox gives it,
     and it changes only in a turn, which moves the mark's turn): the
     root's mark, each member's owner, typed work, pin, round, effective
@@ -433,10 +433,26 @@ type last_read = inputs
 val last_read : slot_observed -> comparison -> last_read option
 
 (** Whether the sweep (SH-2) may make the slot's sandbox again: whether
-    {!val:comparison} and {!releasable} would read anything different now
+    {!val:comparison} and {!val:releasable} would read anything different now
     from the record (a forge branch not known now counting as unchanged).
     With no record, yes. *)
 val sweep_again : slot_observed -> last_read option -> bool
+
+(** A host's last verdict on a slot: the mark's turn it was made at,
+    whether the sandbox may go ({!val:releasable}), whether a read of the
+    sandbox made it, and what that read left waiting on others. *)
+type verdict = { at : int; releasable : bool; read : bool; seen : last_read option }
+
+(** Whether a slot's sandbox that is down (suspended, or ended) is started
+    again for the host's own sake, to be read (qvrt4rt7); if not, it stays as
+    it is, which no turn can change. [rows]: what this host's tasks there
+    need ({!needs}); [compared]: whether a comparison was made with the values
+    they have now. Yes for an export; for a comparison not made yet; and for
+    a dirty slot, unless the last verdict was a release, at this turn, by a
+    read that left something waiting on others, all of it as it was
+    ({!sweep_again}). Never for a clean slot otherwise, nor while it is
+    collected or reset. *)
+val wakes : slot_observed -> rows:need list -> compared:bool -> verdict option -> bool
 
 (** {1 For tests only} *)
 

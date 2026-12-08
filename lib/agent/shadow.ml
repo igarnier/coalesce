@@ -7,22 +7,18 @@ module C = Coalesce_client.Client
 module N = Host_needs
 open Control_plane
 
-(* A root's last verdict: at the mark's turn then; whether its sandbox may
-   go (SH-1); whether only another owner's member keeps it dirty. *)
-type last = { at : int; releasable : bool; read : bool; seen : N.last_read option }
-(* [read]: the verdict came from a status read of a running sandbox; the
-   releases that come from none (its turns not known, its status unread)
-   say so, so that the sweep never takes a slot nobody read for read. *)
-
 type t = {
   file : string option;
   mutable unknown : string list;
   mutable mark_first : bool;
   log : string -> unit;
   said : (string, unit) Hashtbl.t;
-  last : (Id.t, last) Hashtbl.t;
+  last : (Id.t, N.verdict) Hashtbl.t;
       (** each root's last verdict of this run (7a): read by the hold, the
-          sweep and the log alike; absent: none yet (held) *)
+          sweep and the log alike; absent: none yet (held). The releases that
+          come from no read of a running sandbox (its turns not known, its
+          status unread, a clean one down) are not [read], so that the sweep
+          never takes a slot nobody read for read. *)
   unreadable : (Id.t, int) Hashtbl.t;  (** a running sandbox's status not read, passes in a row *)
   mutable sweep : Id.t option;  (** the slot the sweep wants made (SH-2), one at a time *)
   mutable sweep_tries : int;  (** passes the sweep has wanted it, not read *)
@@ -72,11 +68,18 @@ let create ~file ~state_read ~log =
      false marks them there. *)
   { file; unknown; mark_first = not state_read; log; said = Hashtbl.create 16; last = Hashtbl.create 8; unreadable = Hashtbl.create 4; sweep = None; sweep_tries = 0; skipped = Hashtbl.create 4; passes = 0; collectable = Hashtbl.create 8; wake = Eio.Stream.create 1; row_compared = Hashtbl.create 4 }
 
+type hold = Hold | As_it_is | Free
+
 (* SH-1's hold (7a): kept unless the last comparison found it releasable
-   at the mark's turn now; a turn since makes it not releasable at once. *)
-let keep t ~root ~turn =
+   at the mark's turn now; a turn since makes it not releasable at once. A
+   suspended one is started again only by a verdict that says so
+   (Host_needs.wakes, qvrt4rt7): until the next pass gives one, it is left. *)
+let keep t ~root ~turn ~suspended =
   (* No mark: read as turn 0, the turn a verdict on it is kept at. *)
-  match Hashtbl.find_opt t.last root with Some { at; releasable = true; _ } -> at <> Option.value turn ~default:0 | _ -> true
+  match Hashtbl.find_opt t.last root with
+  | Some { at; releasable = true; _ } when at = Option.value turn ~default:0 -> Free
+  | Some { releasable = false; _ } -> Hold
+  | Some { releasable = true; _ } | None -> if suspended then As_it_is else Hold
 
 (* The collector's candidates: the roots the last pass found collectable. *)
 let candidate t root = Hashtbl.mem t.collectable root
@@ -378,7 +381,7 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
         | State.Running | State.Paused | State.Creating | State.Deleting | State.Unknown _ -> false)
   in
   t.passes <- t.passes + 1;
-  let snapshot () = Hashtbl.fold (fun r (l : last) acc -> (r, l.at, l.releasable) :: acc) t.last [] |> List.sort compare in
+  let snapshot () = Hashtbl.fold (fun r (l : N.verdict) acc -> (r, l.at, l.releasable) :: acc) t.last [] |> List.sort compare in
   let released_before = snapshot () in
   let sweep_before = t.sweep in
   let before = t.unknown in
@@ -568,7 +571,15 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
           (match status with
           | N.Seen _ -> Hashtbl.remove t.unreadable r
           | _ -> ());
+          let down = match so.sandbox with N.Seen (Suspended _ | Ended _) -> true | _ -> false in
           (match status with
+          (* Down, and nothing to start it for: released if clean; a dirty
+             one keeps the verdict it has, whole, the sweep's record in it. *)
+          | N.Not_asked when down ->
+              let last = Hashtbl.find_opt t.last r in
+              let rows = List.concat_map (fun (_, _, ns) -> ns) own_needs in
+              if N.wakes so ~rows ~compared:(Hashtbl.find_opt t.row_compared r = Some row_key) last then release false
+              else (match last with Some { at; releasable = true; _ } when at = mark_turn -> () | _ -> release ~read:false true)
           (* Clean: released, unless its own members' rows still want the
              sandbox (W-3's export, a make) or a comparison not made for
              them yet (the world's rule). *)
@@ -595,7 +606,7 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
               else release false
           | _ -> release false);
           if (N.dirty so || row_compare) && (match status with N.Seen { turn_running = false; _ } -> true | _ -> false) then begin
-            if row_compare then Hashtbl.replace t.row_compared r row_key;
+            Hashtbl.replace t.row_compared r row_key;
             let c = N.comparison ~me so in
             (* The world's order (c62bbe1b point 3): the occupants first;
                refused (stale, or not this host's right), the comparison's
@@ -728,19 +739,21 @@ let pass_exn ?(after_status = ignore) ?(refuse = fun _ _ -> false) ?(changed = i
      window: a Turn an attach writes after this read makes [keep] true
      again, unless today's stop read the turn before it; no committed work
      is at risk there (the volume is kept), at most an attach's running
-     turn is cut short. A paused or exited sandbox is not released here:
-     the hold makes any existing work sandbox wanted running (Sandbox's
-     shadow_hold), so it is resumed, then read and released at a later
-     pass. *)
+     turn is cut short. One that is suspended runs nothing: released at
+     once (qvrt4rt7). A paused or exited one is not released here: the hold
+     makes it wanted running (Sandbox's shadow_hold), so it is recreated if
+     it may be, then read and released at a later pass. *)
   let mine_label (x : Control_plane.record) = own_by ~me x.labels in
   List.iter
     (fun (x : Control_plane.record) ->
       match Control_plane.task_of x with
-      | Some r when mine_label x && (not (Control_plane.is_visit x)) && (not (List.mem r roots)) && State.is_running x.state -> (
+      | Some r when mine_label x && (not (Control_plane.is_visit x)) && (not (List.mem r roots)) && (State.is_running x.state || x.suspended <> None) -> (
           let mark_turn = match Option.bind (Id.Map.find_opt r views) (fun (v : Task_view.t) -> v.task.hosted.slot) with Some s -> s.turn | None -> 0 in
+          let release () = Hashtbl.replace t.last r { N.at = mark_turn; releasable = true; read = false; seen = None } in
+          if x.suspended <> None then release ()
+          else
           match Control_plane.busy control x.id with
-          | `Busy (Some false) ->
-              Hashtbl.replace t.last r { at = mark_turn; releasable = true; read = false; seen = None }
+          | `Busy (Some false) -> release ()
           | `Busy (Some true) -> once t (Printf.sprintf "%s: out of this host's scope, busy: kept running for now" x.id)
           | `Busy None -> once t (Printf.sprintf "%s: out of this host's scope, busy not known: kept running for now" x.id)
           | `Not_found -> once t (Printf.sprintf "%s: out of this host's scope, its busy read a 404: kept running for now" x.id)

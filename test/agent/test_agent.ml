@@ -1672,6 +1672,9 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
   in
   Fun.protect ~finally:(fun () -> teardown := Some (Watchdog.arm "the fake control plane's switch")) @@ fun () -> f fake control
 
+(* SH-1: a running sandbox of [root] held by the shadow. *)
+let held_running sh ~root ~turn = Coalesce_agent.Shadow.(keep sh ~root ~turn ~suspended:false = Hold)
+
 let sandbox_config =
   { S.project = "demo"; agent = "mock"; credentials = []; settings = settings (); model = None; interval = 30.; collect_volumes = false }
 
@@ -1910,7 +1913,7 @@ let test_shadow_source () =
   let code = Sh.not_ready "the mirror failed" in
   Sh.pass sh ~client:bob_c ~control ~project:"demo" ~me:bob ~code ~fetch:(fun () -> Error "no mirror") ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false);
   Alcotest.(check bool) "not ready: not compared" true (mark () = before);
-  Alcotest.(check bool) "  kept running (SH-1)" true (Sh.keep sh ~root:a ~turn:(Some 2));
+  Alcotest.(check bool) "  kept running (SH-1)" true (held_running sh ~root:a ~turn:(Some 2));
   let destroyed = ref false in
   (match
      Sh.collect sh ~client:bob_c ~control ~project:"demo" ~me:bob ~code ~fetch:(fun () -> Error "no mirror") ~root:a
@@ -2040,7 +2043,7 @@ let test_collect_budget () =
   let attempts = ref [] in
   let gate = { S.collect = (fun ~root ~destroy -> attempts := root :: !attempts; Sh.collect ~stop_after:!stop shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~root ~destroy);
       (* The collector alone here: no hold, no sweep (7a's are tested apart). *)
-      keep = (fun ~root:_ ~turn:_ -> false);
+      keep = (fun ~root:_ ~turn:_ ~suspended:_ -> Coalesce_agent.Shadow.Free);
       candidate = (fun ~root -> Sh.candidate shadow root);
       sweep = (fun () -> None) } in
   let collecting = S.collecting () in
@@ -2199,7 +2202,8 @@ let test_handoff () =
 (* SH-1 by the host's own records, not its scope (plan 48e1b4f6): bob's
    running sandbox on his root R, R reassigned to carol (out of bob's
    scope). Busy false: released (keep false), no comparison, no mark
-   written. Busy true: kept, said once. *)
+   written. Busy true: kept, said once. Suspended: released, nothing read
+   (qvrt4rt7). *)
 let test_released_out_of_scope () =
   with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
   with_control @@ fun fake control ->
@@ -2210,8 +2214,14 @@ let test_released_out_of_scope () =
   ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
   let slot x = (ok (C.task admin "demo" x)).task.hosted.slot in
   let id_of x = "abscind-demo-" ^ Id.to_string x in
-  let r = create admin ~owner:bob "R" and r2 = create admin ~owner:bob "R2" in
+  let r = create admin ~owner:bob "R" and r2 = create admin ~owner:bob "R2" and r3 = create admin ~owner:bob "R3" in
   S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+  ignore (ok (C.assign admin "demo" r3 ~owner:carol ~steal:false ()));
+  let k3 = "demo/" ^ Id.to_string r3 in
+  fake.sandboxes <-
+    List.map
+      (fun (k, (spec, f)) -> if k = k3 then (k, (spec, ("suspended", `String "stop") :: List.map (function "state", _ -> ("state", `String "exited") | x -> x) f)) else (k, (spec, f)))
+      fake.sandboxes;
   ignore (ok (C.assign admin "demo" r ~owner:carol ~steal:false ()));
   ignore (ok (C.assign admin "demo" r2 ~owner:carol ~steal:false ()));
   fake.busy <- [ (id_of r2, `Bool true) ];
@@ -2224,11 +2234,25 @@ let test_released_out_of_scope () =
   pass ();
   pass ();
   let turn x = Option.map (fun (s : Hosted.slot) -> s.turn) (slot x) in
-  Alcotest.(check bool) "out of scope, busy false: released" false (Sh.keep sh ~root:r ~turn:(turn r));
+  Alcotest.(check bool) "out of scope, busy false: released" false (held_running sh ~root:r ~turn:(turn r));
   Alcotest.(check bool) "  no mark written" true (slot r = before);
   Alcotest.(check bool) "  busy read first" true (List.mem ("BUSY " ^ id_of r) fake.calls);
-  Alcotest.(check bool) "out of scope, busy true: kept" true (Sh.keep sh ~root:r2 ~turn:(turn r2));
-  Alcotest.(check int) "  said once" 1 (List.length (List.filter (fun l -> contains l (id_of r2) && contains l "out of this host's scope, busy") !lines))
+  Alcotest.(check bool) "suspended: released" true (Sh.keep sh ~root:r3 ~turn:(turn r3) ~suspended:true = Free);
+  Alcotest.(check bool) "  its busy not read" false (List.mem ("BUSY " ^ id_of r3) fake.calls);
+  Alcotest.(check bool) "out of scope, busy true: kept" true (held_running sh ~root:r2 ~turn:(turn r2));
+  Alcotest.(check int) "  said once" 1 (List.length (List.filter (fun l -> contains l (id_of r2) && contains l "out of this host's scope, busy") !lines));
+  (* The reconciler with r3's, which nothing wants: not judged yet, neither
+     started again nor removed; then removed. *)
+  let reconciled hold =
+    let gate =
+      { S.collect = (fun ~root:_ ~destroy:_ -> `Kept "not here"); keep = (fun ~root:_ ~turn:_ ~suspended -> if suspended then hold else Sh.Hold); candidate = (fun ~root:_ -> false); sweep = (fun () -> None) }
+    in
+    S.run ~gate ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config;
+    List.mem_assoc k3 fake.sandboxes && is_suspended fake k3
+  in
+  Alcotest.(check bool) "not judged yet: left as it is" true (reconciled As_it_is);
+  Alcotest.(check bool) "free: removed" false (reconciled Free);
+  Alcotest.(check bool) "  its volume kept" true (List.mem_assoc k3 fake.kept)
 
 (* B2a (cc15e6d4, item 2): Shadow.observed, the one host function that
    fills a task's N.observed, field by field as the world model's [obs]
@@ -5962,7 +5986,7 @@ let test_shadow_pass () =
   Alcotest.(check bool) "turns not known: u not compared" true (mark_u () = u0 && List.mem (key u) (Sh.unknown_turns t2));
   (* R1 of the review of fb209d8: not held either, so that today's rule
      may stop it, which is what makes its turns known. *)
-  Alcotest.(check bool) "  and not held" false (Sh.keep t2 ~root:u ~turn:(Some 2));
+  Alcotest.(check bool) "  and not held" false (held_running t2 ~root:u ~turn:(Some 2));
   Alcotest.(check bool) "  another principal's sandbox not in the list" false (List.mem (key other) (Sh.unknown_turns t2));
   fake.sandboxes <- List.filter (fun (k, _) -> k <> key other) fake.sandboxes;
   let t2' = shadow () in
@@ -6086,11 +6110,41 @@ let test_shadow_pass () =
       ~export:(fun ~root:_ items -> List.iter (fun ((v : V1.Task_view.t), _, _) -> lines := (Id.to_string v.task.id ^ ": the typed rules export it") :: !lines) items)
   in
   let rb_turn () = Option.map (fun (s : Hosted.slot) -> s.turn) (ok (C.task bob_c "demo" rb)).task.hosted.slot in
-  Alcotest.(check bool) "before any comparison: held" true (Sh.keep sh7 ~root:rb ~turn:(rb_turn ()));
+  Alcotest.(check bool) "before any comparison: held" true (held_running sh7 ~root:rb ~turn:(rb_turn ()));
   bob_pass ();
   Alcotest.(check bool) "rb dirty (carol's ck unsettled)" true (match (ok (C.task bob_c "demo" rb)).task.hosted.slot with Some s -> Hosted.dirty s | None -> false);
-  Alcotest.(check bool) "  releasable: not held" false (Sh.keep sh7 ~root:rb ~turn:(rb_turn ()));
-  Alcotest.(check bool) "  a turn since: held at once" true (Sh.keep sh7 ~root:rb ~turn:(Option.map succ (rb_turn ())));
+  Alcotest.(check bool) "  releasable: not held" false (held_running sh7 ~root:rb ~turn:(rb_turn ()));
+  Alcotest.(check bool) "  a turn since: held at once" true (held_running sh7 ~root:rb ~turn:(Option.map succ (rb_turn ())));
+  (* Suspended (qvrt4rt7), waiting on carol's member only: left so. Judged by
+     another run of the host, which has no verdict, it is left as it is until
+     its first pass, then started again, to be read once. Read twice first:
+     what a read left is recorded as before its own write (the occupants). *)
+  bob_pass ();
+  let rb_spec, rb_fields = List.assoc (key rb) fake.sandboxes in
+  let rb_is fields = fake.sandboxes <- (key rb, (rb_spec, fields)) :: List.filter (fun (k, _) -> k <> key rb) fake.sandboxes in
+  rb_is (("suspended", `String "stop") :: List.map (function "state", _ -> ("state", `String "exited") | f -> f) rb_fields);
+  let hold_of sh = match Sh.keep sh ~root:rb ~turn:(rb_turn ()) ~suspended:true with Hold -> "started again" | As_it_is -> "as it is" | Free -> "free" in
+  bob_pass ();
+  Alcotest.(check string) "suspended: left so" "free" (hold_of sh7);
+  let sh7' = Sh.create ~file:None ~state_read:true ~log in
+  Alcotest.(check string) "another run: not judged yet" "as it is" (hold_of sh7');
+  Sh.pass sh7' ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false);
+  Alcotest.(check string) "  then to be read, its slot dirty" "started again" (hold_of sh7');
+  (* carol's member changed: to be read, and left so once it was. *)
+  let moved = Result.get_ok (Hosted.head_of_string (String.make 40 'f')) in
+  ignore
+    (ok
+       (C.As_host.update_hosted carol_host "demo" ck
+          [ Set_work { expected = At_forge { head = elsewhere; round = None }; next = At_forge { head = moved; round = None } } ]));
+  bob_pass ();
+  Alcotest.(check string) "the member changed: to be read" "started again" (hold_of sh7);
+  let down = snd (List.assoc (key rb) fake.sandboxes) in
+  rb_is rb_fields;
+  bob_pass ();
+  rb_is down;
+  bob_pass ();
+  Alcotest.(check string) "read, suspended: left so" "free" (hold_of sh7);
+  rb_is rb_fields;
   (* Its sandbox gone, its volume kept: not swept. *)
   fake.sandboxes <- List.filter (fun (k, _) -> k <> key rb) fake.sandboxes;
   bob_pass ();
@@ -6117,7 +6171,7 @@ let test_shadow_pass () =
   fake.kept <- List.filter (fun (k, _) -> k = key x) fake.kept;
   bob_pass ();
   Alcotest.(check bool) "an export decided by K-5: dirty" true (match (ok (C.task bob_c "demo" x)).task.hosted.slot with Some s -> Hosted.dirty s | None -> false);
-  Alcotest.(check bool) "  held" true (Sh.keep sh7 ~root:x ~turn:(x_turn ()));
+  Alcotest.(check bool) "  held" true (held_running sh7 ~root:x ~turn:(x_turn ()));
   Alcotest.(check bool) "  said" true (List.exists (fun l -> contains l (Id.to_string x) && contains l "rules export") !lines);
   fake.sandboxes <- sandboxes_before;
   fake.kept <- kept_before_x;
@@ -6146,7 +6200,7 @@ let test_shadow_pass () =
   let p9 () = Sh.pass sh9 ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch:(fun () -> Ok ()) ~busy:(fun _ -> false) ~earlier_turn:(fun () -> false) in
   let z_turn () = Option.map (fun (s : Hosted.slot) -> s.turn) (ok (C.task bob_c "demo" z)).task.hosted.slot in
   p9 ();
-  Alcotest.(check bool) "turns not known: not held" false (Sh.keep sh9 ~root:z ~turn:(z_turn ()));
+  Alcotest.(check bool) "turns not known: not held" false (held_running sh9 ~root:z ~turn:(z_turn ()));
   (* Today's rule stops it: gone, its volume kept. The other kept
      volumes of this test out of the listing, so that z is the sweep's
      one candidate. *)
@@ -6154,13 +6208,13 @@ let test_shadow_pass () =
   let kept_before = fake.kept in
   fake.kept <- List.filter (fun (k, _) -> k = key z) fake.kept;
   p9 ();
-  Alcotest.(check bool) "  gone: the release gone with it" true (Sh.keep sh9 ~root:z ~turn:(z_turn ()));
+  Alcotest.(check bool) "  gone: the release gone with it" true (held_running sh9 ~root:z ~turn:(z_turn ()));
   Alcotest.(check bool) "  swept" true (Sh.sweep sh9 = Some z);
   (* The sweep's sandbox being made: still the sweep's, kept. *)
   let with_state st = List.map (function "state", _ -> ("state", `String st) | x -> x) z_fields in
   fake.sandboxes <- (key z, (z_spec, with_state "creating")) :: fake.sandboxes;
   p9 ();
-  Alcotest.(check bool) "  being made: still swept, kept" true (Sh.sweep sh9 = Some z && Sh.keep sh9 ~root:z ~turn:(z_turn ()));
+  Alcotest.(check bool) "  being made: still swept, kept" true (Sh.sweep sh9 = Some z && held_running sh9 ~root:z ~turn:(z_turn ()));
   (* Running: read, its mark written. *)
   fake.sandboxes <- (key z, (z_spec, with_state "running")) :: List.filter (fun (k, _) -> k <> key z) fake.sandboxes;
   p9 ();
@@ -7405,6 +7459,59 @@ let test_host_member_behind () =
   Alcotest.(check (option string)) "a done one's, refused: in" (Some h6) (upstream_of p t6);
   Alcotest.(check (option string)) "a done one's, not refused" None (upstream_of p t7)
 
+(* qvrt4rt7: a sandbox set aside for a question stays so, pass after pass, and
+   across a restart of the host. A task of its done from elsewhere meanwhile: it
+   is started again once, for that work to be exported, and set aside again. *)
+let test_host_set_aside () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let q = Filename.quote in
+  let sh cmd = if Sys.command (cmd ^ " >/dev/null 2>&1") <> 0 then Alcotest.failf "failed: %s" cmd in
+  let origin = Filename.concat tmp "origin.git" and work = Filename.concat tmp "work" in
+  sh (Printf.sprintf "git init -q --bare -b main %s && git clone -q %s %s 2>/dev/null; git -C %s checkout -q -b main" (q origin) (q origin) (q work) (q work));
+  sh (Printf.sprintf "git -c user.name=t -c user.email=t@t -C %s commit -q --allow-empty -m init && git -C %s push -q origin main" (q work) (q work));
+  ignore (ok (C.set_repository admin "demo" (Some { V1.Project_info.kind = "git"; url = origin; branch = "main" })));
+  let workspaces = Filename.concat tmp "workspaces" in
+  Unix.mkdir workspaces 0o755;
+  let base, _, _ = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) ~workspaces @@ fun fake control ->
+  let config =
+    { base with sandboxes = Some { control; forge = None; spec = { sandbox_config with interval = 0.5 }; state_file = Filename.concat tmp "host-state.json"; follow = 1. }; repo = None }
+  in
+  let r = create admin ~owner:bob "r" in
+  let a = create admin ~owner:bob ~parent:r "a" in
+  let b = create admin ~owner:bob ~parent:r "b" in
+  let key = "demo/" ^ Id.to_string r and id = "abscind-demo-" ^ Id.to_string r in
+  let count c = List.length (List.filter (( = ) (c ^ " " ^ id)) fake.calls) in
+  let asked x = List.exists (fun (en : Entry.t) -> en.kind = Question) (ok (C.entries admin "demo" (Entry.Task x))) in
+  Eio.Switch.run @@ fun sw ->
+  let start () =
+    let stop, stopper = Eio.Promise.create () in
+    run_host ~profile_interval:0.5 ~sw ~client:bob_c config stop;
+    stopper
+  in
+  (* Ten passes of each loop. *)
+  let stays what ~resumes =
+    Eio.Time.sleep (clock ()) 5.;
+    Alcotest.(check (pair bool int)) what (true, resumes) (is_suspended fake key, count "RESUME")
+  in
+  let stopper = start () in
+  eventually ~timeout:60. "both asked, set aside" (fun () -> asked a && asked b && is_suspended fake key);
+  (* Those before both had asked. *)
+  let before = count "RESUME" in
+  stays "stays so" ~resumes:before;
+  Eio.Promise.resolve stopper ();
+  released admin bob;
+  let stopper = start () in
+  stays "another run of the host" ~resumes:before;
+  (* b's work, and b done from elsewhere (its owner's CLI). *)
+  let ws = Filename.concat workspaces id and branch = "coalesce/" ^ Id.to_string b in
+  sh (Printf.sprintf "cd %s && git checkout -q -B %s upstream/main && git -c user.name=b -c user.email=b@b commit -q --allow-empty -m work" (q ws) branch);
+  ignore (ok (C.complete bob_c "demo" b ~force:false ()));
+  eventually ~timeout:40. "b's work at the forge" (fun () -> match (task admin b).task.hosted.work with At_forge _ -> true | _ -> false);
+  eventually ~timeout:40. "set aside again" (fun () -> is_suspended fake key);
+  stays "started again once" ~resumes:(before + 1);
+  Eio.Promise.resolve stopper ()
+
 (* rtfvdnq5: the project's mirror cannot be made: a task whose work the board
    says was pushed is held, said once, until it can; another is not. *)
 let test_host_no_mirror () =
@@ -8111,7 +8218,7 @@ let test_shadow_collect () =
   let fetch () = if !fetch_fails then Error "the forge is away" else Code.fetch code in
   let gate = { S.collect = (fun ~root ~destroy -> Sh.collect ~stop_after:!stop shadow ~client:bob_c ~control ~project:"demo" ~me:bob ~code:(Coalesce_agent.Shadow.of_mirror code) ~fetch ~root ~destroy);
       (* The collector alone here: no hold, no sweep (7a's are tested apart). *)
-      keep = (fun ~root:_ ~turn:_ -> false);
+      keep = (fun ~root:_ ~turn:_ ~suspended:_ -> Coalesce_agent.Shadow.Free);
       candidate = (fun ~root -> Sh.candidate shadow root);
       sweep = (fun () -> None) } in
   let collecting = S.collecting () in
@@ -9324,7 +9431,7 @@ let test_export_fence () =
   Alcotest.(check bool) "  g too" true (waiting_at g hg);
   pass ();
   let turn_of t = Option.map (fun (s : Hosted.slot) -> s.turn) (view t).task.hosted.slot in
-  Alcotest.(check bool) "  then Same: e's sandbox released" false (Sh.keep shadow ~root:e ~turn:(turn_of e));
+  Alcotest.(check bool) "  then Same: e's sandbox released" false (held_running shadow ~root:e ~turn:(turn_of e));
   Sys.rename away origin;
   Eio.Time.sleep (clock ()) 1.;
   rows_pass ~client:bob_c ~control ~code (Lazy.force rows_shadow) ex;
@@ -9558,6 +9665,32 @@ let test_task_rows () =
   pass ();
   pass ();
   Alcotest.(check bool) "  settled: not compared nor exported again" true (exports a = 1 && slot a = mark_before);
+  (* 1b. A value no comparison settles (qvrt4rt7): no branch of its own there,
+     while a volume with no mark may hold it (the markless guard). Its sandbox
+     suspended, it is not started again for it once compared; by another run
+     of the host, which has not compared it, it is. *)
+  let g = done_ "a volume with no mark" in
+  ignore (sandbox g);
+  gone g;
+  let u = done_ "not settled" in
+  ignore (ok (C.As_host.update_hosted host "demo" u Coalesce_api.Host_needs.first_mark));
+  let dir_u = sandbox u in
+  sh (Printf.sprintf "git -C %s checkout -q --detach origin/main && git -C %s branch -q -D coalesce/%s" (q dir_u) (q dir_u) (Id.to_string u));
+  pass ();
+  pass ();
+  Alcotest.(check bool) "compared, not settled, the slot clean" true (work u = Unknown && match slot u with Some s -> not (Hosted.dirty s) | None -> false);
+  let u_spec, u_fields = List.assoc (key u) fake.sandboxes in
+  let u_is fields = fake.sandboxes <- (key u, (u_spec, fields)) :: List.filter (fun (k, _) -> k <> key u) fake.sandboxes in
+  u_is (("suspended", `String "stop") :: List.map (function "state", _ -> ("state", `String "exited") | f -> f) u_fields);
+  let hold_of sh = match Sh.keep sh ~root:u ~turn:(Option.map (fun (s : Hosted.slot) -> s.turn) (slot u)) ~suspended:true with Hold -> "started again" | As_it_is -> "as it is" | Free -> "free" in
+  pass ();
+  Alcotest.(check string) "  suspended: left so" "free" (hold_of shadow);
+  let another = Sh.create ~file:None ~state_read:true ~log:ignore in
+  rows_pass ~client:bob_c ~control ~code another ex;
+  Alcotest.(check string) "  by another run: to be compared" "started again" (hold_of another);
+  gone u;
+  no_volume u;
+  no_volume g;
   (* 2. P2: waiting at h0, the mirror lost it, the tip moved past h0 (a
      turn's commit): the comparison's K-5 exports h1, W-3 does not export
      h0 as well. *)
@@ -15910,7 +16043,8 @@ let () =
           Alcotest.test_case "the head the board says was pushed" `Quick test_pushed_head;
           Alcotest.test_case "what became of the earlier work" `Quick test_earlier_work;
           Alcotest.test_case "the state file, named after the principal" `Quick test_state_file_name;
-          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "the branches owed, before every prompt" `Quick test_host_owed_prompt; Alcotest.test_case "told where its pushed work is (rtfvdnq5)" `Quick test_host_told_where; Alcotest.test_case "a root's pushed work, not gone (rtfvdnq5)" `Quick test_host_root_not_gone; Alcotest.test_case "the project's tasks not read (rtfvdnq5)" `Quick test_host_tasks_unread; Alcotest.test_case "a root's branch behind its pushed work (hwxkwtg1)" `Quick test_host_root_behind; Alcotest.test_case "a member's branch behind its pushed work (hwxkwtg1)" `Quick test_host_member_behind; Alcotest.test_case "pushed work, and no mirror yet (rtfvdnq5)" `Quick test_host_no_mirror; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held; Alcotest.test_case "what is known of the code in a sandbox, and its waits" `Quick test_seed_hold; Alcotest.test_case "a sandbox whose code cannot be given, said" `Quick test_not_seeded_said; Alcotest.test_case "a sandbox whose code cannot be given, in a host" `Quick test_held_in_host;
+          Alcotest.test_case "a pinned task moved, in a host" `Quick test_host_pinned_move; Alcotest.test_case "a prerequisite's pushed branch, in a host" `Quick test_host_prerequisite; Alcotest.test_case "the branches owed, before every prompt" `Quick test_host_owed_prompt; Alcotest.test_case "told where its pushed work is (rtfvdnq5)" `Quick test_host_told_where; Alcotest.test_case "a root's pushed work, not gone (rtfvdnq5)" `Quick test_host_root_not_gone; Alcotest.test_case "the project's tasks not read (rtfvdnq5)" `Quick test_host_tasks_unread; Alcotest.test_case "a root's branch behind its pushed work (hwxkwtg1)" `Quick test_host_root_behind; Alcotest.test_case "a member's branch behind its pushed work (hwxkwtg1)" `Quick test_host_member_behind; Alcotest.test_case "pushed work, and no mirror yet (rtfvdnq5)" `Quick test_host_no_mirror;
+          Alcotest.test_case "set aside, and kept so (qvrt4rt7)" `Quick test_host_set_aside; Alcotest.test_case "no session in a sandbox without its code" `Quick test_seed_held; Alcotest.test_case "what is known of the code in a sandbox, and its waits" `Quick test_seed_hold; Alcotest.test_case "a sandbox whose code cannot be given, said" `Quick test_not_seeded_said; Alcotest.test_case "a sandbox whose code cannot be given, in a host" `Quick test_held_in_host;
           Alcotest.test_case "one task, two sandboxes, in a host" `Quick test_host_two_slots;
           Alcotest.test_case "the earlier work told, in a host" `Quick (test_host_earlier_work ~resume:true);
           Alcotest.test_case "the earlier work told again to a new session" `Quick (test_host_earlier_work ~resume:false); Alcotest.test_case "the six's form: an old session field not resumed" `Quick test_host_old_session_field;

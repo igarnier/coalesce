@@ -89,12 +89,21 @@ val observed :
   Coalesce_api.V1.Task_view.t ->
   Coalesce_api.Host_needs.observed
 
+(** What SH-1 asks of a sandbox ({!keep}). *)
+type hold =
+  | Hold  (** kept running, or started again, whatever is wanted otherwise *)
+  | As_it_is  (** suspended, not judged yet: neither started again nor removed for this *)
+  | Free
+
 (** SH-1's hold (7a): a running sandbox of this host's, on [root] whose
     mark is now at [turn] ([None]: no mark), is kept unless the last
     comparison of this run found the slot releasable at that very turn:
     clean, or nothing of this host's to write, export or mark, only
-    another owner's unsettled member left. Before any comparison: kept. *)
-val keep : t -> root:Id.t -> turn:int option -> bool
+    another owner's unsettled member left. Before any comparison: kept.
+    One that is suspended is started again only once a pass of this run
+    found something to read there ({!Coalesce_api.Host_needs.wakes},
+    qvrt4rt7). *)
+val keep : t -> root:Id.t -> turn:int option -> suspended:bool -> hold
 
 (** Whether the last pass found [root]'s slot collectable: the collector
     tries only those (and a collecting mark, to finish it), so that a
