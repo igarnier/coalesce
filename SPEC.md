@@ -2051,7 +2051,7 @@ instruction to work on it; questions and answers go through the board
   | A task's links | board | 64 (`--max-links`, 4 to 128), each at most 2 KiB (`--max-link`, 256 bytes to 8 KiB) | `Sizes.Links`, `Sizes.Link` |
   | A task's dependencies | board | 256 (`--max-dependencies`, 4 to 4096: readiness is computed over them on every view) | `Sizes.Dependencies` |
   | Subtasks, and their depth | board | through the tools: 50 created an hour per session (above); otherwise none: a person's or a pushed tree is the project's own | |
-  | A request from the host (to the server, the control plane, GitHub) | host | 60 s; a long poll its wait and 30 s; a bundle's upload or download 10 minutes; its lease's release when it stops 5 s (the lease lapses by itself otherwise), so a stop is prompt; then an error, never a block for ever (pgp27de4). Streams (the live events) excepted, long-lived by design | `Coalesce_request.Deadline` |
+  | A request from the host (to the server, the control plane, GitHub) | host | 60 s; one that makes, deletes, suspends or resumes a sandbox 5 minutes (n2epk78x: the control plane may need four, and goes on with one given up); a long poll its wait and 30 s; a bundle's upload or download 10 minutes; its lease's release when it stops 5 s (the lease lapses by itself otherwise), so a stop is prompt; then an error, never a block for ever (pgp27de4). Streams (the live events) excepted, long-lived by design | `Coalesce_request.Deadline` |
   | Waiting for a session to open | host | 30 s, then its caller goes on, and the opening too (416jscq6); the opening itself has no deadline: it ends with the agent's answer or its connection | `Starts.opening_wait` |
   | An agent's answer to `initialize`, and to the setting of a session's model | host (ACP) | 2 minutes, for the answer, not the sending (416jscq6). Past it: the connection to a sandbox's agent is closed and tried again, a local host stops; the session goes on with the model it has. A turn has none | `Coalesce_request.Deadline.agent` |
   | A sandbox's exported bundle | host (Code) | 256 MiB, refused past it before git sees it (dysr9des) | `Control_plane.max_export_bundle` |
@@ -2176,7 +2176,7 @@ reconciler does the same when it writes the typed value (`shadow`).
     `Reset_by`), forgets the sessions recorded on its tasks
     (`set_session` to none), and says so on the root in a note marked as the
     host's. The agent's session in it is always lost. It holds the
-    principal's lease while it acts, so it is refused while an agent host
+    principal's lease while it acts (renewed), so it is refused while an agent host
     runs (stop it first; no `--force` for this), and a host started
     meanwhile cannot take the lease. Unless `--force`, it is refused when
     the workspace holds what was not pushed, as the sandbox's git endpoint
@@ -2194,7 +2194,8 @@ reconciler does the same when it writes the typed value (`shadow`).
     volume touched) or a `4xx`, `not_collected` gives the mark back as it
     was. Any other answer, or none, and the outcome is not known
     (n2epk78x): the mark stays resetting, and the command says so, and to
-    run it again. While a mark is resetting no turn starts and nothing is
+    run it again. While a mark is resetting no turn starts, no sandbox is made,
+    resumed or recreated there (by a host that took the lease, too), nothing is
     compared, and the prompts held are said once on the task, naming this
     command. A reset left so, or by a stop, is finished by the next one,
     without `--force` and without looking at the workspace again: its loss
@@ -2384,7 +2385,8 @@ reconciler does the same when it writes the typed value (`shadow`).
   tried again at once: 30 s later, then a minute, then every 5 minutes,
   whatever wakes the reconciler meanwhile. Only a start that the control
   plane tried counts (a `5xx`: the container did not start, or its agent
-  was not ready). With no answer, or a resume refused (a `4xx`), the next
+  was not ready). With no answer, a 504 (what it did is not known:
+  n2epk78x), or a resume refused (a `4xx`), the next
   try comes 30 s later and nothing is counted; a create refused as asked
   (a `400`: an unknown image or agent) starts nothing, and has no wait.
   After three failed resumes in a row, a sandbox whose record is `exited`

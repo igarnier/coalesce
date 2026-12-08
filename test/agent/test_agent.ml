@@ -1177,10 +1177,10 @@ type fake = {
   mutable refuse_suspend : string list;  (** sandboxes (by id) whose next suspend is refused (once per occurrence) *)
   mutable unfinished : string list;  (** the sandboxes whose creation didn't finish: a suspend answers 409 [creation_unfinished] *)
   mutable on_suspend : string -> unit;  (** called with the id before a suspend is done *)
-  mutable on_resume : string -> [ `Works | `Fails | `Works_unsaid ];
+  mutable on_resume : string -> [ `Works | `Fails | `Works_unsaid | `Not_known ];
       (** what a resume does, asked with the id: works; fails as abscind's
-          whose agent is not ready (500, the record as it was); or works, and
-          is answered a 500 *)
+          whose agent is not ready (500, the record as it was); works, and
+          is answered a 500; or is answered a 504, the record as it was *)
   mutable on_import : string -> unit;  (** called with the branch, once it is in *)
   mutable on_status : string -> unit;  (** called with a sandbox's id, as its git status is answered *)
   mutable refuse_status : string list;  (** sandboxes (by id) whose next git status is refused (once per occurrence) *)
@@ -1764,6 +1764,9 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           | Some _ when outcome = `Fails ->
               fake.calls <- ("RESUME failed " ^ id) :: fake.calls;
               not_ready ()
+          | Some _ when outcome = `Not_known ->
+              fake.calls <- ("RESUME not known " ^ id) :: fake.calls;
+              respond 504 (Some (`Assoc [ ("error", `String "podman did not answer"); ("reason", `String "podman_timeout") ]))
           | Some (key, (spec, fields)) ->
               let forced = if Uri.get_query_param uri "force" = Some "1" then " forced" else "" in
               fake.calls <- (String.uppercase_ascii what ^ " " ^ id ^ forced) :: fake.calls;
@@ -2742,12 +2745,53 @@ let test_reset_not_known () =
   fails "not known again" "is not known" c (reset c);
   finished "there" c;
   Alcotest.(check bool) "destroyed" true (List.mem ("DELETE " ^ id_of c) fake.calls);
+  (* Its lease renewed while it works: gone, it is taken again. *)
+  let e = create admin ~owner:bob "e" in
+  pass ();
+  let take ?force () = C.lease ?force bob_c bob ~holder:"a-host" ~host:"h" ~ttl:60 in
+  let before_mark () =
+    ignore (ok (take ~force:true ()));
+    ignore (ok (C.release_lease bob_c bob ~holder:"a-host"));
+    Eio.Time.sleep (clock ()) 1.;
+    Alcotest.(check bool) "the lease taken again" true (Result.is_error (take ()))
+  in
+  (match A.reset ~before_mark ~renew_every:0.2 ~client:bob_c ~control ~project:"demo" ~force:true ~log:ignore e with Ok _ -> () | Error m -> Alcotest.fail m);
+  Alcotest.(check bool) "released at its end" true (Result.is_ok (take ()));
+  ignore (ok (C.release_lease bob_c bob ~holder:"a-host"));
   (* Refused at the first: given up. *)
   let d = create admin ~owner:bob "d" in
   pass ();
   fake.answer_delete <- [ (403, `There) ];
   (match reset ~force:true d with Error e -> Alcotest.(check bool) ("refused: " ^ e) true (contains e "is given up") | Ok _ -> Alcotest.fail "reset, refused");
   Alcotest.(check bool) "  the mark as it was" false (resetting d)
+
+(* [f] on the record of the sandbox of [key]. *)
+let edit_record fake key f =
+  fake.sandboxes <- List.map (fun (k, (spec, fields)) -> if k = key then (k, f (spec, fields)) else (k, (spec, fields))) fake.sandboxes
+
+(* A host that has the lease while a reset is unfinished (n2epk78x): it makes no
+   sandbox on volumes that are being deleted, nor resumes or recreates one. *)
+let test_reset_other_host () =
+  with_server @@ fun ~tmp:_ ~admin ~bob:bob_c ->
+  with_control @@ fun fake control ->
+  Eio.Switch.run @@ fun sw ->
+  let pass () = S.run ~log:quiet ~once:true ~sw ~clock:(clock ()) ~client:bob_c ~control sandbox_config in
+  let key t = "demo/" ^ Id.to_string t in
+  let a = create admin ~owner:bob "none there" and b = create admin ~owner:bob "suspended" and c = create admin ~owner:bob "ended" in
+  pass ();
+  ignore (ok (C.post bob_c "demo" (Entry.Task b) Entry.Question "Which colour?"));
+  pass ();
+  Alcotest.(check bool) "b suspended" true (is_suspended fake (key b));
+  let resetting t = ignore (ok (C.As_host.update_hosted (C.As_host.of_client bob_c) "demo" t [ Resetting { turn = (Option.get (ok (C.task bob_c "demo" t)).task.hosted.slot).turn } ])) in
+  List.iter resetting [ a; b; c ];
+  fake.sandboxes <- List.remove_assoc (key a) fake.sandboxes;
+  edit_record fake (key c) (fun (spec, fields) -> (spec, ("state", `String "exited") :: ("exitStatus", `Int 1) :: List.remove_assoc "state" fields));
+  answer admin b "Blue.";
+  fake.calls <- [];
+  pass ();
+  pass ();
+  Alcotest.(check (list string)) "nothing made, resumed or deleted" []
+    (List.filter (fun c -> List.exists (fun p -> String.starts_with ~prefix:p c) [ "PUT"; "RESUME"; "DELETE" ]) fake.calls)
 
 let test_reset () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
@@ -5048,10 +5092,6 @@ let test_cut_off () =
   Alcotest.(check (pair string bool)) "cut off: ended, and suspended" ("SUSPEND " ^ id ^ " forced", true)
     (List.hd fake.calls, is_suspended fake ("demo/" ^ Id.to_string a))
 
-(* [f] on the record of the sandbox of [key]. *)
-let edit_record fake key f =
-  fake.sandboxes <- List.map (fun (k, (spec, fields)) -> if k = key then (k, f (spec, fields)) else (k, (spec, fields))) fake.sandboxes
-
 let runs_again fake key = edit_record fake key (fun (spec, fields) -> (spec, ("state", `String "running") :: List.remove_assoc "state" fields))
 
 (* The host's access gone (pxeh5qns): asked of the reconciler, which ends its
@@ -5089,6 +5129,16 @@ let test_cut_off_hangs () =
   let l, _ = cut_off () in
   Alcotest.check left "the one that hangs" { listed = true; may_run = [ id a ]; not_ours = [] } l;
   Alcotest.(check (list bool)) "the others suspended" [ true; true ] (List.map (fun t -> is_suspended fake (key t)) [ b; c ])
+
+(* More that hang than are asked at once: the one never asked is said to run too. *)
+let test_cut_off_many_hang () =
+  with_cut_off ~within:2. 9 @@ fun ~admin:_ ~question:_ ~fake ~tasks ~key:_ ~id ~cut_off ->
+  let asked = ref [] in
+  fake.on_suspend <- (fun i -> asked := i :: !asked; Eio.Time.sleep (clock ()) 30.);
+  let l, _ = cut_off () in
+  let sorted = List.sort compare in
+  Alcotest.check left "all may run" { listed = true; may_run = sorted (List.map id tasks); not_ours = [] } { l with may_run = sorted l.may_run };
+  Alcotest.(check int) "eight were asked" 8 (List.length (List.sort_uniq compare !asked))
 
 (* A pass that waits for a create or a resume: ended, the others suspended
    meanwhile. The control plane goes on with it, so its sandbox is suspended
@@ -5375,6 +5425,17 @@ let test_resume_not_in_a_row how () =
       eventually "two failed" (fun () -> failed () = 2);
       eventually "then resumed" (fun () -> not (is_suspended fake key)));
   Alcotest.(check int) "not recreated" 0 (count_calls fake ("DELETE " ^ id ^ " keep"))
+
+(* Answered 504 (n2epk78x): what it did is not known, so it doesn't count
+   towards the three that recreate a sandbox, nor is it said to have failed. *)
+let test_resume_not_known () =
+  with_failing_resumes ~waits:[ 0.1; 0.1; 0.1 ] @@ fun ~admin ~bob_c:_ ~fake ~a ~key ~id ~wake:_ ~suspended:_ ~wanted ->
+  let tries = ref 0 in
+  fake.on_resume <- (fun _ -> incr tries; if !tries <= 5 then `Not_known else `Works);
+  wanted ();
+  eventually "resumed in the end" (fun () -> not (is_suspended fake key));
+  Alcotest.(check (pair int int)) "five not known, not recreated" (5, 0) (count_calls fake ("RESUME not known " ^ id), count_calls fake ("DELETE " ^ id ^ " keep"));
+  Alcotest.(check int) "not said to have failed" 0 (List.length (entries_with admin a ~sub:"**Sandbox not resumed**"))
 
 (* Paused, its processes there: never recreated; said once, and over once it
    is no longer wanted. *)
@@ -17477,6 +17538,25 @@ let test_deadlines () =
       Result.map_error (Format.asprintf "%a" C.pp_error) (C.release_lease ~deadline:0.5 slow bob ~holder:"h"));
   let control = CP.control ~deadline:0.5 ~sw ~net:(Eio.Stdenv.net env) ~base ~token:"t" () in
   within "the control plane" (fun () -> CP.list control ~labels:[]);
+  (* A sandbox's own requests have a limit of their own, longer than a read's
+     (n2epk78x). *)
+  let patient = CP.control ~deadline:0.5 ~sandbox_deadline:1.5 ~sw ~net:(Eio.Stdenv.net env) ~base ~token:"t" () in
+  within "a read" (fun () -> CP.list patient ~labels:[]);
+  List.iter
+    (fun (what, f) ->
+      let t0 = Eio.Time.now clock in
+      within what f;
+      Alcotest.(check bool) (what ^ ": not before its own limit") true (Eio.Time.now clock -. t0 > 1.2))
+    [
+      ("a create", fun () -> Result.map ignore (Result.map_error CP.start_error (CP.put patient ~key:"demo/a" (`Assoc []))));
+      ("a resume", fun () -> Result.map_error CP.start_error (CP.resume patient "a"));
+      ("a deletion", fun () -> CP.delete patient (own (rec_ "a")));
+      ( "a suspend",
+        fun () ->
+          Result.map_error
+            (function `Failed e | `Unfinished e -> e | `Unsupported -> Alcotest.fail "unsupported")
+            (CP.suspend patient (CP.Suspendable.of_owned (own (rec_ "a")))) );
+    ];
   let gh =
     Coalesce_forge.Github.make ~api:base ~insecure_http_for_tests:true ~deadline:0.5 ~net:(Eio.Stdenv.net env) ~clock
       ~token:"gh" "o/r"
@@ -17967,7 +18047,7 @@ let () =
         ] );
       ( "sandboxes",
         [
-          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "the recreates' budget, one rule" `Quick test_recreate_budget; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "a sandbox that keeps ending, bounded" `Quick test_crash_budget; Alcotest.test_case "a resume that fails once (6qbky6sc)" `Quick test_resume_fails_once; Alcotest.test_case "a resume that always fails (6qbky6sc)" `Quick test_resume_fails_always; Alcotest.test_case "a resume, then a create, that fail (6qbky6sc)" `Quick test_resume_then_create_fails; Alcotest.test_case "failed resumes, not wanted between (6qbky6sc)" `Quick (test_resume_not_in_a_row `Not_wanted); Alcotest.test_case "failed resumes, one worked unsaid (6qbky6sc)" `Quick (test_resume_not_in_a_row `Answer_lost); Alcotest.test_case "a paused sandbox not resumed (6qbky6sc)" `Quick test_resume_paused; Alcotest.test_case "a reset while a resume waits (6qbky6sc)" `Quick test_resume_held_reset; Alcotest.test_case "a wait that ends in a pass (6qbky6sc)" `Quick test_resume_wait_ends_in_pass; Alcotest.test_case "a host whose resume fails (6qbky6sc)" `Quick test_host_resume_fails; Alcotest.test_case "the waits after failed starts (6qbky6sc)" `Quick test_start_hold; Alcotest.test_case "an egress not accepted, recreated" `Quick test_egress_recreate; Alcotest.test_case "no recreate while nothing can be created" `Quick test_egress_while_refused; Alcotest.test_case "done work: no hold of the reconciler's own (B2b-1)" `Quick test_held_runs; Alcotest.test_case "in review: set aside once pushed, or pending from the mirror" `Quick test_held_review;
+          Alcotest.test_case "plan" `Quick test_plan; Alcotest.test_case "the plan and a sandbox's problems" `Quick test_plan_problems; Alcotest.test_case "the recreates' budget, one rule" `Quick test_recreate_budget; Alcotest.test_case "a problem only a recreate fixes" `Quick test_problem_recreate; Alcotest.test_case "a sandbox that keeps ending, bounded" `Quick test_crash_budget; Alcotest.test_case "a resume that fails once (6qbky6sc)" `Quick test_resume_fails_once; Alcotest.test_case "a resume that always fails (6qbky6sc)" `Quick test_resume_fails_always; Alcotest.test_case "a resume, then a create, that fail (6qbky6sc)" `Quick test_resume_then_create_fails; Alcotest.test_case "failed resumes, not wanted between (6qbky6sc)" `Quick (test_resume_not_in_a_row `Not_wanted); Alcotest.test_case "failed resumes, one worked unsaid (6qbky6sc)" `Quick (test_resume_not_in_a_row `Answer_lost); Alcotest.test_case "resumes whose outcome is not known (n2epk78x)" `Quick test_resume_not_known; Alcotest.test_case "a paused sandbox not resumed (6qbky6sc)" `Quick test_resume_paused; Alcotest.test_case "a reset while a resume waits (6qbky6sc)" `Quick test_resume_held_reset; Alcotest.test_case "a wait that ends in a pass (6qbky6sc)" `Quick test_resume_wait_ends_in_pass; Alcotest.test_case "a host whose resume fails (6qbky6sc)" `Quick test_host_resume_fails; Alcotest.test_case "the waits after failed starts (6qbky6sc)" `Quick test_start_hold; Alcotest.test_case "an egress not accepted, recreated" `Quick test_egress_recreate; Alcotest.test_case "no recreate while nothing can be created" `Quick test_egress_while_refused; Alcotest.test_case "done work: no hold of the reconciler's own (B2b-1)" `Quick test_held_runs; Alcotest.test_case "in review: set aside once pushed, or pending from the mirror" `Quick test_held_review;
           Alcotest.test_case "a pass's pure steps" `Quick test_pass_steps;
           Alcotest.test_case "the host's fields, by type" `Quick test_host_fields;
           Alcotest.test_case "what wakes a pass: not its own writes of its value" `Quick test_wakes;
@@ -18000,7 +18080,7 @@ let () =
           Alcotest.test_case "suspend without the control plane's support" `Quick test_suspend_fallback;
           Alcotest.test_case "host.sandbox from outcomes and the record (1dqpgk8y)" `Quick test_sandbox_field_outcomes;
           Alcotest.test_case "cut off from the project: suspended" `Quick test_cut_off;
-          Alcotest.test_case "cut off: one hangs, the others go (pxeh5qns)" `Quick test_cut_off_hangs;
+          Alcotest.test_case "cut off: one hangs, the others go (pxeh5qns)" `Quick test_cut_off_hangs; Alcotest.test_case "cut off: more that hang than are asked at once" `Quick test_cut_off_many_hang;
           Alcotest.test_case "cut off: in a create (pxeh5qns)" `Quick (test_cut_off_in_pass `Create);
           Alcotest.test_case "cut off: in a resume (pxeh5qns)" `Quick (test_cut_off_in_pass `Resume);
           Alcotest.test_case "cut off: what is left (pxeh5qns)" `Quick test_cut_off_left;
@@ -18125,7 +18205,7 @@ let () =
           Alcotest.test_case "the shadow: a review writes nothing typed" `Quick test_shadow_review;
           Alcotest.test_case "the shadow: the local runtime writes nothing typed" `Quick test_shadow_local;
           Alcotest.test_case "the shadow: the collection's protocol" `Quick test_shadow_collect;
-          Alcotest.test_case "the shadow: reset's mark" `Quick test_reset_mark; Alcotest.test_case "a reset whose outcome is not known (n2epk78x)" `Quick test_reset_not_known;
+          Alcotest.test_case "the shadow: reset's mark" `Quick test_reset_mark; Alcotest.test_case "a reset whose outcome is not known (n2epk78x)" `Quick test_reset_not_known; Alcotest.test_case "another host during a reset (n2epk78x)" `Quick test_reset_other_host;
           Alcotest.test_case "the shadow: the export outcomes, typed" `Quick test_exporter_typed;
           Alcotest.test_case "an export decided: the fence, an outage (B2b-1)" `Quick test_export_fence;
           Alcotest.test_case "the mirror's pending refs swept (xg1zbkm4)" `Quick test_sweep_pending;

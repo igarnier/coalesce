@@ -10,6 +10,12 @@ val within : float -> (unit -> 'a) -> 'a option
     git bundle, up to 256 MiB); the margin past a long poll's own wait. *)
 val request : float
 
+(** A request that makes, deletes, suspends or resumes a sandbox (n2epk78x). The
+    control plane ends a Podman command that hangs after two minutes, and one
+    request can take that twice; it goes on with one that was given up, so the
+    next would only wait behind it. *)
+val sandbox : float
+
 val file : float
 val long_poll_margin : float
 

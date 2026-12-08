@@ -216,10 +216,13 @@ val usable : server:string option -> own_key:(string -> bool) -> record list -> 
 type control
 
 (** [deadline]: a request's, in seconds (default
-    {!Coalesce_request.Deadline.request}); a file's transfer has
+    {!Coalesce_request.Deadline.request}); [sandbox_deadline]: that of one
+    that makes, deletes, suspends or resumes a sandbox (default [deadline] if
+    given, else {!Coalesce_request.Deadline.sandbox}); a file's transfer has
     {!Coalesce_request.Deadline.file}. *)
 val control :
   ?deadline:float ->
+  ?sandbox_deadline:float ->
   ?log:(string -> unit) ->
   sw:Eio.Switch.t ->
   net:[> [> `Generic ] Eio.Net.ty ] Eio.Net.t ->
@@ -278,7 +281,7 @@ type put_result =
 type start_error =
   | Start_failed of string  (** control tried, and it failed (5xx): its container did not start, or its agent was not ready *)
   | Start_refused of string  (** refused as asked (4xx): nothing was started *)
-  | Not_answered of string  (** no answer, or none that can be read: it may have been started *)
+  | Not_answered of string  (** no answer, none that can be read, or a [504] (what it did is not known): it may have been started *)
 
 val start_error : start_error -> string
 

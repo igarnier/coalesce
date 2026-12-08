@@ -357,6 +357,7 @@ type control = {
   base : string;
   token : string;
   deadline : float;  (** a request's; a file's transfer has [Deadline.file] *)
+  sandbox_deadline : float;  (** a request's that makes, deletes, suspends or resumes a sandbox *)
   log : string -> unit;  (** what a listing skips is said here *)
   skipped : (string, unit) Hashtbl.t;  (** the records already said skipped: each said once *)
 }
@@ -366,14 +367,18 @@ let token c = c.token
 
 (* Its default log is the sink (a837m2e8): this module echoes the control
    plane's error bodies. *)
-let control ?(deadline = Coalesce_request.Deadline.request) ?(log = Log_text.sink ~prefix:"coalesce control plane: ") ~sw ~net ~base ~token () =
+let control ?deadline ?sandbox_deadline ?(log = Log_text.sink ~prefix:"coalesce control plane: ") ~sw ~net ~base ~token () =
   let base = if String.ends_with ~suffix:"/" base then String.sub base 0 (String.length base - 1) else base in
   (* https as the forge does it (the system's CA certificates, read at the
      first https connection only). *)
-  { http = Cohttp_eio.Client.make ~https:(Some Coalesce_forge.Https.connect) net; sw; base; token; deadline; log; skipped = Hashtbl.create 4 }
+  { http = Cohttp_eio.Client.make ~https:(Some Coalesce_forge.Https.connect) net; sw; base; token;
+    deadline = Option.value deadline ~default:Coalesce_request.Deadline.request;
+    sandbox_deadline = (match (sandbox_deadline, deadline) with Some d, _ | None, Some d -> d | None, None -> Coalesce_request.Deadline.sandbox);
+    log; skipped = Hashtbl.create 4 }
 
 (* [path] is already encoded. *)
-let request c meth ?body path =
+let request c ?deadline meth ?body path =
+  let deadline = Option.value deadline ~default:c.deadline in
   let uri = Uri.of_string (c.base ^ path) in
   let headers =
     Http.Header.of_list
@@ -387,7 +392,7 @@ let request c meth ?body path =
        neither the reconciler's pass nor an attach. Its exceptions sorted
        (Guard). *)
     Coalesce_request.Guard.run ~peer:Coalesce_forge.Https.peer_failure @@ fun () ->
-    Coalesce_request.Deadline.within c.deadline @@ fun () ->
+    Coalesce_request.Deadline.within deadline @@ fun () ->
     Eio.Switch.run @@ fun sw ->
     let body = Option.map (fun b -> Cohttp_eio.Body.of_string (Yojson.Safe.to_string b)) body in
     let resp, rbody = Cohttp_eio.Client.call c.http ~sw ~headers ?body meth uri in
@@ -395,7 +400,7 @@ let request c meth ?body path =
     (Http.Status.to_int (Http.Response.status resp), text)
   with
   | Ok (Some r) -> Ok r
-  | Ok None -> Error (Printf.sprintf "control plane: no answer within %.0f s" c.deadline)
+  | Ok None -> Error (Printf.sprintf "control plane: no answer within %.0f s" deadline)
   | Error (Peer m) -> Error ("control plane unreachable: " ^ m)
   | Error (Unexpected m) -> Error ("control plane: unexpected: " ^ m)
 
@@ -665,13 +670,15 @@ let start_error = function Start_failed e | Start_refused e | Not_answered e -> 
 
 let start_error_of status text =
   let e = error_of status text in
-  if status >= 500 then Start_failed e else if status >= 400 then Start_refused e else Not_answered e
+  (* 504: a Podman command of it hung, and what it did is not known
+     (n2epk78x). *)
+  if status = 504 then Not_answered e else if status >= 500 then Start_failed e else if status >= 400 then Start_refused e else Not_answered e
 
 let not_answered r = Result.map_error (fun e -> Not_answered e) r
 
 (** Create the sandbox of [key] unless it exists (idempotent). *)
 let put c ~key spec =
-  let* status, text = not_answered (request c `PUT ("/v1/sandboxes/" ^ enc key) ~body:spec) in
+  let* status, text = not_answered (request c ~deadline:c.sandbox_deadline `PUT ("/v1/sandboxes/" ^ enc key) ~body:spec) in
   match status with
   | 200 | 201 ->
       let* j = not_answered (json text) in
@@ -696,7 +703,7 @@ let put c ~key spec =
 let suspend c (s : Suspendable.t) =
   let id = (Suspendable.record s).id in
   let force = if Suspendable.forced s then "&force=1" else "" in
-  match request c `POST ("/v1/sandboxes/" ^ enc id ^ "/suspend?mode=stop" ^ force) ~body:(`Assoc []) with
+  match request c ~deadline:c.sandbox_deadline `POST ("/v1/sandboxes/" ^ enc id ^ "/suspend?mode=stop" ^ force) ~body:(`Assoc []) with
   | Error e -> Error (`Failed e)
   | Ok ((200 | 204), _) -> Ok ()
   | Ok ((404 | 405), text)
@@ -707,7 +714,7 @@ let suspend c (s : Suspendable.t) =
   | Ok (status, text) -> Error (`Failed (error_of status text))
 
 let resume c id =
-  match request c `POST ("/v1/sandboxes/" ^ enc id ^ "/resume") ~body:(`Assoc []) with
+  match request c ~deadline:c.sandbox_deadline `POST ("/v1/sandboxes/" ^ enc id ^ "/resume") ~body:(`Assoc []) with
   | Error e -> Error (Not_answered e)
   | Ok ((200 | 204), _) -> Ok ()
   | Ok (status, text) -> Error (start_error_of status text)
@@ -718,7 +725,7 @@ let delete_error = function Delete_failed e | Delete_not_known e -> e
 
 let delete_raw c ~keep_volume (o : Owned.t) =
   let id = (Owned.record o).id in
-  match request c `DELETE ("/v1/sandboxes/" ^ enc id ^ if keep_volume then "?keepVolume=1" else "") with
+  match request c ~deadline:c.sandbox_deadline `DELETE ("/v1/sandboxes/" ^ enc id ^ if keep_volume then "?keepVolume=1" else "") with
   | Error e -> Error (Delete_not_known e)
   | Ok ((200 | 204 | 404), _) -> Ok ()
   | Ok (status, text) ->

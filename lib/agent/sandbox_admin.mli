@@ -73,7 +73,7 @@ val at_risk_to_string : at_risk -> string
     principal's own): its sandbox and volumes deleted
     ({!Control_plane.destroy}, [Reset_by]), the workstream's recorded
     sessions forgotten, a note on the root marked as the host's. Done
-    while holding the principal's lease: refused while an agent host holds
+    while holding the principal's lease, renewed each [renew_every] seconds: refused while an agent host holds
     it ("stop the agent host first"; no [force] for that). Refused, unless
     [force], when something is {!at_risk} or cannot be told. Refused for
     another server's sandbox, or an unlabelled one under a key not ours.
@@ -86,6 +86,7 @@ val at_risk_to_string : at_risk -> string
     same). *)
 val reset :
   ?before_mark:(unit -> unit) ->
+  ?renew_every:float ->
   client:Coalesce_client.Client.t ->
   control:Control_plane.control ->
   project:string ->

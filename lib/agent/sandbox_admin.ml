@@ -191,17 +191,28 @@ let mark_attach ~client ~control ~project ~sandbox =
                        (Id.to_string root) C.pp_error e)))
       | _ -> Error (Printf.sprintf "%s: not a work sandbox of project %s" sandbox project))
 
-let reset ?(before_mark = ignore) ~client ~control ~project ~force ~log task =
+let reset ?(before_mark = ignore) ?(renew_every = 100.) ~client ~control ~project ~force ~log task =
   let* me, server = who client in
   (* The principal's lease: no agent host acts meanwhile (one holder at a
      time); a host started now fails to take it, and says so. *)
   let holder = "reset-" ^ Secret.hex 8 in
-  match C.lease client me ~holder ~host:"coalesce agent reset" ~ttl:300 with
+  let lease () = C.lease client me ~holder ~host:"coalesce agent reset" ~ttl:300 in
+  match lease () with
   | Error (C.Api { status = 409; _ }) ->
       Error (Printf.sprintf "an agent host holds %s's lease: stop the agent host first" (Handle.to_string me))
   | Error e -> Error (Format.asprintf "the lease: %a" C.pp_error e)
   | Ok () ->
       Fun.protect ~finally:(fun () -> ignore (C.release_lease client me ~holder)) @@ fun () ->
+      Eio.Switch.run @@ fun sw ->
+      (* Renewed: a destroy may take as long as the lease (n2epk78x). Lost, the
+         reset goes on: its mark holds every turn. *)
+      Eio.Fiber.fork_daemon ~sw (fun () ->
+          let rec renew () =
+            Eio_unix.sleep renew_every;
+            (match lease () with Ok () -> () | Error e -> log (Format.asprintf "renewing the lease: %a" C.pp_error e));
+            renew ()
+          in
+          renew ());
       let* views = views client project in
       let* () =
         match Id.Map.find_opt task views with

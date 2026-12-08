@@ -781,6 +781,18 @@ let problems_rules t : Sandbox_rules.problems =
     max_per_pass = max_problem_recreates;
   }
 
+(* While a person's reset of its volumes is unfinished (n2epk78x), a sandbox is
+   neither resumed nor recreated, as none is made ([marked_first]): the reset's
+   next deletion takes it. *)
+let held_by_reset t idx = function
+  | Recreate (({ purpose = Work; _ } as slot : Sandbox_rules.slot), _, _) | Resume (({ purpose = Work; _ } as slot), _) -> (
+      match Option.bind (Id.Map.find_opt slot.task (Workstreams.views idx)) (fun (v : Task_view.t) -> v.task.hosted.slot) with
+      | Some sl when Hosted.resetting sl ->
+          t.log (Id.to_string slot.task ^ ": its sandbox left as it is: a reset of its volume is under way");
+          true
+      | _ -> false)
+  | _ -> false
+
 let execute t idx = function
   | Create slot -> make t idx slot
   | Recreate (slot, o, why) ->
@@ -1281,7 +1293,9 @@ let stop_cut_off t (r : record) =
 let say_cut_off t why running =
   if running <> [] then t.log (Printf.sprintf "cut off from project %s (%s): suspending its %d sandbox(es)" t.config.project why (List.length running))
 
-(* At once, so many: one that hangs holds no other. *)
+(* At once, so many: one that hangs holds no other. If so many hang, the ones
+   after them wait for as long as a request may take ([Deadline.sandbox]), so for
+   the whole cut-off: they are then among those that may still run. *)
 let cut_off_at_once = 8
 
 (* A pass's: what may still run is for the next one. *)
@@ -1817,6 +1831,7 @@ let pass ?(dry_run = false) t =
       settle_starts t ~tasks:d.tasks records;
       let starts = { Sandbox_rules.waits = Start_hold.waits t.starts; failures = Start_hold.failures t.starts } in
       let actions = plan ?problems ~starts ~can_create:(refused = None) ~tasks:d.tasks classified in
+      let actions = List.filter (fun a -> not (held_by_reset t idx a)) actions in
       let acted = acted actions in
       if dry_run then begin
         Option.iter (fun why -> t.log ("creating nothing: " ^ why)) refused;
