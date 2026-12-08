@@ -5997,7 +5997,9 @@ let test_status_read () =
   (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
   Alcotest.(check bool) "  the branch deleted and pruned, its objects kept" true (Code.has_commit c over);
   (* By git's gc too, once old (vysgc915): a commit only its deleted branch
-     had. *)
+     had, in a mirror made before that was set (wzfc8sjc). *)
+  sh (Printf.sprintf "git -C %s config --unset gc.pruneExpire" (q mirror));
+  (match Code.mirror ~git ~dir:mirror ~url:origin ~branch:"main" () with Ok _ -> () | Error e -> Alcotest.fail e);
   let alone = out (Printf.sprintf "%s commit-tree -p main -m alone 'main^{tree}'" git_c) in
   sh (Printf.sprintf "git -C %s push -q origin %s:refs/heads/alone" (q work) alone);
   (match Code.fetch c with Ok () -> () | Error e -> Alcotest.fail e);
@@ -15639,6 +15641,23 @@ let test_code_refs () =
   | Ok _ -> Alcotest.fail "an option-looking head: accepted"
   | Error (Code.Refused _) -> ()
   | Error _ -> Alcotest.fail "an option-looking head: not refused");
+  (* A branch deleted, its name then a prefix of another's, and the other
+     way round (wzfc8sjc), in a mirror fetched as it was before, its stale
+     refs under refs/remotes in the way. *)
+  let in_origin branches =
+    sh (Printf.sprintf "git -C %s for-each-ref --format='delete %%(refname)' refs/heads/renamed refs/heads/nested | git -C %s update-ref --stdin" (q origin) (q origin));
+    List.iter (fun b -> sh (Printf.sprintf "git -C %s update-ref refs/heads/%s %s" (q origin) b tip)) branches
+  in
+  in_origin [ "renamed"; "nested/below" ];
+  sh (Printf.sprintf "git -C %s fetch -q --prune origin '+refs/heads/*:refs/heads/*'" (q mirror));
+  Alcotest.(check string) "a mirror with refs under refs/remotes" tip (out (Printf.sprintf "git -C %s rev-parse refs/remotes/origin/renamed" (q mirror)));
+  let branches () = out (Printf.sprintf "git -C %s for-each-ref --format='%%(refname:lstrip=2)' refs/heads/renamed refs/heads/nested" (q mirror)) in
+  List.iter
+    (fun now ->
+      in_origin now;
+      (match Code.fetch c with Ok () -> () | Error e -> Alcotest.failf "renamed to %s: %s" (String.concat ", " now) e);
+      Alcotest.(check string) "  the branches as they are now" (String.concat "\n" now) (branches ()))
+    [ [ "nested"; "renamed/below" ]; [ "nested/below"; "renamed" ] ];
   (* A mirror left half-made (step 4): initialized, no remote yet. Made
      whole by the next start, then fetched. *)
   let half = Filename.concat tmp "half.git" in

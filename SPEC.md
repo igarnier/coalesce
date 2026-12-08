@@ -2718,7 +2718,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
   bare mirror of it in its state directory (`mirrors/`). It fetches the
   mirror with this machine's git environment (its ssh agent, its
   credential helper); the sandbox and the control plane never hold a forge
-  credential.
+  credential. The mirror has the repository's branches as they are now, and
+  keeps the commits of those deleted or overwritten (`gc.pruneExpire=never`):
+  whether a merge had a task's work is told from them (wzfc8sjc).
   - **Seeding:** when the host attaches to a workstream's sandbox, before
     any session starts there, it brings the sandbox's copy of the base
     branch up to date (abscind A3 import). It sends a complete bundle of

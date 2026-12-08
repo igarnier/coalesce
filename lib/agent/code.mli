@@ -28,7 +28,8 @@ end
     fetch that git ran and that failed. *)
 type backoff = { now : unit -> float; first : float; longest : float; log : string -> unit }
 
-(** The mirror in [dir], created if needed, its remote set to [url];
+(** The mirror in [dir], created if needed, its remote set to [url], and no
+    commit dropped from it, its branch deleted or not (wzfc8sjc);
     [git] runs git and gives its output, with the operator's environment
     (the forge's commands, the mirror's own); [isolated] (default [git])
     runs the commands on what a sandbox sent, without the operator's

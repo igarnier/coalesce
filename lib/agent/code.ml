@@ -148,6 +148,12 @@ let mirror ?isolated ?(stall = Coalesce_request.Deadline.stall) ?backoff ~git ~d
       | Ok _ -> Result.map ignore (git [ "-C"; dir; "remote"; "set-url"; "--end-of-options"; "origin"; url ])
       | Error _ -> add ()
   in
+  (* No commit dropped by the gc a fetch runs: a deleted branch's tell
+     whether a squash merge had the work (vysgc915), and no ref keeps them.
+     In a pack, not loose files (git's own default only since 2.41). At each
+     opening: a mirror made before gets it too. *)
+  let* _ = git [ "-C"; dir; "config"; "gc.pruneExpire"; "never" ] in
+  let* _ = git [ "-C"; dir; "config"; "gc.cruftPacks"; "true" ] in
   Ok t
 
 (* The repository answered a push: the next fetch is tried. The mirror is
@@ -167,15 +173,15 @@ let waits b = function
    hanging in turn. The error is given again word for word: a caller may
    put it in what it compares from one pass to the next. A cancelled fetch
    raises, and leaves it as it was.
-   Beside refs/heads, git updates refs/remotes/origin (the remote's own
-   refspec), which --prune leaves alone here: a deleted branch's commits stay
-   reachable, so git's gc never drops them, and a squash merge at one of them
-   can still be told (vysgc915). Not to be tidied away. *)
+   refs/heads only: without the empty --refmap, git updates
+   refs/remotes/origin too (the remote's own refspec), which --prune leaves
+   alone here, so that a stale foo there, once the repository has foo/bar,
+   fails every fetch (wzfc8sjc). *)
 let fetch_unlocked t =
   match (t.backoff, t.failing) with
   | Some b, Some f when waits b f.wait -> Error f.error
   | _ -> (
-      match forge t [ "fetch"; "--quiet"; "--prune"; "--end-of-options"; "origin"; "+refs/heads/*:refs/heads/*" ] with
+      match forge t [ "fetch"; "--quiet"; "--prune"; "--refmap="; "--end-of-options"; "origin"; "+refs/heads/*:refs/heads/*" ] with
       | Ok _ ->
           t.failing <- None;
           Ok ()
