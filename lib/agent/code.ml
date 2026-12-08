@@ -483,16 +483,17 @@ let keeps t (ref_ : Task_branch.t) ~head =
    fetched from the forge) or the base. [merge-base --is-ancestor]: exit 0
    contained, exit 1 not; a branch the mirror lacks is not containing.
    Any other failure decides nothing: [Error]. *)
-let pending_contained t id ~head =
-  locked t @@ fun () ->
+let contained_unlocked t (ref_ : Task_branch.t) ~head =
   let in_ref r =
     match git t [ "rev-parse"; "--verify"; "--quiet"; "--end-of-options"; r ^ "^{commit}" ] with
     | Error e when ended e = Exited 1 -> Ok false
     | Error e -> Error e
     | Ok _ -> is_ancestor t ~ancestor:head ~descendant:r
   in
-  let* in_branch = in_ref ("refs/heads/" ^ (Task_branch.of_task id :> string)) in
+  let* in_branch = in_ref ("refs/heads/" ^ (ref_ :> string)) in
   if in_branch then Ok true else in_ref ("refs/heads/" ^ t.branch)
+
+let pending_contained t id ~head = locked t @@ fun () -> contained_unlocked t (Task_branch.of_task id) ~head
 
 (* Its pending ref deleted, only if still at [head] (git's
    compare-and-swap): one rewritten since it was read is kept. *)
@@ -549,21 +550,31 @@ let push_unlocked t ~(ref_ : Task_branch.t) ~head =
           Ok (head, count t head)
       | Error e -> (
           match refusal ~ref_ e with
-          | Some why ->
+          | Some why -> (
               answered t;
-              drop ();
               (* Perhaps for what another pushed since our last fetch, which
                  the mirror then lacks: fetched, so that the agent is given it
-                 (hwxkwtg1). Promised only if the mirror has it. *)
-              let others =
-                match fetch_unlocked t with
-                | Error _ -> ""
-                | Ok () -> (
+                 (hwxkwtg1), and since [head] may be under it: an earlier push
+                 that landed, its answer lost (ch9bsx2z). *)
+              match Result.bind (fetch_unlocked t) (fun () -> contained_unlocked t ref_ ~head) with
+              (* There. The mirror's branch is as fetched, perhaps ahead of
+                 [head]: not set back to it. *)
+              | Ok true ->
+                  drop ();
+                  Ok (head, count t head)
+              | Ok false ->
+                  drop ();
+                  let others =
                     match tip ~branch:ref_ t with
                     | Ok tip when not (contains t ~ancestor:tip ~descendant:head) -> ". Others pushed to the branch. " ^ kept_pushed ref_ ~tip
-                    | Ok _ | Error _ -> "")
-              in
-              Error (Rejected ("the repository refused it: " ^ why ^ others))
+                    | Ok _ | Error _ -> ""
+                  in
+                  Error (Rejected ("the repository refused it: " ^ why ^ others))
+              (* Where it is, not known: no refusal, which would be final. *)
+              | Error e ->
+                  Error
+                    (In_mirror
+                       { head; error = Printf.sprintf "the repository refused it (%s), and whether it has it already is not known: %s" why e; tried = true }))
           | None -> Error (In_mirror { head; error = "pushing it: " ^ e; tried = true })))
   | Ok false -> Error (not_in_mirror (Printf.sprintf "the mirror no longer keeps %s at %s: exported again" (ref_ :> string) head))
   | Error e -> Error (not_in_mirror (Printf.sprintf "whether the mirror keeps %s at %s: %s" (ref_ :> string) head e))

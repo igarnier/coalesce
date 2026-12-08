@@ -3007,7 +3007,11 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     line `!` for the branch in `git push --porcelain`: rejected, a hook's
     refusal, someone else's push), which trying again does not change. The
     mirror is fetched after the repository's refusal: if others pushed to the
-    branch, the note says so, and where that work is (hwxkwtg1);
+    branch, the note says so, and where that work is (hwxkwtg1). If the
+    task's branch or the base then has the refused commit, it was pushed
+    before, its answer lost, and another pushed on top: recorded as pushed,
+    at that commit (ch9bsx2z). If that fetch fails, or git can't tell, it is
+    not a refusal but a failure that may pass, below;
   - a failure that may pass (t56b6ag3; every other one: the repository
     unreachable, an authentication, the forge's server, git's ceiling or
     stall, a fetch from the bundle, the mirror's own git; or a bundle that

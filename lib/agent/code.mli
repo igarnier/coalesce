@@ -235,7 +235,12 @@ val restore_pending : t -> Task_branch.t -> was:string option -> head:string -> 
 (** Push [head] to [ref_] at the repository, not forced, if the mirror
     {!keeps} it (otherwise [Not_in_mirror]: the mirror was made again, or
     lost it); kept until it is pushed or refused. A pending ref ahead of
-    [head] stays, whatever becomes of the push. *)
+    [head] stays, whatever becomes of the push.
+
+    Refused by the repository, it is fetched: if the task's branch or the base
+    has [head] (an earlier push that landed, another's on top since), it is
+    pushed, and the mirror's branch stays as fetched (ch9bsx2z). If that can't
+    be told, [In_mirror], tried again: never a refusal, which is final. *)
 val push : t -> ref_:Task_branch.t -> head:string -> (string * int, failure) result
 
 (** How git ended, from {!process_runner}'s error (its own first line):
