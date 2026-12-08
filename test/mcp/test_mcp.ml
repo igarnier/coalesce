@@ -573,6 +573,7 @@ let test_tools () =
   (* Questions. *)
   let asked = expect_ok "ask" {|{"body":"Which red?","choices":["Crimson","Scarlet"]}|} in
   Alcotest.(check bool) "waits on the sponsor" true (contains asked "waits on ilias");
+  Alcotest.(check bool) "resumed with each reply" true (contains asked "you will be resumed with each reply");
   Alcotest.(check bool) "asked event" true (List.mem (Tools.Asked root) !events);
   (* A reply that is not a choice keeps it open, the turn back to the
      agent; the agent closes it. *)
@@ -598,6 +599,12 @@ let test_tools () =
   ignore (expect_ok "complete" (Printf.sprintf {|{"task":"%s"}|} (Id.to_string child)));
   Alcotest.(check bool) "completed event" true (List.mem (Tools.Completed child) !events);
   Alcotest.(check string) "root done" "done" (Eff.to_string (ok (C.task admin "demo" root)).effective_status);
+  (* Asked on a done task (dncsnw0y): no resume promised; closed as any. *)
+  let asked = expect_ok "ask" {|{"body":"And the fence?"}|} in
+  Alcotest.(check bool) ("on a done task: " ^ asked) true
+    (contains asked "waits on ilias" && contains asked "The task is done: you may not be resumed" && not (contains asked "you will be resumed"));
+  ignore (expect_ok "resolve" {|{"body":"Another time."}|});
+  Alcotest.(check bool) "closed there too" true (w () = None);
   (* What a session may write (hyvyfy85): 30 writes a minute, 50 tasks
      created and 8 MiB of artifacts an hour; reads are free; past a limit,
      refused, saying when to retry; refilled with time. A fake clock. *)

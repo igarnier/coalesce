@@ -818,10 +818,7 @@ let timeline_item ((refs, item) : refs * V1.Timeline.item) =
 
 (* The open question (§5.1): who asked, whose turn it is, and its choices
    as buttons for those it was asked of (picking one closes it). *)
-let open_question (c : V1.Context.t) =
-  match c.task.task.waiting with
-  | Some w when not (Eff.is_terminal c.task.effective_status) -> Some w
-  | _ -> None
+let open_question (c : V1.Context.t) = c.task.task.waiting
 
 (* The asker and the task's owner may close it (from the composer). *)
 let can_close ~me (c : V1.Context.t) =

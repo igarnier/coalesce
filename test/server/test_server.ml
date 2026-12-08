@@ -348,6 +348,50 @@ let test_questions () =
   expect_api 400 (C.post bob_c "demo" Entry.Project Question "Anyone?");
   expect_api 400 (C.post admin "demo" (Entry.Task (create admin "Mine")) Question "Me?")
 
+(* A question on a done task (dncsnw0y) is open as any: listed for the one
+   asked, its turn passed by a reply, closed by a choice or by resolve, and
+   the only one. The task: a parent done by its subtask; and a cancelled one. *)
+let test_questions_done () =
+  with_server @@ fun ~sw ~server ~token ~data:_ ->
+  let admin, bob_c = setup ~sw ~server ~token in
+  let carol = Result.get_ok (Handle.of_string "carol") in
+  ignore (ok (C.add_principal admin ~handle:carol ~kind:Human ()));
+  ignore (ok (C.set_member admin "demo" carol V1.Role.Member));
+  let _, carol_token = ok (C.create_token admin carol ~name:"t" ()) in
+  let carol_c = client ~sw ~server carol_token in
+  let on_ended what t =
+    let what s = what ^ ": " ^ s in
+    let waits h = List.exists (fun (v : V1.Task_view.t) -> Id.equal v.task.id t) (ok (C.tasks admin "demo" { C.no_filter with waiting_on = Some h })) in
+    let is_open () = (ok (C.task admin "demo" t)).task.waiting <> None in
+    let ask c = C.post ~choices:[ "Yes"; "No" ] c "demo" (Entry.Task t) Question "@ilias the next step?" in
+    let post ?resolve c body = C.post ?resolve c "demo" (Entry.Task t) Message body in
+    Alcotest.(check bool) (what "ended") true (Eff.is_terminal (ok (C.task admin "demo" t)).effective_status);
+    ignore (ok (ask bob_c));
+    Alcotest.(check bool) (what "listed for the one asked") true (waits ilias);
+    (match ask carol_c with Error (C.Api { status = 409; _ }) -> () | _ -> Alcotest.fail (what "a second person's question"));
+    ignore (ok (post admin "Which one?"));
+    Alcotest.(check (pair bool bool)) (what "a reply passes the turn") (false, true) (waits ilias, waits bob);
+    ignore (ok (post bob_c "The roof."));
+    Alcotest.(check bool) (what "and back") true (waits ilias);
+    ignore (ok (post admin "Yes"));
+    Alcotest.(check bool) (what "closed by a choice") false (is_open ());
+    (* By its asker, the one asked, and the task's owner (bob again). *)
+    List.iter
+      (fun (who, asker, c) ->
+        ignore (ok (ask asker));
+        ignore (ok (post ~resolve:true c "Settled."));
+        Alcotest.(check bool) (what ("closed by " ^ who)) false (is_open ()))
+      [ ("its asker", carol_c, carol_c); ("the one asked", bob_c, admin); ("the owner", carol_c, bob_c) ]
+  in
+  let parent = create admin "Build the shed" ~owner:bob in
+  let sub = create admin "Paint it" ~parent ~owner:bob in
+  ignore (ok (C.claim bob_c "demo" sub ~steal:false));
+  ignore (ok (C.complete bob_c "demo" sub ~force:false ()));
+  on_ended "done by its subtask" parent;
+  let t = create admin "Paint the door" ~owner:bob in
+  ignore (ok (C.cancel admin "demo" t ~reason:"no door"));
+  on_ended "cancelled" t
+
 (* The project's repository (§7): set and removed by its admins, kept in
    coalesce.toml, refused when invalid or set by a member. *)
 let test_repository () =
@@ -2780,6 +2824,7 @@ let () =
           Alcotest.test_case "blank texts at the edge" `Quick test_blank_texts;
           Alcotest.test_case "log and context" `Quick test_log_and_context;
           Alcotest.test_case "questions" `Quick test_questions;
+          Alcotest.test_case "questions on a done task (dncsnw0y)" `Quick test_questions_done;
           Alcotest.test_case "idempotency keys" `Quick test_idempotency;
           Alcotest.test_case "project repository" `Quick test_repository;
           Alcotest.test_case "leases and presence" `Quick test_leases;

@@ -1425,6 +1425,11 @@ let test_validate_review () =
   let ws = Validate.warnings ~is_member:(fun h -> not (Handle.equal h bob)) (State.of_tasks [ { t with watchers = Handle.Set.singleton bob } ]) in
   Alcotest.(check int) "a watcher not a member" 1
     (List.length (List.filter (function Validate.Not_member { field = "watchers"; _ } -> true | _ -> false) ws));
+  (* Whom a question waits on: whatever the task's status (dncsnw0y). *)
+  let done_ = State.get (apply ~actor:t.owner (State.of_tasks [ t ]) (Op.Complete { task = t.id; force = false; reason = None })) t.id in
+  let ws = Validate.warnings ~is_member:(fun h -> not (Handle.equal h bob)) (State.of_tasks [ { done_ with waiting = w [ bob ] } ]) in
+  Alcotest.(check int) "asked on a done task, not a member" 1
+    (List.length (List.filter (function Validate.Not_member { field = "waiting_on"; _ } -> true | _ -> false) ws));
   (* W4: an open leaf without its ancestor's reviewers (a7fbb3f9). *)
   let st = build [ create "p"; create ~parent:"p" "c" ] in
   let st = apply st (Op.Edit { task = id "p"; patch = { Op.empty_patch with reviewers = Some (Handle.Set.singleton bob) } }) in
@@ -1671,9 +1676,6 @@ let test_questions () =
   check "not by anyone else" "error: only the asker, those it waits on, or the task's owner can close its question"
     (after ~author:bob ~resolves:true Message "SQLite.");
   check "nothing to close" "error: there is no open question to close" (after ~t:task ~resolves:true Note "x");
-  (* A closed task's question is no longer open. *)
-  check "closed task" "bob asked agent-1; turn agent-1"
-    (Question.waiting_after ~answerers ~key:(test_key 1) ~closed:true asked (entry ~author:bob Question "Why?"));
   (* The asker hears when the turn comes back (replied: still open), and
      when someone else closes it (closed, with the choice picked); not of
      its own moves. *)

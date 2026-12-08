@@ -353,7 +353,7 @@ Four of these rules are on the fields of a task's closed state: I1's last senten
 These conditions are allowed but reported as **warnings**:
 - **W1** — `owner`, a watcher, or `created_by` names a principal unknown to this server. This can happen when the store is imported.
 - **W2** — A `done` leaf has a prerequisite that is not satisfied and not listed in `forced_over`. This can happen after a prerequisite is reopened (§4, O8).
-- **W3** — The owner, a watcher, a reviewer, or someone a question waits on, of a task that is not terminal, is not a member of the project. This can happen through a push, or when the store is imported.
+- **W3** — The owner, a watcher or a reviewer of a task that is not terminal, or someone a question waits on (whatever its task's status), is not a member of the project. This can happen through a push, or when the store is imported.
 - **W4** — An open leaf lacks a reviewer of one of its ancestors (other than its own owner): its completion, and so its ancestor's, escapes that reviewer. This can happen after a move, or for subtasks created before they took their parent's reviewers.
 - **W5** — A task not effectively done, without reviewers and never submitted (`round` 0), carries `host.pr`, the merge gate of its work as it was when done (§9.2; since 80f2dfbq's B6, the one export key a host writes, the others inert): every operation that leaves done drops it, and a push may not, so it comes from a road not foreseen (or from before 22he4gt9). Its pull request's merge would close the task. The warning says how to remove it.
 
@@ -512,9 +512,13 @@ the store.
     asker gets `closed`; those it waited on no longer find it in their
     waiting lists, without a notice: "a question you had not answered was
     closed" is noise more often than news. A question may still be asked
-    on a done task, and is open until answered. A reopen clears a question
-    asked before the task was closed (kept by stores from before), not one
-    asked since; one asked in the close's own second counts as before.
+    on a done or cancelled task, and is open until closed, as on any: a
+    question is open exactly when the task's `waiting` is there, whatever
+    its status (dncsnw0y). It is in the waiting list of whoever has the
+    turn, replies pass the turn, and no second one is asked. A reopen
+    clears a question asked before the task was closed (kept by stores from
+    before), not one asked since; one asked in the close's own second
+    counts as before.
 
   The asker gets `closed` when someone else closes it. The rights (§4,
   qcx8sb59) leave this as it is, for agents too.
@@ -1202,7 +1206,7 @@ page, served from the same origin (*Web UI* below):
 | `PUT /api/v1/projects/{p}/members/{h}` | admin | `{role, reassign_to?}` | Member |
 | `DELETE /api/v1/projects/{p}/members/{h}[?reassign_to=K]` | admin | | `{}` |
 | **Tasks** | | | |
-| `GET /api/v1/projects/{p}/tasks` | viewer | query: `under`, `owner`, `status` (effective), `label`, `readiness` (`ready`, `blocked` or `broken`; another value is a `400`), `leaf` (`true`/`false`), `prefix` (id prefix), `waiting_on` (a handle: tasks not terminal whose open question it has the turn in) | `[Task]`, sorted by priority then id |
+| `GET /api/v1/projects/{p}/tasks` | viewer | query: `under`, `owner`, `status` (effective), `label`, `readiness` (`ready`, `blocked` or `broken`; another value is a `400`), `leaf` (`true`/`false`), `prefix` (id prefix), `waiting_on` (a handle: tasks whose open question it has the turn in, whatever their status, and those whose review it owes) | `[Task]`, sorted by priority then id |
 | `POST /api/v1/projects/{p}/tasks` | member | O1 fields: `title`, `description`, optional `owner`, `parent`, `depends_on`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers`, `fields` | write result |
 | `GET /api/v1/projects/{p}/tasks/{id}` | viewer | | Task |
 | `PATCH /api/v1/projects/{p}/tasks/{id}` | member | O2 patch: any of `title`, `description`, `priority`, `labels`, `due`, `links`, `acceptance`, `watchers` (replace; `null` clears `due`/`acceptance`), `fields` (merge; a `null` value removes the key), `reviewers` (a project admin's only, else `403`) | write result |
@@ -3207,10 +3211,15 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     the task or on a task above it is told, as any notification; else an
     earlier run's session that owns it (a task of its own, open, at or
     above it, with a session recorded) is resumed with it. Only otherwise
-    does the agent owe the answer itself: the task not its own, open, not
-    one it reviews (that review covers it; before the round is pushed, an
-    answer visit may come first), its question waiting on the agent, and
-    no recorded session of its own above it.
+    does the agent owe the answer itself: the task not its own (done or
+    cancelled too, §5.1), not one it reviews (that review covers it; before
+    the round is pushed, an answer visit may come first), its question
+    waiting on the agent, and no recorded session of its own above it.
+  - **On its own done task,** nothing starts: a question put to the agent
+    there waits until someone closes it, and the reply to one it asked
+    there resumes no session, unless a task of its own above it is open
+    with a session recorded. The `ask` tool says so when the task is done.
+    A turn still running there is told, and gets its permissions' answers.
   - **An answer session**, on such a notification or from the host's
     follow loop (which also catches a question that outlived a review):
     told the task, who asked, and the question, quoted as data and not as
@@ -3510,7 +3519,7 @@ Which era a transport serves:
   |---|---|---|
   | `context` | `task?` | the context bundle (§5.3) as markdown, artifacts inlined |
   | `post` | `kind` (note, decision, message, handoff), `body`, `task?` | appends an entry |
-  | `ask` | `body`, `choices?`, `mention?`, `task?` | posts a `question` (§5.1); the result names whom it waits on and tells the agent to end its turn: it is resumed on `replied` (still open) and `closed` (decided), and closes the question itself with `resolve` once settled |
+  | `ask` | `body`, `choices?`, `mention?`, `task?` | posts a `question` (§5.1); the result names whom it waits on and tells the agent to end its turn: it is resumed on `replied` (still open) and `closed` (decided), and closes the question itself with `resolve` once settled. On a done or cancelled task the result says that the agent may not be resumed (§10.4, Questions on others' tasks), and to ask on an open task if it needs the reply |
   | `resolve` | `body`, `task?` | closes the task's open question (§5.1) with a `decision` saying what was settled |
   | `create_subtask` | `title`, `description`, `acceptance?`, `depends_on?`, `parent?` | creates a task owned by the caller |
   | `claim` | `task?` | takes the task and starts it (O5b claim: it becomes the caller's, in progress), in the toolset's scope; a task with subtasks, which has no status of its own, is taken (O6) instead, the answer saying to claim a subtask |

@@ -1087,11 +1087,17 @@ let test_new_task () =
   settle h;
   Alcotest.(check int) "root form" 1 (count (html h) "At the root of demo")
 
+(* Done, as a parent by its subtasks. *)
+let ended_obj id =
+  match sample_obj id with
+  | `Assoc l -> `Assoc (List.map (function "effective_status", _ -> ("effective_status", `String "done") | x -> x) l)
+  | j -> j
+
 (* An open question with choices, waiting on ilias: its choices are buttons
-   that post the answer. *)
-let test_answer_box () =
+   that post the answer. On a done task too (dncsnw0y: [ended]). *)
+let test_answer_box ?(ended = false) () =
   let task =
-    match sample_obj "aaaa0001" with
+    match if ended then ended_obj "aaaa0001" else sample_obj "aaaa0001" with
     | `Assoc l ->
         `Assoc
           (l
@@ -1372,6 +1378,8 @@ let test_waiting () =
   (* The badge, as the tree and the task page show it. *)
   let v = V1.Task_view.of_json waiting_task in
   Alcotest.(check int) "badge" 1 (count (Vdom.to_html (Common.waiting_badge v)) ">waiting on ilias<");
+  Alcotest.(check int) "on a done task too (dncsnw0y)" 1
+    (count (Vdom.to_html (Common.waiting_badge { v with effective_status = Eff.Done })) ">waiting on ilias<");
   (* Both projects answer with the same task here: two entries. *)
   send h (App.Route_changed Route.Waiting);
   settle h;
@@ -2280,7 +2288,7 @@ let () =
           Alcotest.test_case "principals" `Quick test_principals;
           Alcotest.test_case "profiles tab" `Quick test_profiles_tab;
           Alcotest.test_case "members and projects" `Quick test_members;
-          Alcotest.test_case "answer box" `Quick test_answer_box;
+          Alcotest.test_case "answer box" `Quick (test_answer_box ?ended:None); Alcotest.test_case "answer box, on a done task (dncsnw0y)" `Quick (test_answer_box ~ended:true);
           Alcotest.test_case "post and close" `Quick test_post_and_close;
           Alcotest.test_case "actions" `Quick test_task_actions;
           Alcotest.test_case "edit" `Quick test_task_edit;

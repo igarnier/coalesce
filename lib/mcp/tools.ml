@@ -450,11 +450,19 @@ let surface ?limits cfg : Tool.t list Operations.offer Operations.t =
           | Some w -> String.concat ", " (List.map Handle.to_string (Handle.Set.elements w.on))
           | None -> "?"
         in
-        (ok_program
-             "Asked on %s; it waits on %s. End your turn now: you will be resumed with each reply (\"replied\": still \
-              open, nothing decided yet) and when it is closed (\"closed\": decided). Once you have what you need \
-              from replies, close the question with resolve."
-             (id t) on))
+        (* A done task's agent is resumed for nothing (SPEC §10.4): not
+           promised. *)
+        if Eff.is_terminal v.effective_status then
+          ok_program
+            "Asked on %s; it waits on %s. The task is %s: you may not be resumed with the reply. If you need it to go \
+             on, close this question with resolve and ask on an open task."
+            (id t) on (Eff.to_string v.effective_status)
+        else
+          ok_program
+            "Asked on %s; it waits on %s. End your turn now: you will be resumed with each reply (\"replied\": still \
+             open, nothing decided yet) and when it is closed (\"closed\": decided). Once you have what you need \
+             from replies, close the question with resolve."
+            (id t) on)
   in
   let resolve_tool =
     tool "resolve" ~access:(Writes (target_arg cfg "task"))

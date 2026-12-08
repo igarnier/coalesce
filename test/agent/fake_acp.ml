@@ -559,10 +559,11 @@ let () =
                 work ();
                 log "lingered"
             | None -> (
-                (* FAKE_ACP_THEN=post|permission: after complete, once the
+                (* FAKE_ACP_THEN=post|permission|command: after complete, once the
                    file FAKE_ACP_THEN_WHEN exists, a note posted, or a
                    permission asked for a coalesce tool (q54awap0: made with
-                   no host attached). *)
+                   no host attached), or for a command, which a person is
+                   asked (dncsnw0y). *)
                 match (Sys.getenv_opt "FAKE_ACP_THEN", Sys.getenv_opt "FAKE_ACP_THEN_WHEN") with
                 | Some what, Some file ->
                     log "lingering";
@@ -573,6 +574,7 @@ let () =
                     done;
                     log "then %s" what;
                     if what = "post" then tool sid "post" (`Assoc [ ("kind", `String "note"); ("body", `String "Painted twice.") ])
+                    else if what = "command" then log "late command %s" (request_permission sid "git push origin main")
                     else
                       let name = Option.value (Hashtbl.find_opt server_names sid) ~default:"coalesce" in
                       log "late permission %s" (request_permission ~kind:"other" ~cut:false sid ("mcp__" ^ name ^ "__post"))

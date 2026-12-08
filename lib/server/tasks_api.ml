@@ -110,11 +110,10 @@ let list_tasks (req : request) (snap : Store.snapshot) =
     && (match readiness with Some r -> State.readiness st id = Some r | None -> true)
     && (match waiting_on with
        | Some h -> (
-           (* Open questions only: a closed task waits on nobody. *)
-           (not (Eff.is_terminal (State.eff st id)))
-           && ((match t.waiting with Some w -> Handle.Set.mem h (Task.waiting_for w) | None -> false)
-              (* A review owed (SPEC §3.2). *)
-              || Handle.Set.mem h (Task.awaiting_review t)))
+           (* An open question, whatever the task's status (Question). *)
+           (match t.waiting with Some w -> Handle.Set.mem h (Task.waiting_for w) | None -> false)
+           (* A review owed (SPEC §3.2): in review only. *)
+           || Handle.Set.mem h (Task.awaiting_review t))
        | None -> true)
     && (match query req "leaf" with Some b -> string_of_bool (State.is_leaf st id) = b | None -> true)
     && match query req "prefix" with Some p -> Id.has_prefix ~prefix:p id | None -> true

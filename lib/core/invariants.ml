@@ -308,11 +308,12 @@ let warnings ?(known_principal = fun _ -> true) ?(is_member = fun _ -> true) st 
       Handle.Set.iter (check_principal "watchers") t.watchers;
       Option.iter (fun (w : Task.waiting) -> Handle.Set.iter (check_principal "waiting_on") w.on) t.waiting;
       let check_member field h = if known_principal h && not (is_member h) then w (Not_member { task = id; field; handle = h }) in
+      (* A question is open whatever the task's status (Question). *)
+      Option.iter (fun (w : Task.waiting) -> Handle.Set.iter (check_member "waiting_on") w.on) t.waiting;
       if not (Eff.is_terminal (State.eff st id)) then begin
         check_member "owner" t.owner;
         Handle.Set.iter (check_member "watchers") t.watchers;
-        Handle.Set.iter (check_member "reviewers") t.reviewers;
-        Option.iter (fun (w : Task.waiting) -> Handle.Set.iter (check_member "waiting_on") w.on) t.waiting
+        Handle.Set.iter (check_member "reviewers") t.reviewers
       end)
     (State.tasks st);
   (* W2: done leaves with an unsatisfied, non-forced prerequisite. Driven by

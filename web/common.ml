@@ -66,10 +66,10 @@ let status_badge (s : Eff.t) =
   Dom.txt_span ~a:[ Dom.class_ ("badge status-" ^ s) ] (String.map (function '_' -> ' ' | c -> c) s)
 
 (** "waiting on ilias": whose turn it is in the task's open question (SPEC
-    §5.1), unless the task is closed. *)
+    §5.1), whatever the task's status. *)
 let waiting_badge (v : V1.Task_view.t) =
   match v.task.waiting with
-  | Some w when not (Eff.is_terminal v.effective_status) ->
+  | Some w ->
       Dom.txt_span
         ~a:[ Dom.class_ "badge waiting"; Dom.attr "title" ("Question by " ^ Handle.to_string w.by) ]
         ("waiting on " ^ String.concat ", " (List.map Handle.to_string (Handle.Set.elements (Task.waiting_for w))))

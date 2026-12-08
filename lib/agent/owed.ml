@@ -12,8 +12,10 @@ type lookup = Id.t -> Task_view.t option
 let open_ (v : Task_view.t) = not (Eff.is_terminal v.effective_status)
 let mine ~me (v : Task_view.t) = Handle.equal v.task.owner me
 
+(* Whatever the task's status (Question): one asked on a done task waits for
+   its answer. *)
 let asked ~me (v : Task_view.t) =
-  open_ v && match v.task.waiting with Some w -> Handle.Set.mem me (Task.waiting_for w) | None -> false
+  match v.task.waiting with Some w -> Handle.Set.mem me (Task.waiting_for w) | None -> false
 
 let awaiting_verdict ~me (v : Task_view.t) = (not (mine ~me v)) && Handle.Set.mem me (Task.awaiting_review v.task)
 

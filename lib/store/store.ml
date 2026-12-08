@@ -969,9 +969,8 @@ let apply t ~(ctx : Op.ctx) ?if_match ?say op =
                   let target = Entry.Task subject in
                   let key, path = fresh_key t.git t.rs snap target entry in
                   let task = State.get state subject in
-                  let closed = Eff.is_terminal (State.eff state subject) in
                   let state, writes =
-                    match Question.waiting_after ~answerers:(answerers_of t) ~key ~closed task entry with
+                    match Question.waiting_after ~answerers:(answerers_of t) ~key task entry with
                     | Ok w when not (Task.equal_waiting w task.waiting) ->
                         let task = { task with waiting = w } in
                         ( State.add state task,
@@ -1038,8 +1037,7 @@ let post ?(choices = []) ?(resolves = false) ?(via_host = false) t ~actor ~now t
         | Entry.Project -> Ok None
         | Entry.Task id -> (
             let task = State.get snap.state id in
-            let closed = Eff.is_terminal (State.eff snap.state id) in
-            match Question.waiting_after ~answerers:(answerers_of t) ~key ~closed task entry with
+            match Question.waiting_after ~answerers:(answerers_of t) ~key task entry with
             | Error (`Bad e) -> Error (Bad_request e)
             | Error (`Question_open by) -> Error (Question_open by)
             (* A question waits only on principals who can answer it:

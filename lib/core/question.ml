@@ -32,8 +32,8 @@ let ask ~answerers ~key t (e : Entry.t) =
   if Handle.Set.is_empty on then Error (`Bad "a question needs someone to answer it: mention them (@handle)")
   else Ok (Some { Task.on; by = e.author; since = e.at; entry = key; turn = On; choices = e.choices })
 
-(** The task's [waiting] state after [e] is posted on it ([closed]: the task
-    is done or cancelled, which closes its question).
+(** The task's [waiting] state after [e] is posted on it, whatever its
+    status.
 
     - No open question: a [question] opens one, waiting on {!addressees}.
     - An open question:
@@ -46,15 +46,13 @@ let ask ~answerers ~key t (e : Entry.t) =
       - a [message] by the asker passes the turn back to them;
       - a [question] by anyone else is refused: one question at a time;
       - anything else leaves it as it is. *)
-let waiting_after ~answerers ~key ?(closed = false) (t : Task.t) (e : Entry.t) :
+let waiting_after ~answerers ~key (t : Task.t) (e : Entry.t) :
     (Task.waiting option, [ `Bad of string | `Question_open of Handle.t ]) result =
-  let current = if closed then None else t.waiting in
-  match current with
+  match t.waiting with
   | None ->
       if e.resolves then Error (`Bad "there is no open question to close")
       else if e.kind = Entry.Question then ask ~answerers ~key t e
-      else (* A closed task's stale question stays as it was. *)
-        Ok t.waiting
+      else Ok None
   | Some w ->
       let asker = Handle.equal e.author w.by and asked = Handle.Set.mem e.author w.on in
       if e.resolves then
