@@ -305,7 +305,7 @@ let say_appeared t ~on ~whose ?refused p =
       match refused with
       | Some why when Problem_kind.urgent k ->
           post t (Entry.Task on) Entry.Note
-            (Printf.sprintf "**Sandbox problem** (`%s`): %s. Only a recreate fixes it, and no sandbox is created now (%s)." p.pkey message why)
+            (Printf.sprintf "**Sandbox problem** (`%s`): %s. The host recreates a sandbox for this, and none is created now (%s)." p.pkey message why)
       | Some _ | None -> ())
   | Note_only -> post t (Entry.Task on) Entry.Note (Printf.sprintf "**Sandbox:** %s (`%s`)" message p.pkey)
 
@@ -332,7 +332,7 @@ let with_not_seeded t ~standing (r : record) =
   | None -> r
   | Some s ->
       let key = Problem_kind.to_string Not_seeded in
-      let add message = { r with problems = { pkey = key; pkind = Not_seeded; message } :: r.problems } in
+      let add message = { r with problems = { pkey = key; pkind = Not_seeded; message; count = None } :: r.problems } in
       let root = Id.to_string s.task in
       let whose =
         match s.purpose with
@@ -346,13 +346,36 @@ let with_not_seeded t ~standing (r : record) =
       | Held _ | Not_known -> if standing key then add "" else r
       | Handed_out -> r
 
+(* [proxy-dns] is said from this count on (mrkr3h4j), a little over four
+   minutes after the first failed lookup: control looks again 10 s after
+   that one and raises it (count 1), then adds one at each failed lookup,
+   one a minute. Most are over before, as when a laptop wakes or changes
+   network. By the count, not its [since]: a machine asleep is not looking,
+   and an old [since] would have it said as it wakes. Control counts for
+   each sandbox: one made meanwhile waits from its own first. *)
+let dns_said_from = 5
+
+(* [r] without the problems that have not lasted long enough to be said.
+   [standing]: said already and not cleared, so it stays, whatever its count
+   (control restarted counts from 1). Control sends no event as a count
+   grows: only the timer's passes see it, never events alone. *)
+let without_early ~standing (r : record) =
+  let early p =
+    match (p.pkind, p.count) with
+    | Problem_kind.Proxy_dns, Some n -> n < dns_said_from && not (standing p.pkey)
+    | _ -> false
+  in
+  { r with problems = List.filter (fun p -> not (early p)) r.problems }
+
 (* What changed in [r]'s problems since they were last reported on [v],
    the work sandbox's carrier (the invariant in sandbox.mli, fzjz78pg):
    said on it. Returns the keys tracked now, for write_problems; writes
    nothing else. *)
 let report_problems t ?refused (v : Task_view.t) (r : record) =
   let reported = List.filter (fun k -> not (is_reassigned_key k)) (told_problems v) in
-  let r = with_not_seeded t ~standing:(fun k -> List.mem k reported) r in
+  let standing k = List.mem k reported in
+  (* Before the bound below: an early one takes no other's place. *)
+  let r = with_not_seeded t ~standing (without_early ~standing r) in
   (* Those tracked: at most the told set's bound for them, less one for
      the host's own (say_root_reassigned's, one a task), the blocking ones first;
      only keys a told mark can hold (bounded text: Hosted.Told.problem).
@@ -752,10 +775,16 @@ let execute t idx = function
                "**Sandbox recreated** (egress): its egress is `%s`, not an allow-list, which this host does not accept (made before, or under other settings). Recreated on its volumes, with an allow-list required. The agent's process is a new one: its sessions are resumed as far as the agent can reload them, and a turn in progress is lost."
                (Control_plane.Egress.to_string r.egress))
       | Problem k ->
+          (* Control's message on a CA tells a person to stop and resume it. *)
+          let what =
+            match k with
+            | Ca_replaced -> "the control plane's CA was replaced since it started, so its agent's calls to the model failed. A recreate fixes it"
+            | Token_lost | Policy_invalid | Log_unbounded -> problem_message r k ^ ". Only a recreate fixes it"
+          in
           note t task
             (Printf.sprintf
-               "**Sandbox recreated** (`%s`): %s. Only a recreate fixes it: recreated on its volumes. The agent's process is a new one: its sessions are resumed as far as the agent can reload them, and a turn in progress is over."
-               (kind_name k) (problem_message r k)));
+               "**Sandbox recreated** (`%s`): %s: recreated on its volumes. The agent's process is a new one: its sessions are resumed as far as the agent can reload them, and a turn in progress is over."
+               (kind_name k) what));
       (* On its volumes, a visit's too (w22czbnj): [remove] destroys a
          visit's, which is for a visit that is over, not one recreated. *)
       (* Made again only once deleted: a create while the stopped one is
@@ -1370,10 +1399,10 @@ let acted actions =
    worst a problem said again, never one said no more). Clearing is not
    said: a visit ends with its round. *)
 let report_visit t ?refused (kind : [ `Review | `Answer ]) (v : Task_view.t) (r : record) =
-  let r = with_not_seeded t ~standing:(fun _ -> false) r in
   let max = Hosted.Told.problems_max in
   let key = (v.task.id, v.task.round) in
   let said = Option.value (Hashtbl.find_opt t.visit_said key) ~default:[] in
+  let r = with_not_seeded t ~standing:(fun _ -> false) (without_early ~standing:(fun k -> List.mem k said) r) in
   let tracked = List.filteri (fun i _ -> i < max) r.problems in
   let current = List.map (fun p -> p.pkey) tracked in
   let appeared = List.filter (fun p -> not (List.mem p.pkey said)) tracked in

@@ -11,13 +11,15 @@ open V1
 (* ---------- Records ---------- *)
 
 (* A problem's kind (rgt4g15b): those abscind's control raises (its
-   control.ml at 5fb469f: raise_problem), and any other, kept by name. *)
+   control.ml at c31bdfa: raise_problem), and any other, kept by name. *)
 module Problem_kind = struct
   type t =
     | Egress_refused
     | Egress_refused_more
     | Proxy_down
+    | Proxy_dns
     | Proxy_token_lost
+    | Ca_replaced
     | Egress_policy_invalid
     | Egress_policy_unread
     | Egress_policy_stale
@@ -31,7 +33,9 @@ module Problem_kind = struct
     | "egress-refused" -> Egress_refused
     | "egress-refused-more" -> Egress_refused_more
     | "proxy-down" -> Proxy_down
+    | "proxy-dns" -> Proxy_dns
     | "proxy-token-lost" -> Proxy_token_lost
+    | "ca-replaced" -> Ca_replaced
     | "egress-policy-invalid" -> Egress_policy_invalid
     | "egress-policy-unread" -> Egress_policy_unread
     | "egress-policy-stale" -> Egress_policy_stale
@@ -45,7 +49,9 @@ module Problem_kind = struct
     | Egress_refused -> "egress-refused"
     | Egress_refused_more -> "egress-refused-more"
     | Proxy_down -> "proxy-down"
+    | Proxy_dns -> "proxy-dns"
     | Proxy_token_lost -> "proxy-token-lost"
+    | Ca_replaced -> "ca-replaced"
     | Egress_policy_invalid -> "egress-policy-invalid"
     | Egress_policy_unread -> "egress-policy-unread"
     | Egress_policy_stale -> "egress-policy-stale"
@@ -58,27 +64,30 @@ module Problem_kind = struct
   (* A problem's key is its kind, then ":" and its subject, if any. *)
   let of_key k = of_string (match String.index_opt k ':' with Some i -> String.sub k 0 i | None -> k)
 
-  type recreatable = Token_lost | Policy_invalid | Log_unbounded
+  type recreatable = Token_lost | Ca_replaced | Policy_invalid | Log_unbounded
 
-  let of_recreatable = function
+  let of_recreatable : recreatable -> t = function
     | Token_lost -> Proxy_token_lost
+    | Ca_replaced -> Ca_replaced
     | Policy_invalid -> Egress_policy_invalid
     | Log_unbounded -> Log_unbounded
 
-  let urgent = function Token_lost | Policy_invalid -> true | Log_unbounded -> false
+  let urgent : recreatable -> bool = function Token_lost | Ca_replaced | Policy_invalid -> true | Log_unbounded -> false
 
   type handling = Needs_person | Recreate of recreatable | Note_only
 
   (* Every kind named: a new one is classified here, once (w22czbnj).
      Needs a person: the agent's traffic, or its model, refused as a whole
      until someone acts. Recreated: refused as a whole until recreated
-     (a lost token, a policy entry control's files cannot make), or an
-     unbounded log, which a recreate bounds. Notes: a host refused, a
+     (a lost token, a policy entry control's files cannot make), its model
+     out of reach until then (a CA replaced), or an unbounded log, which a
+     recreate bounds. Notes: a host refused, a
      stale policy (raised on every sandbox at once, most unaffected; it
      heals by itself), a kind not known yet. *)
-  let handling = function
-    | Proxy_down | Egress_policy_unread | Model_credential_rejected | Model_quota | Not_seeded -> Needs_person
+  let handling : t -> handling = function
+    | Proxy_down | Proxy_dns | Egress_policy_unread | Model_credential_rejected | Model_quota | Not_seeded -> Needs_person
     | Proxy_token_lost -> Recreate Token_lost
+    | Ca_replaced -> Recreate Ca_replaced
     | Egress_policy_invalid -> Recreate Policy_invalid
     | Log_unbounded -> Recreate Log_unbounded
     | Egress_refused | Egress_refused_more | Egress_policy_stale | Unknown _ -> Note_only
@@ -86,13 +95,18 @@ end
 
 (** What went wrong for a sandbox (abscind's [problems]): [key] is its
     kind and subject, stable while it lasts; [message] is for a person.
-    [kind] is an open set (abscind's, as of its main 97ebf86):
+    [kind] is an open set (abscind's, as of its main c31bdfa):
     - "egress-refused", "egress-refused-more": a host the agent tried,
       refused (the allow-list);
     - "proxy-down": the egress proxy is not running;
+    - "proxy-dns": it runs but cannot resolve names, so the sandbox can
+      probably reach no host; cleared by the first lookup that succeeds;
     - "proxy-token-lost": control's copy of the sandbox's proxy token is
       empty after a crash; the proxy refuses all its traffic until the
       sandbox is recreated;
+    - "ca-replaced": abscind's CA was replaced since the sandbox started:
+      the agent does not trust the proxy for the model API, until it is
+      stopped and resumed, or recreated;
     - "egress-policy-invalid": control's files for the sandbox make no
       valid policy entry; denied everything until it is recreated;
     - "egress-policy-unread": the proxy could not read the entry (an
@@ -105,7 +119,7 @@ end
       recreating it bounds it, with no hurry;
     - "model-credential-rejected", "model-quota": the model API's;
     - … any other, carried as its text. *)
-type problem = { pkey : string; pkind : Problem_kind.t; message : string }
+type problem = { pkey : string; pkind : Problem_kind.t; message : string; count : int option }
 
 (* A sandbox's state (rgt4g15b), as abscind's control reports it (its
    control.ml at 764a499, experiments-01): creating (Podman's created,
@@ -203,7 +217,7 @@ let record_of_json (j : Yojson.Safe.t) =
                 (fun p ->
                   match (member "key" p, member "kind" p, member "message" p) with
                   | `String k, `String kind, m ->
-                      Some { pkey = k; pkind = Problem_kind.of_string kind; message = (match m with `String s -> s | _ -> "") }
+                      Some { pkey = k; pkind = Problem_kind.of_string kind; message = (match m with `String s -> s | _ -> ""); count = (match member "count" p with `Int n -> Some n | _ -> None) }
                   | _ -> None)
                 l
           | _ -> []);

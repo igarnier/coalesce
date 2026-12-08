@@ -40,13 +40,15 @@ module Egress : sig
 end
 
 (** A problem's kind (rgt4g15b): those abscind's control raises (at
-    5fb469f), and any other ([Unknown], a later kind), kept by name. *)
+    c31bdfa), and any other ([Unknown], a later kind), kept by name. *)
 module Problem_kind : sig
   type t =
     | Egress_refused
     | Egress_refused_more
     | Proxy_down
+    | Proxy_dns
     | Proxy_token_lost
+    | Ca_replaced
     | Egress_policy_invalid
     | Egress_policy_unread
     | Egress_policy_stale
@@ -64,23 +66,23 @@ module Problem_kind : sig
   (** From a problem's key: its kind, then [":"] and its subject, if any. *)
   val of_key : string -> t
 
-  (** The kinds only a recreate of the sandbox fixes (on its volumes),
-      which the host does by itself (w22czbnj): its own type, so that a
+  (** The kinds that the host fixes by itself, recreating the sandbox on
+      its volumes (w22czbnj): its own type, so that a
       recreate for another kind cannot be written. *)
-  type recreatable = Token_lost | Policy_invalid | Log_unbounded
+  type recreatable = Token_lost | Ca_replaced | Policy_invalid | Log_unbounded
 
   val of_recreatable : recreatable -> t
 
-  (** Whether it stops the agent's work ([Token_lost], [Policy_invalid]:
-      recreated at once), or not ([Log_unbounded]: only when idle). *)
+  (** Whether it stops the agent's work ([Token_lost], [Ca_replaced],
+      [Policy_invalid]: recreated at once, also in a turn), or not ([Log_unbounded]: only when idle). *)
   val urgent : recreatable -> bool
 
   (** Who acts on a kind: the one classification, for the problems'
       report and the reconciler's plan alike.
       - [Needs_person]: the agent's work stops until a person acts (the
-        proxy down, a policy the proxy cannot read, the model's credential
+        proxy down, or resolving no names, a policy the proxy cannot read, the model's credential
         or quota): the sponsor is told, and again when it clears;
-      - [Recreate k]: only a recreate fixes it, and the host does it; the
+      - [Recreate k]: a recreate fixes it, and the host does it; the
         sponsor hears only if it comes back within the period;
       - [Note_only]: the rest (a host refused, a stale policy, a kind not
         known yet): notes on the task, as it appears and clears. *)
@@ -90,8 +92,9 @@ module Problem_kind : sig
 end
 
 (** What went wrong for a sandbox (abscind's [problems]): [pkey] is its
-    kind and subject, stable while it lasts; [message] is for a person. *)
-type problem = { pkey : string; pkind : Problem_kind.t; message : string }
+    kind and subject, stable while it lasts; [message] is for a person;
+    [count], how many times control found it since it appeared. *)
+type problem = { pkey : string; pkind : Problem_kind.t; message : string; count : int option }
 
 (** How a sandbox's agent ended: {!Exit_status}. *)
 module Exit_status = Exit_status

@@ -2664,17 +2664,25 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     record's 15, the first of them: its code could not be given for 10
     minutes, so no session can start in it, 53fz0s4n; once said it stands
     until the code is in, a restart or a suspension clearing nothing),
-    `proxy-down`, `egress-policy-unread` (the proxy, from an image older
+    `proxy-down`, `proxy-dns` (the proxy runs but cannot resolve names:
+    this machine is offline, or Podman's DNS does not work; said only once
+    it has lasted some four minutes, by the problem's `count`, 5 or more,
+    and then it stands until control clears it),
+    `egress-policy-unread` (the proxy, from an image older
     than control, cannot read its policy: the image is to be rebuilt),
     `model-credential-rejected`, `model-quota`. A note on the root task,
     and a message on the project log, which reaches the agent's sponsor
     (§6.2). Not a message on the task: from the agent, that would pass
     the turn of an open question back to the sponsor (§5.1). When it
     clears, the same again, saying so.
-  - **Recreated by the host**, since only a recreate fixes it:
+  - **Recreated by the host**, which fixes it:
     `proxy-token-lost` (control's copy of the proxy token lost in a
-    crash) and `egress-policy-invalid` (control's files make no valid
-    policy entry), both stopping the work, so recreated at once; and
+    crash), `ca-replaced` (control's CA replaced since the sandbox
+    started, so that the agent's calls to its model fail) and
+    `egress-policy-invalid` (control's files make no valid
+    policy entry), all stopping the work, so recreated at once, also in a
+    turn, or in one that waits for a permission (its next call to the
+    model would fail); and
     `log-unbounded` (a sandbox made before control bounded its log),
     harmless, so recreated only when the sandbox is idle: no turn running
     and no session open on it. The recreate's note on the task says it,
