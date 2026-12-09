@@ -2022,7 +2022,7 @@ let test_profiles_tab () =
         json 409 {|{"error":{"code":"conflict","message":"the profile is in use by agent-1","details":{"reason":"in_use"}}}|}
     | Api.GET, [ "presence" ], _ ->
         json 200
-          {|[{"handle":"agent-1","online":true,"host":"box","since":"2026-11-22T10:00:00Z","last_seen":"2026-11-22T10:00:00Z","offers":{"image":"localhost/abscind-agent:latest","images":["localhost/abscind-agent:latest","localhost/abscind-coalesce-dev:latest"],"agents":[{"name":"claude","models":[{"id":"default","name":"Default"},{"id":"opus","name":"Opus"},{"id":"claude-sonnet-5-5","name":"Claude Sonnet 5.5"}],"default_model":"default","models_source":"api","injectable":["CLAUDE_CODE_OAUTH_TOKEN"]},{"name":"mock","injectable":[]}]}}]|}
+          {|[{"handle":"agent-1","online":true,"host":"box","since":"2026-11-22T10:00:00Z","last_seen":"2026-11-22T10:00:00Z","offers":{"image":"localhost/abscind-agent-claude:latest","images":["localhost/abscind-agent-claude:latest","localhost/abscind-coalesce-dev:latest"],"agents":[{"name":"claude","models":[{"id":"default","name":"Default"},{"id":"opus","name":"Opus"},{"id":"claude-sonnet-5-5","name":"Claude Sonnet 5.5"}],"default_model":"default","models_source":"api","injectable":["CLAUDE_CODE_OAUTH_TOKEN"]},{"name":"mock","injectable":[]}]}}]|}
     | Api.PATCH, [ "principals"; "agent-1" ], Api.Json (`Assoc [ ("profile", `String p) ]) ->
         json 200 (Printf.sprintf {|{"handle":"agent-1","kind":"agent","display_name":"","sponsor":"ilias","disabled":false,"server_admin":false,"profile":"%s"}|} p)
     | _ -> server r
@@ -2043,7 +2043,7 @@ let test_profiles_tab () =
   (* The control planes' offers (presence): lists, not free text. *)
   let page = html h in
   Alcotest.(check int) "agent kinds offered" 1 (count page ">mock</option>");
-  Alcotest.(check int) "images offered, the default named" 1 (count page "(the control plane's: localhost/abscind-agent:latest)");
+  Alcotest.(check int) "images offered, the default named" 1 (count page "(the control plane's: localhost/abscind-agent-claude:latest)");
   Alcotest.(check int) "the agent's models" 1 (count page ">Claude Sonnet 5.5</option>");
   (* Where a policy is chosen, what it is worth (dcx2smsd). *)
   Alcotest.(check int) "permissions: a courtesy, said" 1 (count page "Permission questions are a courtesy, not a boundary");

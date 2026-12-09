@@ -29,13 +29,15 @@ then every Debian and opam package with its version. Two builds from one
 commit, on one base, print the same.
 
 The base is the exception: it is an input the build records, not one the
-repository fixes. `build.sh` takes whatever `localhost/abscind-agent:latest`
+repository fixes. `build.sh` takes whatever `localhost/abscind-agent-claude:latest`
 is on the machine at build time. Rebuilding on another base gives another
 image, and the label says which.
 
 - **abscind's agent image** (`coalesce.sandbox.base`, also `abscind.base`):
-  the one tagged `localhost/abscind-agent:latest` when `build.sh` ran,
-  recorded by its image id. It brings Debian bookworm, the agent itself
+  the one tagged `localhost/abscind-agent-claude:latest` when `build.sh` ran
+  (abscind's image with Claude: it has one per agent), recorded by its image
+  id. Its label `abscind.agents` must name `claude`, and this image inherits
+  it. It brings Debian bookworm, the agent itself
   (agentd, the adapters, `claude`, in `/opt/agent`), git and the CA
   certificates. What is in it is abscind's to pin. This image adds no agent
   software of its own.
@@ -67,10 +69,18 @@ snapshot is older than 60 days (`MAX_AGE_DAYS`).
 
 Whoever rebuilds the image bumps what has moved:
 
-- **after a new abscind image:** rebuild. `build.sh` warns if the base was
-  built from another Debian snapshot than `APT_SNAPSHOT`. Set
-  `APT_SNAPSHOT` to the base's (its `/etc/apt/sources.list.d/debian.sources`
-  names it), since mixing two archives' states is what to avoid;
+- **after a new abscind image:** rebuild, with `APT_SNAPSHOT` at the time
+  the base's packages were last installed, since mixing two archives' states
+  is what to avoid (`apt` then refuses the build tools, whose `libc6` differs
+  from the base's). abscind upgrades its base from the live archive, so the
+  snapshot named in its `/etc/apt/sources.list.d/debian.sources` may be older
+  than its packages. The time is the last `Start-Date` in the base's
+  `/var/log/apt/history.log`. Take the last snapshot of `debian-security` up
+  to it (`https://snapshot.debian.org/archive/debian-security/?year=…&month=…`):
+  the main archive's is found from the same timestamp. The versions to match
+  are the base's own: abscind records them in `/opt/agent/apt-versions`, as
+  `dpkg-query -W` gives them. `build.sh` warns if the base's sources name another
+  snapshot;
 - **at least every two months, or for a security fix:** a newer
   `APT_SNAPSHOT` (a `YYYYMMDDTHHMMSSZ` timestamp
   snapshot.debian.org has), preferably by rebuilding abscind's image first;

@@ -3,13 +3,23 @@
 # then its Debian and opam packages with their versions. Two builds from
 # one commit must print the same (diff them). Warns when its Debian
 # snapshot is older than MAX_AGE_DAYS (default 60): no security update
-# reaches the image until the snapshot is bumped.
+# reaches the image until the snapshot is bumped. Stops if a control plane
+# given (CONTROL, below) speaks another interface than the image.
 set -eu
 image=${1:-localhost/abscind-coalesce-dev:latest}
 label() { podman image inspect --format "{{index .Config.Labels \"$1\"}}" "$image"; }
-for l in coalesce.sandbox.base coalesce.sandbox.apt-snapshot coalesce.sandbox.opam-repository coalesce.sandbox.lock abscind.protocol; do
+for l in coalesce.sandbox.base coalesce.sandbox.apt-snapshot coalesce.sandbox.opam-repository coalesce.sandbox.lock abscind.protocol abscind.agents; do
   echo "label $l=$(label "$l")"
 done
+# With CONTROL (a control plane's URL) and CONTROL_TOKEN_FILE: its interface
+# against this image's, which must be equal for it to take the image.
+if [ -n "${CONTROL:-}" ]; then
+  # The header on stdin: never in curl's arguments, which any user can read.
+  theirs=$(printf 'authorization: Bearer %s\n' "$(cat "${CONTROL_TOKEN_FILE:?CONTROL_TOKEN_FILE is needed with CONTROL}")" | curl -sf -H @- "$CONTROL/v1/info" | jq -r '.protocol // "none"') \
+    || { echo "control plane at $CONTROL: no answer" >&2; exit 1; }
+  echo "control $CONTROL protocol=$theirs"
+  [ "$theirs" = "$(label abscind.protocol)" ] || { echo "the control plane speaks $theirs, this image $(label abscind.protocol): it would be refused" >&2; exit 1; }
+fi
 snapshot=$(label coalesce.sandbox.apt-snapshot)
 case $snapshot in
   [0-9]*T*Z)

@@ -12,17 +12,25 @@
 set -eu
 cd "$(dirname "$0")/../.."
 
-# Debian's archive at this date (snapshot.debian.org); the base's own, as
-# its sources record it, when last bumped.
-APT_SNAPSHOT=20261104T212339Z
+# Debian's archive at this date (snapshot.debian.org): when the base's
+# packages were last installed, when last bumped (README.md says how to
+# find it).
+APT_SNAPSHOT=20261208T200320Z
 # opam-repository at this commit, and its GitHub tarball's sha256.
 OPAM_REPO_COMMIT=d7820b76e9e4359f87fecaf673192ee4da296b54
 OPAM_REPO_SHA256=75e03fbf4213bb5b7c348bf5142525249d6119481aae34e38bead7b669eff58a
 
 tag=${TAG:-localhost/abscind-coalesce-dev:latest}
-base=$(podman image inspect --format '{{.Id}}' localhost/abscind-agent:latest)
+# abscind's image with Claude (one image per agent since its yp755r7g).
+from=localhost/abscind-agent-claude:latest
+base=$(podman image inspect --format '{{.Id}}' "$from")
 protocol=$(podman image inspect --format '{{index .Config.Labels "abscind.protocol"}}' "$base" 2>/dev/null || true)
-echo "base: localhost/abscind-agent:latest = $base (protocol ${protocol:-none})"
+agents=$(podman image inspect --format '{{index .Config.Labels "abscind.agents"}}' "$base" 2>/dev/null || true)
+echo "base: $from = $base (protocol ${protocol:-none}, agents ${agents:-none})"
+case ",$agents," in
+  *,claude,*) ;;
+  *) echo "$from has no claude (abscind.agents: ${agents:-none}): control would refuse a sandbox of this image for it" >&2; exit 1 ;;
+esac
 if [ -z "$protocol" ] || [ "$protocol" = "<no value>" ]; then
   echo "warning: abscind's image has no abscind.protocol label: a control plane with version checks will refuse this image; rebuild abscind's image first" >&2
 fi

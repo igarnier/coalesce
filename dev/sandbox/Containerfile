@@ -11,7 +11,7 @@
 # cat (import/export); ca-certificates. Never set HTTPS_PROXY, https_proxy
 # or NODE_EXTRA_CA_CERTS here: control sets them per sandbox.
 
-ARG BASE=localhost/abscind-agent:latest
+ARG BASE=localhost/abscind-agent-claude:latest
 FROM ${BASE}
 # Every input, pinned by build.sh (3abqfb18), and recorded as labels.
 ARG BASE
