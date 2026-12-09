@@ -79,8 +79,8 @@ Whoever rebuilds the image bumps what has moved:
   to it (`https://snapshot.debian.org/archive/debian-security/?year=…&month=…`):
   the main archive's is found from the same timestamp. The versions to match
   are the base's own: abscind records them in `/opt/agent/apt-versions`, as
-  `dpkg-query -W` gives them. `build.sh` warns if the base's sources name another
-  snapshot;
+  `dpkg-query -W` gives them. The build's last step checks that it changed
+  none of them, and fails naming those it did;
 - **at least every two months, or for a security fix:** a newer
   `APT_SNAPSHOT` (a `YYYYMMDDTHHMMSSZ` timestamp
   snapshot.debian.org has), preferably by rebuilding abscind's image first;

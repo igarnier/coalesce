@@ -76,5 +76,22 @@ ENV PATH=/opt/opam/default/bin:$PATH \
     CAML_LD_LIBRARY_PATH=/opt/opam/default/lib/stublibs:/opt/opam/default/lib/ocaml/stublibs:/opt/opam/default/lib/ocaml \
     OCAML_TOPLEVEL_PATH=/opt/opam/default/lib/toplevel
 
+# No package of the base changed (coalesce-81's point on bbd23b7): Debian's
+# archive at APT_SNAPSHOT mixed with the base's packages, older or newer,
+# would be two archives' states in one image. Against abscind's record of
+# the base (/opt/agent/apt-versions); a base without it is said, unchecked.
+RUN if [ -r /opt/agent/apt-versions ]; then \
+      dpkg-query -W -f '${Package}=${Version}\n' | sort > /tmp/now \
+   && changed=$(sort /opt/agent/apt-versions | comm -23 - /tmp/now) && rm /tmp/now \
+   && if [ -n "$changed" ]; then \
+        echo "packages of the base changed or removed by this build (as the base had them):" >&2; \
+        echo "$changed" >&2; \
+        echo "set APT_SNAPSHOT in dev/sandbox/build.sh to the base's (dev/sandbox/README.md)" >&2; \
+        exit 1; \
+      fi; \
+    else \
+      echo "warning: the base has no /opt/agent/apt-versions: its packages are not checked" >&2; \
+    fi
+
 # Back to the base image's user; its entrypoint and command are inherited.
 USER agent

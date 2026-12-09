@@ -14,9 +14,12 @@ done
 # With CONTROL (a control plane's URL) and CONTROL_TOKEN_FILE: its interface
 # against this image's, which must be equal for it to take the image.
 if [ -n "${CONTROL:-}" ]; then
+  [ -r "${CONTROL_TOKEN_FILE:?CONTROL_TOKEN_FILE is needed with CONTROL}" ] || { echo "cannot read $CONTROL_TOKEN_FILE" >&2; exit 1; }
+  token=$(cat "$CONTROL_TOKEN_FILE")
   # The header on stdin: never in curl's arguments, which any user can read.
-  theirs=$(printf 'authorization: Bearer %s\n' "$(cat "${CONTROL_TOKEN_FILE:?CONTROL_TOKEN_FILE is needed with CONTROL}")" | curl -sf -H @- "$CONTROL/v1/info" | jq -r '.protocol // "none"') \
-    || { echo "control plane at $CONTROL: no answer" >&2; exit 1; }
+  info=$(printf 'authorization: Bearer %s\n' "$token" | curl -sf -H @- "$CONTROL/v1/info") \
+    || { echo "control plane at $CONTROL: no answer, or refused" >&2; exit 1; }
+  theirs=$(printf '%s' "$info" | jq -r '.protocol // "none"')
   echo "control $CONTROL protocol=$theirs"
   [ "$theirs" = "$(label abscind.protocol)" ] || { echo "the control plane speaks $theirs, this image $(label abscind.protocol): it would be refused" >&2; exit 1; }
 fi

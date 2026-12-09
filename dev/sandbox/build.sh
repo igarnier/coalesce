@@ -34,12 +34,8 @@ esac
 if [ -z "$protocol" ] || [ "$protocol" = "<no value>" ]; then
   echo "warning: abscind's image has no abscind.protocol label: a control plane with version checks will refuse this image; rebuild abscind's image first" >&2
 fi
-# The base's own snapshot: ours older or newer mixes two archives' states.
-base_snapshot=$(podman run --rm --entrypoint sh "$base" -c \
-  "sed -n 's|^# http://snapshot.debian.org/archive/debian/\([0-9TZ]*\)\$|\\1|p' /etc/apt/sources.list.d/debian.sources" 2>/dev/null | head -n 1 || true)
-if [ -n "$base_snapshot" ] && [ "$base_snapshot" != "$APT_SNAPSHOT" ]; then
-  echo "warning: the base was built from Debian's snapshot $base_snapshot, this image pins $APT_SNAPSHOT: bump APT_SNAPSHOT in $0" >&2
-fi
+# That the build changes no package of the base is checked in the
+# Containerfile's last step, against the base's own record.
 lock=$(sha256sum coalesce.opam.locked | cut -d ' ' -f 1)
 podman build ${NO_CACHE:+--no-cache} \
   --build-arg BASE="$base" \
