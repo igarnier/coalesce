@@ -117,6 +117,9 @@ type record = {
   created : string option;
       (** its [createdAt], as given: tells a sandbox from one made again
           under the same key, which has the same id (53fz0s4n) *)
+  agent : string option;
+      (** the agent it runs ([claude], [vibe], [mock]), as the control plane
+          says: how the host knows its own tools there (ye1r8bv2) *)
 }
 
 (** {1 Labels and keys} *)

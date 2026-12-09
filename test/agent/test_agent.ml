@@ -715,7 +715,7 @@ let rec_ ?(state = "running") ?(egress = "allowlist") ?task ?(server = Some "srv
     labels =
       (match task with Some t -> [ (CP.label_task, t) ] | None -> [])
       @ (match server with Some s -> [ (CP.label_server, s) ] | None -> []);
-    problems = []; suspended; created = None;
+    problems = []; suspended; created = None; agent = None;
   }
 
 let actions =
@@ -1600,7 +1600,8 @@ let with_control ?(egress = "allowlist") ?info_egress ?(announce = true) ?(suspe
           | None ->
               let fields =
                 [ ("id", `String (id_of key)); ("state", `String "running"); ("detail", `String "Up"); ("exitStatus", `Null); ("egress", `String egress);
-                  ("createdAt", `String (Printf.sprintf "made %d" (List.length fake.calls))) ]
+                  ("createdAt", `String (Printf.sprintf "made %d" (List.length fake.calls)));
+                  ("agent", Yojson.Safe.Util.member "agent" spec) ]
               in
               fake.sandboxes <- (key, (spec, fields)) :: fake.sandboxes;
               (* Its volumes: made now, with these labels, unless kept ones
@@ -4717,6 +4718,43 @@ let test_host_auto_permissions () =
   Alcotest.(check int) "open egress: asked" 1 q;
   Alcotest.(check bool) "open egress: allowed once answered" true allowed
 
+
+(* Vibe's sessions in a sandbox (ye1r8bv2): the control plane says its agent
+   is Vibe, so the host's own tools are known by the call's start, and not
+   asked about; Vibe's own search, of the same kind and effect, is asked, and
+   so is a call of ours whose start an update changed. In a sandbox of
+   another agent, the same requests are each asked: the rule is the agent's,
+   not the request's. *)
+let test_host_vibe_own_tools agent () =
+  with_server @@ fun ~tmp ~admin ~bob:bob_c ->
+  let base, _, has = fake_host ~tmp () in
+  with_control ~agent:(base.argv, base.env) @@ fun _fake control ->
+  let config =
+    {
+      base with
+      permissions = policy `Ask;
+      sandboxes = Some { control; forge = None; spec = { sandbox_config with agent }; state_file = Filename.concat tmp "host-state.json"; follow = 60. };
+      repo = None;
+    }
+  in
+  Eio.Switch.run @@ fun sw ->
+  let stop, stopper = Eio.Promise.create () in
+  run_host ~sw ~client:bob_c config stop;
+  let a = create admin "Paint the shed" ~owner:bob in
+  eventually "the agent's question" (fun () -> has "begin");
+  answer admin a "Vibe's tools.";
+  let asked () = List.filter_map (fun (e : Entry.t) -> if e.kind = Question && e.choices <> [] then Some e.body else None) (ok (C.entries admin "demo" (Entry.Task a))) in
+  let denied what shown =
+    eventually (what ^ ", asked") (fun () -> List.exists (fun b -> contains b shown) (asked ()));
+    answer admin a "Deny";
+    eventually (what ^ ", denied") (fun () -> has ("vibe " ^ what ^ " selected reject_once"))
+  in
+  if agent = "vibe" then eventually "ours, allowed without a question" (fun () -> has "vibe ours selected allow_once")
+  else denied "ours" "\"hi\"";
+  denied "search" "Searching for relevant tools";
+  denied "changed" "\"bye\"";
+  Alcotest.(check bool) "ours asked only of another agent" (agent <> "vibe") (List.exists (fun b -> contains b "\"hi\"") (asked ()));
+  Eio.Promise.resolve stopper ()
 
 (* A host run as its principal's profile says (§9.2, Profiles) follows it:
    a new image is used for the sandboxes created from then on, and a new
@@ -9739,7 +9777,7 @@ let test_one_session () =
     Coalesce_agent.Acp.over ~sw ~send:ignore ~receive:(fun () -> None) ~on_update:(fun ~session:_ _ -> ())
       ~on_permission:(fun ~session:_ _ -> None) ~log:ignore ()
   in
-  let link = S.make_link ~conn:"c" ~acp ~load_session:false ~resume_session:false ~mcp_mode:`None ~root:None ~confined:false in
+  let link = S.make_link ~conn:"c" ~acp ~load_session:false ~resume_session:false ~mcp_mode:`None ~root:None ~confined:false ~own_tools:By_title in
   let reg = S.create ~log:ignore in
   let task = Id.of_string_exn "abcd1234" in
   let session sid = S.make_session ~task ~sid ~link ~kind:S.Own ~tools:None ~transcript:"" () in
@@ -10007,6 +10045,54 @@ let test_request_as_it_came () =
   Eio.Promise.resolve open_gate ();
   Alcotest.(check bool) "as it came, the request's own title empty" true (Eio.Promise.await got = ("", Coalesce_agent.Tool_calls.Command "make"))
 
+(* A call's start as the host keeps it (ye1r8bv2): from its tool_call, while
+   nothing gives one of its fields another value. *)
+let test_call_start () =
+  let module T = Coalesce_agent.Tool_calls in
+  let j = Yojson.Safe.from_string in
+  let s = Printf.sprintf in
+  let start ?(kind = "other") ?(name = "mcp_s.post") ?(id = "c") ?(what = "tool_call") () =
+    j (s {|{"sessionUpdate":%S,"toolCallId":%S,"kind":%S,"_meta":{"tool_name":%S,"effect_kind":"tool"}}|} what id kind name)
+  in
+  let ours = Some { T.kind = Some "other"; tool_name = Some "mcp_s.post"; effect_kind = Some "tool" } in
+  let req ?(extra = "") id = Some (j (s {|{"toolCallId":%S%s}|} id extra)) in
+  let case what expected ?(session = "s1") ?(request = req "c") updates =
+    let t = T.create () in
+    List.iter (T.note t ~session:"s1") updates;
+    Alcotest.(check bool) what true (T.started t ~session request = expected)
+  in
+  case "its start" ours [ start () ];
+  case "an update repeating it" ours
+    [ start (); j {|{"sessionUpdate":"tool_call_update","toolCallId":"c","kind":"other","status":"in_progress","_meta":{"tool_name":"mcp_s.post","effect_kind":"tool"}}|} ];
+  case "an update without those fields" ours
+    [ start (); j {|{"sessionUpdate":"tool_call_update","toolCallId":"c","content":null,"_meta":{"other":"x"}}|} ];
+  case "an update of another kind" None [ start (); j {|{"sessionUpdate":"tool_call_update","toolCallId":"c","kind":"execute"}|} ];
+  case "an update of another name" None
+    [ start (); j {|{"sessionUpdate":"tool_call_update","toolCallId":"c","_meta":{"tool_name":"mcp_t.post"}}|} ];
+  case "an update of another effect" None
+    [ start (); j {|{"sessionUpdate":"tool_call_update","toolCallId":"c","_meta":{"effect_kind":"shell"}}|} ];
+  case "changed back after" None
+    [
+      start ();
+      j {|{"sessionUpdate":"tool_call_update","toolCallId":"c","kind":"execute"}|};
+      j {|{"sessionUpdate":"tool_call_update","toolCallId":"c","kind":"other"}|};
+    ];
+  case "a call an update started" None [ start ~what:"tool_call_update" () ];
+  case "a call not seen" None ~request:(req "d") [ start () ];
+  case "another session's call" None ~session:"s2" [ start () ];
+  case "the request's own kind, another" None ~request:(req ~extra:{|,"kind":"execute"|} "c") [ start () ];
+  case "the request's own name, another" None ~request:(req ~extra:{|,"_meta":{"tool_name":"mcp_t.post"}|} "c") [ start () ];
+  case "the request repeating them" ours ~request:(req ~extra:{|,"kind":"other","_meta":{"tool_name":"mcp_s.post"}|} "c") [ start () ];
+  case "said again by a tool_call, the same" ours [ start (); start () ];
+  case "said again by a tool_call, after a change" None
+    [ start ~kind:"execute" (); start () ];
+  case "said again by a tool_call, after an update changed it" None
+    [ start (); j {|{"sessionUpdate":"tool_call_update","toolCallId":"c","_meta":{"tool_name":"mcp_t.post"}}|}; start () ];
+  case "a tool_call after an update started it" None [ start ~what:"tool_call_update" (); start () ];
+  case "a name too long: none" (Some { T.kind = Some "other"; tool_name = None; effect_kind = Some "tool" })
+    [ start ~name:("mcp_s." ^ String.make T.max_id 'p') () ];
+  case "no request" None ~request:None [ start () ]
+
 (* The own-tool rule (Permissions.own_tool), case by case. *)
 let test_own_tool () =
   let module P = Coalesce_agent.Permissions in
@@ -10014,10 +10100,10 @@ let test_own_tool () =
   let tool name = { M.name; description = ""; input_schema = `Assoc []; call = (fun _ -> assert false) } in
   let server = M.make ~name:"coalesce" ~version:"0" [ tool "post"; tool "complete" ] in
   let named = Some ("coalesce_0123456789abcdef", server) in
-  let req ?(kind = "other") title =
-    { Coalesce_agent.Acp.title; what = Title title; options = []; request_id = "1"; tool_kind = Coalesce_agent.Acp.Tool_kind.of_string kind }
+  let req ?(kind = "other") ?start title =
+    { Coalesce_agent.Acp.title; what = Title title; options = []; request_id = "1"; tool_kind = Coalesce_agent.Acp.Tool_kind.of_string kind; start }
   in
-  let check what expected tools title ?kind () = Alcotest.(check bool) what expected (P.own_tool tools (req ?kind title)) in
+  let check what expected tools title ?kind () = Alcotest.(check bool) what expected (P.own_tool By_title tools (req ?kind title)) in
   check "its tool, by its server's name" true named "mcp__coalesce_0123456789abcdef__post" ();
   check "a shell command starting with the prefix" false named "mcp__coalesce_0123456789abcdef__post; touch PWNED" ~kind:"execute" ();
   check "a shell command titled exactly so" false named "mcp__coalesce_0123456789abcdef__post" ~kind:"execute" ();
@@ -10031,6 +10117,34 @@ let test_own_tool () =
      none, is never taken for "other". *)
   check "a kind written otherwise" false named "mcp__coalesce_0123456789abcdef__post" ~kind:"Other" ();
   check "no kind" false named "mcp__coalesce_0123456789abcdef__post" ~kind:"" ();
+  (* Vibe's sessions (ye1r8bv2): by the call's start, the request having no
+     title nor kind of its own. *)
+  let start ?(kind = Some "other") ?(effect_kind = Some "tool") tool_name =
+    Some { Coalesce_agent.Tool_calls.kind; tool_name = Some tool_name; effect_kind }
+  in
+  let by_start what expected ?(tools = named) ?(title = "") ?(req_kind = "") s =
+    Alcotest.(check bool) what expected (P.own_tool By_start tools (req ~kind:req_kind ?start:s title))
+  in
+  let ours = "mcp_coalesce_0123456789abcdef.post" in
+  by_start "Vibe: its tool, by its start" true (start ours);
+  by_start "Vibe: another server's tool of the same name" false (start "mcp_other.post");
+  by_start "Vibe: the fixed name, against a session named otherwise" false (start "mcp_coalesce.post");
+  by_start "Vibe: a tool its server does not have" false (start "mcp_coalesce_0123456789abcdef.delete");
+  by_start "Vibe: a longer server name sharing the prefix" false (start "mcp_coalesce_0123456789abcdef0.post");
+  by_start "Vibe: Claude's form of the name" false (start "mcp__coalesce_0123456789abcdef__post");
+  by_start "Vibe: its own search, of the same kind and effect" false (start "search_tool_functions");
+  by_start "Vibe: another effect" false (start ~effect_kind:(Some "shell") ours);
+  by_start "Vibe: no effect" false (start ~effect_kind:None ours);
+  by_start "Vibe: a shell command" false (start ~kind:(Some "execute") ours);
+  by_start "Vibe: no kind" false (start ~kind:None ours);
+  by_start "Vibe: no start (an update started it, or changed it)" false None;
+  by_start "Vibe: our name only in the request's own title" false ~title:"mcp__coalesce_0123456789abcdef__post" ~req_kind:"other" None;
+  by_start "Vibe: no tools at all" false ~tools:None (start ours);
+  by_start "Vibe: the legacy name, for a legacy session" true ~tools:(Some ("coalesce", server)) (start "mcp_coalesce.post");
+  (* Each rule its own agent's: a Claude session's request whose call
+     started as Vibe's would. *)
+  Alcotest.(check bool) "Claude: a Vibe start, no title" false (P.own_tool By_title named (req ?start:(start ours) ""));
+  Alcotest.(check bool) "Claude: a Vibe start, a Vibe title" false (P.own_tool By_title named (req ?start:(start ours) ours));
   List.iter
     (fun s -> Alcotest.(check string) ("round trip " ^ s) s Coalesce_agent.Acp.Tool_kind.(to_string (of_string s)))
     [ "read"; "edit"; "delete"; "move"; "search"; "execute"; "think"; "fetch"; "switch_mode"; "other"; "newer" ]
@@ -13109,7 +13223,7 @@ let test_permission_live_kept () =
     Coalesce_agent.Acp.over ~sw ~send:ignore ~receive:(fun () -> None) ~on_update:(fun ~session:_ _ -> ())
       ~on_permission:(fun ~session:_ _ -> None) ~log:ignore ()
   in
-  let link = S.make_link ~conn:"c" ~acp ~load_session:false ~resume_session:false ~mcp_mode:`None ~root:None ~confined:false in
+  let link = S.make_link ~conn:"c" ~acp ~load_session:false ~resume_session:false ~mcp_mode:`None ~root:None ~confined:false ~own_tools:By_title in
   let reg = S.create ~log:ignore in
   let s = S.make_session ~task:a ~sid:"s1" ~link ~kind:S.Own ~tools:None ~transcript:"" () in
   S.add reg s;
@@ -13979,7 +14093,7 @@ let opening_rig ?(opening_wait = Coalesce_agent.Starts.opening_wait) ?(awaits = 
       A.Acp.over ?id_prefix ?answer_within ~sw ~send:(send ~say) ~receive:(fun () -> Eio.Stream.take incoming) ~on_update:(fun ~session:_ _ -> ())
         ~on_permission:(fun ~session:_ _ -> None) ~log ()
     in
-    (A.Sessions.make_link ~conn ~acp ~load_session:false ~resume_session:true ~mcp_mode:`None ~root ~confined:false, say, fun () -> Eio.Stream.add incoming None)
+    (A.Sessions.make_link ~conn ~acp ~load_session:false ~resume_session:true ~mcp_mode:`None ~root ~confined:false ~own_tools:By_title, say, fun () -> Eio.Stream.add incoming None)
   in
   let link, say, _ = connected "c1" in
   let current = ref link in
@@ -15343,7 +15457,7 @@ let test_turns_by_channel () =
             "The agent asks permission to run:\n\n```\nrm -rf build\n```"))
   in
   question b;
-  let other ~conn = A.Sessions.make_link ~conn ~acp:rig.link.acp ~load_session:false ~resume_session:true ~mcp_mode:`None ~root:None ~confined:false in
+  let other ~conn = A.Sessions.make_link ~conn ~acp:rig.link.acp ~load_session:false ~resume_session:true ~mcp_mode:`None ~root:None ~confined:false ~own_tools:By_title in
   let over link how =
     A.Sessions.link_gone link how;
     A.Runner.link_ended rig.runner link how
@@ -18295,6 +18409,7 @@ let () =
           Alcotest.test_case "its own tools, by what the adapter says" `Quick test_host_own_tools;
           Alcotest.test_case "permission choices" `Quick test_choice_labels;
           Alcotest.test_case "the own-tool rule" `Quick test_own_tool;
+          Alcotest.test_case "a tool call's start (ye1r8bv2)" `Quick test_call_start;
           Alcotest.test_case "what a request would run (45tjqnpy)" `Quick test_tool_calls;
           Alcotest.test_case "a request as it came (45tjqnpy)" `Quick test_request_as_it_came;
           Alcotest.test_case "Vibe's requests, asked (45tjqnpy)" `Quick (test_host_vibe_permission `Ask);
@@ -18522,6 +18637,8 @@ let () =
           Alcotest.test_case "an agent gone in every session/new" `Quick test_gone_in_every_new;
           Alcotest.test_case "permission: never a question a live session awaits" `Quick test_permission_live_kept;
           Alcotest.test_case "auto permissions" `Quick test_host_auto_permissions;
+          Alcotest.test_case "Vibe's own tools, by their start (ye1r8bv2)" `Quick (test_host_vibe_own_tools "vibe");
+          Alcotest.test_case "Vibe's form, another agent's sandbox (ye1r8bv2)" `Quick (test_host_vibe_own_tools "mock");
           Alcotest.test_case "follows its profile" `Quick test_host_follows_profile;
           Alcotest.test_case "ceilings over its profile" `Quick test_host_ceiling;
           Alcotest.test_case "ceilings at start" `Quick test_host_ceiling_at_start;

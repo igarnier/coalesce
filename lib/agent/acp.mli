@@ -1,6 +1,6 @@
 (** A minimal Agent Client Protocol client (agentclientprotocol.com, v1):
     JSON-RPC 2.0 over the stdio of an agent process, one message per line
-    ({!start}), or over any message transport ({!over}: the attach
+    ({!val-start}), or over any message transport ({!over}: the attach
     transport). The client offers no file-system or terminal capability:
     the agent uses its own tools. Used by the agent host (SPEC §10.4).
 
@@ -101,6 +101,10 @@ type permission = {
       (** the request's JSON-RPC id, as JSON text: the same when a relay sends
           the request again *)
   tool_kind : Tool_kind.t;  (** the tool call's [kind], as the adapter reports it *)
+  start : Tool_calls.start option;
+      (** the start of the call it names, if the host saw it and nothing
+          changed it since ({!Tool_calls.started}): by which the host knows
+          its own tools in a Vibe session (ye1r8bv2) *)
 }
 
 (** The option to take for one of [kinds], the first kind that has one, then

@@ -26,7 +26,8 @@ type t
 
 val create : unit -> t
 
-(** A session's update. [tool_call] replaces what is kept for its id;
+(** A session's update. [tool_call] replaces what is kept for its id, but
+    its start ({!started}) only as an update would change it;
     [tool_call_update] changes the fields it has ([null] is none), and starts
     a call not known (the host may have attached in its middle). A call
     completed or failed is dropped. Any other update is nothing here. *)
@@ -36,6 +37,18 @@ val note : t -> session:string -> json -> unit
     command or a title; otherwise as the call it names was last said, with the
     request's own input if it has one. Later updates change nothing in it. *)
 val what : t -> session:string -> json option -> what
+
+(** A tool call's start, as its [tool_call] said it (ye1r8bv2): its [kind],
+    and its [_meta]'s [tool_name] and [effect_kind] (Vibe's). A value past
+    {!max_id} is none: no name of the host's tools is that long. *)
+type start = { kind : string option; tool_name : string option; effect_kind : string option }
+
+(** The start of the call a request's [toolCall] names: if this connection
+    saw it, in a [tool_call] of [session], and nothing changed it since: no
+    update, nor the request's [toolCall] itself, gave one of its fields
+    another value (one repeating it changes nothing). None for a call that an
+    update started, or that was not seen at all. *)
+val started : t -> session:string -> json option -> start option
 
 (** The bounds (SPEC's Bounds table): the calls kept, the one longest without
     news going first; the bytes of a title, and of an input as it is shown;

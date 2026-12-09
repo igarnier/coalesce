@@ -459,7 +459,7 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
            (Host_text.describe_mode mcp_mode));
       let link =
         Sessions.make_link ~conn ~acp ~load_session:info.load_session ~resume_session:info.resume_session ~mcp_mode
-          ~root:(None) ~confined:(false)
+          ~root:(None) ~confined:(false) ~own_tools:By_title
       in
       let local : Local.ctx = { client; poster; project = config.project; me = me.handle; repo = config.repo; worktrees = config.worktrees; git = t.git; log } in
       (* No relay: a local agent's permission requests are never resent,

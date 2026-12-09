@@ -27,12 +27,20 @@ type t = {
 
 (** The rule that lets a tool call through without a question (84jyqfmf
     §2.2): a tool of the host's own server for that session, as the
-    adapter reports it: of kind "other", titled exactly
-    [mcp__<server>__<tool>], <server> the name the host gave the session's
+    adapter reports it, <server> being the name the host gave the session's
     server ([tools]: none from the agent's own configuration can have it),
-    <tool> one that server has. Never a shell command (titled by the
-    command itself). *)
-val own_tool : (string * Coalesce_mcp.Mcp.t) option -> Acp.permission -> bool
+    <tool> one that server has. The rule is the session's agent's
+    ([Sessions.own_tools]), never the other's:
+    - [By_title]: the request's own kind is "other" and its own title is
+      exactly [mcp__<server>__<tool>];
+    - [By_start] (ye1r8bv2): the call's start, unchanged since
+      ({!Acp.permission}'s [start]), has kind "other", [effect_kind] "tool"
+      and [tool_name] exactly [mcp_<server>.<tool>]. Vibe's own tools, such
+      as [search_tool_functions], have that kind and [effect_kind] too.
+
+    Never a shell command (titled by the command itself, of kind
+    "execute"). *)
+val own_tool : Sessions.own_tools -> (string * Coalesce_mcp.Mcp.t) option -> Acp.permission -> bool
 
 (** {1 The question's end (5cwtj0p0)}
 

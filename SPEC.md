@@ -1929,8 +1929,27 @@ instruction to work on it; questions and answers go through the board
   (kind `execute`), is asked about whatever it starts with. An allow rule
   in the agent's own settings for `mcp__coalesce__*` matches nothing: the
   calls come to the host, which allows them at once. The title and the kind
-  are the request's own, never from the call's updates: with Vibe, whose
-  requests have neither, the coalesce tools go by the policy (ye1r8bv2).
+  are the request's own, never from the call's updates.
+
+  That is the rule for Claude. Vibe's requests have neither, only the
+  call's id, so Vibe's sessions have their own (ye1r8bv2): the call's
+  start, the `tool_call` the host saw in that session, of kind `other`,
+  whose `_meta` has `effect_kind` `tool` and `tool_name` exactly
+  `mcp_<server>.<tool>`, the same `<server>` and `<tool>` as above. Vibe's
+  own `search_tool_functions` has that kind and effect too: only the exact
+  name tells it from ours. A call started by an update (the host attached
+  in its middle) is not one of ours. Nor is one whose kind, `tool_name` or
+  `effect_kind` another value has replaced since, in an update or in the
+  request's own `toolCall`; the same value repeated changes nothing.
+
+  The rule is the session's agent's, never chosen by what a request looks
+  like, so that neither can be applied to the other's session: Vibe's
+  where the control plane's record of the sandbox says its agent is
+  `vibe`, and Claude's everywhere else. A local agent always has Claude's:
+  it is only a command, and what it says of itself (at `initialize`) is
+  the word of the party the rule judges, so a local Vibe's coalesce tools
+  go by the policy. A local Vibe would need the host's configuration to
+  name the agent beside its command.
 - **What a policy is worth** (dcx2smsd): permission questions are a
   courtesy, not a boundary.
   - **The agent's own software asks them:** its adapter, inside the
@@ -2042,7 +2061,7 @@ instruction to work on it; questions and answers go through the board
   |---|---|---|---|
   | Permission requests in flight | host (ACP), per session the agent names, and per connection | 4 a session, 32 a connection; past either, answered `cancelled` at once (not allowed) | `Acp.max_permissions_in_flight`, `Acp.max_permissions_per_connection` |
   | Work refused or rewritten before it was pushed | host (its mirror), per task | no number: one ref for each such head that nothing else has, as each may be the last copy; ended by its push, or the task's cancel (fkdqv3ck) | `Code.held` |
-  | Open tool calls remembered, for the requests that only name one | host (ACP), per connection | 64, the one longest without news forgotten first; a title, and a command or input as shown, 16 KiB each: past it, only that it was too long; an id or a session's name over 256 bytes: not remembered | `Tool_calls.max_calls`, `Tool_calls.max_text`, `Tool_calls.max_id` |
+  | Open tool calls remembered, for the requests that only name one | host (ACP), per connection | 64, the one longest without news forgotten first; a title, and a command or input as shown, 16 KiB each: past it, only that it was too long; an id or a session's name over 256 bytes: not remembered; of its start, a kind, `tool_name` or `effect_kind` over 256 bytes: none (no name of the host's tools is that long) | `Tool_calls.max_calls`, `Tool_calls.max_text`, `Tool_calls.max_id` |
   | Tool calls in flight | host (each session's tools server, over ACP or HTTP) | 8; past it, an MCP error at once | `Session_open.max_tool_calls` |
   | Messages from the relay, queued | host | 64 MiB (one message always admitted); past it the host reads nothing more from the relay, which keeps what is not acknowledged (the relay sends no pings, so none is missed) | `Attach.default_max_queued` |
   | One message on the wire | host (WebSocket, ACP stdio) | 16 MiB | `Websocket.default_max_message` |

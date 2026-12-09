@@ -26,17 +26,24 @@ type t = {
     a question on its task whose choices are the request's options, asked
     of the sponsor; the answer, matched to an option by name, goes back to
     the agent. Any other answer rejects. *)
-let own_tool (tools : (string * Coalesce_mcp.Mcp.t) option) (p : Acp.permission) =
-  p.tool_kind = Acp.Tool_kind.Other
-  &&
+let own_tool (rule : Sessions.own_tools) (tools : (string * Coalesce_mcp.Mcp.t) option) (p : Acp.permission) =
   match tools with
   | None -> false
-  | Some (server, m) ->
-      let prefix = "mcp__" ^ server ^ "__" in
-      String.starts_with ~prefix p.title
-      &&
-      let name = String.sub p.title (String.length prefix) (String.length p.title - String.length prefix) in
-      List.exists (fun (tl : Coalesce_mcp.Mcp.tool) -> tl.name = name) (Coalesce_mcp.Mcp.tools m)
+  | Some (server, m) -> (
+      (* [s] is exactly [prefix] then the name of a tool of ours. *)
+      let names ~prefix s =
+        String.starts_with ~prefix s
+        &&
+        let name = String.sub s (String.length prefix) (String.length s - String.length prefix) in
+        List.exists (fun (tl : Coalesce_mcp.Mcp.tool) -> tl.name = name) (Coalesce_mcp.Mcp.tools m)
+      in
+      match rule with
+      | By_title -> p.tool_kind = Acp.Tool_kind.Other && names ~prefix:("mcp__" ^ server ^ "__") p.title
+      | By_start -> (
+          match p.start with
+          | Some { kind = Some k; effect_kind = Some "tool"; tool_name = Some name } ->
+              Acp.Tool_kind.of_string k = Other && names ~prefix:("mcp_" ^ server ^ ".") name
+          | Some _ | None -> false))
 
 (* ---------- The question's end (5cwtj0p0) ---------- *)
 
@@ -145,11 +152,15 @@ let ask ?task t ~conn ~sid (p : Acp.permission) =
   (* Looked for once: with no session (an earlier run's turn on a task done
      or in review), the agent waits for it once, then is refused. *)
   let session = lazy (session 60) in
-  (* Only a title that could name one of ours waits for its session. *)
+  (* Only a request that could name one of ours, by either rule, waits for
+     its session, whose agent says which rule is its. *)
+  let could =
+    (p.tool_kind = Acp.Tool_kind.Other && String.starts_with ~prefix:"mcp__coalesce_" p.title)
+    || match p.start with Some { tool_name = Some n; _ } -> String.starts_with ~prefix:"mcp_coalesce" n | _ -> false
+  in
   let own =
-    p.tool_kind = Acp.Tool_kind.Other
-    && String.starts_with ~prefix:"mcp__coalesce_" p.title
-    && own_tool (Option.bind (Lazy.force session) (fun (s : Sessions.session) -> s.tools)) p
+    could
+    && match Lazy.force session with Some (s : Sessions.session) -> own_tool s.link.own_tools s.tools p | None -> false
   in
   if own then pick [ Acp.Option_kind.Allow_once; Allow_always ]
   else

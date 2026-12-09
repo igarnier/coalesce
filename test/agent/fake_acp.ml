@@ -258,7 +258,9 @@ let request_permission ?(kind = "execute") ?(cut = true) sid title =
 
 (* As Vibe does (3.1.5): the tool call in an update, the request with its id
    alone. Its options, but the lasting ones listed first. *)
-let request_like_vibe sid ~call ~title ~kind input =
+(* [meta]: the start's [_meta] (Vibe's tool_name and effect_kind), which the
+   update after it repeats ([again]: these fields, changed, instead). *)
+let request_like_vibe ?(meta = []) ?again sid ~call ~title ~kind input =
   let update fields =
     send
       (`Assoc
@@ -268,8 +270,9 @@ let request_like_vibe sid ~call ~title ~kind input =
            ("params", `Assoc [ ("sessionId", `String sid); ("update", `Assoc (("toolCallId", `String call) :: ("kind", `String kind) :: fields)) ]);
          ])
   in
-  update [ ("sessionUpdate", `String "tool_call"); ("title", `String title); ("status", `String "pending"); ("rawInput", `Assoc input) ];
-  update [ ("sessionUpdate", `String "tool_call_update"); ("status", `String "in_progress") ];
+  let meta_of m = if m = [] then [] else [ ("_meta", `Assoc (List.map (fun (k, v) -> (k, `String v)) m)) ] in
+  update ([ ("sessionUpdate", `String "tool_call"); ("title", `String title); ("status", `String "pending"); ("rawInput", `Assoc input) ] @ meta_of meta);
+  update ([ ("sessionUpdate", `String "tool_call_update"); ("status", `String "in_progress") ] @ meta_of (Option.value again ~default:meta));
   let option (id, name, kind) = `Assoc [ ("optionId", `String id); ("name", `String name); ("kind", `String kind) ] in
   outcome
     (call_client "session/request_permission"
@@ -494,7 +497,28 @@ let () =
             log "vibe %s" (request_like_vibe sid ~call:"entry-1" ~title:("bash: " ^ command) ~kind:"execute" [ ("command", `String command) ]);
             (* A tool call titled as one of ours, in its update only. *)
             let name = Option.value (Hashtbl.find_opt server_names sid) ~default:"none" in
-            log "vibe own %s" (request_like_vibe sid ~call:"entry-2" ~title:("mcp__" ^ name ^ "__post") ~kind:"other" [ ("body", `String "hello") ])
+            (* Its start says it is ours, as Vibe would: a local agent's
+               requests go by their own title all the same (ye1r8bv2). *)
+            log "vibe own %s"
+              (request_like_vibe sid ~call:"entry-2" ~title:("mcp__" ^ name ^ "__post") ~kind:"other"
+                 ~meta:[ ("tool_name", "mcp_" ^ name ^ ".post"); ("effect_kind", "tool") ]
+                 [ ("body", `String "hello") ])
+          end
+          else if contains text "Vibe's tools" then begin
+            (* Vibe's form for tools (ye1r8bv2): ours, by its start; then
+               Vibe's own search, of the same kind and effect; then ours,
+               its start changed by the update after it. *)
+            let name = Option.value (Hashtbl.find_opt server_names sid) ~default:"none" in
+            let ours = [ ("tool_name", "mcp_" ^ name ^ ".post"); ("effect_kind", "tool") ] in
+            log "vibe ours %s" (request_like_vibe sid ~call:"v-1" ~title:("mcp_" ^ name ^ ".post") ~kind:"other" ~meta:ours [ ("body", `String "hi") ]);
+            log "vibe search %s"
+              (request_like_vibe sid ~call:"v-2" ~title:"Searching for relevant tools" ~kind:"other"
+                 ~meta:[ ("tool_name", "search_tool_functions"); ("effect_kind", "tool") ]
+                 [ ("query", `String "post") ]);
+            log "vibe changed %s"
+              (request_like_vibe sid ~call:"v-3" ~title:("mcp_" ^ name ^ ".post") ~kind:"other" ~meta:ours
+                 ~again:[ ("tool_name", "mcp_other.post"); ("effect_kind", "tool") ]
+                 [ ("body", `String "bye") ])
           end
           else if contains text "Close your output" then begin
             (* It can no longer be talked to, and goes on running. *)

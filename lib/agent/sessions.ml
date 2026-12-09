@@ -17,6 +17,8 @@ type ending = Exited | Gone | Lost
 
 (* A connection to an agent process: the one local agent (shared by every
    session), or a task's agent in its sandbox (one per task). *)
+type own_tools = By_title | By_start
+
 type link = {
   conn : string;
       (** identifies the connection: the relay's channel, or a random id for
@@ -32,6 +34,7 @@ type link = {
   ended_as : ending Eio.Promise.u;
   root : Id.t option;  (** with sandboxes: the workstream root whose sandbox this is *)
   confined : bool;
+  own_tools : own_tools;
       (** in a sandbox whose egress is an allow-list (abscind's
           "allowlist"): nothing leaves it but through the host, so its tool
           calls need no approval under [`Auto] *)
@@ -162,9 +165,9 @@ let one_opening t task f =
 
 let sid_key conn sid = conn ^ "\n" ^ sid
 
-let make_link ~conn ~acp ~load_session ~resume_session ~mcp_mode ~root ~confined =
+let make_link ~conn ~acp ~load_session ~resume_session ~mcp_mode ~root ~confined ~own_tools =
   let ended, ended_as = Eio.Promise.create () in
-  { conn; acp; load_session; resume_session; mcp_mode; alive = true; ended; ended_as; root; confined }
+  { conn; acp; load_session; resume_session; mcp_mode; alive = true; ended; ended_as; root; confined; own_tools }
 
 let link_gone l how =
   l.alive <- false;

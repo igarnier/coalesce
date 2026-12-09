@@ -198,6 +198,7 @@ type record = {
   created : string option;
       (** its [createdAt], as given: tells a sandbox from one made again
           under the same key, which has the same id (53fz0s4n) *)
+  agent : string option;
 }
 
 let record_of_json (j : Yojson.Safe.t) =
@@ -225,6 +226,7 @@ let record_of_json (j : Yojson.Safe.t) =
           | (Paused | Exited | Deleting | Gone), `String s -> Some s
           | (Paused | Exited | Deleting | Gone), _ -> None);
         created = (match j |> member "createdAt" with `String s -> Some s | _ -> None);
+        agent = (match j |> member "agent" with `String s -> Some s | _ -> None);
         problems =
           (match j |> member "problems" with
           | `List l ->
@@ -501,7 +503,7 @@ type volume = { vid : string; vkey : string; vlabels : (string * string) list; i
 
 (* A kept volume as the record of its (gone) sandbox, to classify it. *)
 let record_of_volume (v : volume) =
-  { id = v.vid; key = Some v.vkey; state = Gone; detail = ""; exit_status = None; egress = Unknown ""; labels = v.vlabels; problems = []; suspended = None; created = None }
+  { id = v.vid; key = Some v.vkey; state = Gone; detail = ""; exit_status = None; egress = Unknown ""; labels = v.vlabels; problems = []; suspended = None; created = None; agent = None }
 
 (* A visit's volume: by its labels, or by its key's shape
    (<project>/<task>/review/<who>, with its round or, before s1f4mb1t,

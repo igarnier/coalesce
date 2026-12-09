@@ -24,7 +24,11 @@ type title = No_title | Titled of string | Title_too_long
    never leaves the old one's command. *)
 type input = No_input | Command_in of string | Json of string | Too_long_in of { command : bool }
 
-type call = { title : title; input : input }
+type start = { kind : string option; tool_name : string option; effect_kind : string option }
+
+(* [start]: as its [tool_call] said it, while nothing has changed it since;
+   none for a call an update started. *)
+type call = { title : title; input : input; start : start option }
 
 (* By session and id, the latest news first. *)
 type t = { mutable calls : ((string * string) * call) list }
@@ -47,13 +51,34 @@ let input_of = function
       if String.length shown > max_text then Too_long_in { command = command <> None }
       else match command with Some c -> Command_in c | None -> Json shown)
 
-let nothing = { title = No_title; input = No_input }
+let nothing = { title = No_title; input = No_input; start = None }
+
+(* A value of the start: whole, or none if longer than any of ours. *)
+let short = function Some s when String.length s <= max_id -> Some s | _ -> None
+let meta k u = short (Option.bind (member "_meta" u) (text k))
+let start_of u = { kind = short (text "kind" u); tool_name = meta "tool_name" u; effect_kind = meta "effect_kind" u }
+
+(* The start, unless [u] gives one of its fields another value: a field [u]
+   does not have changes nothing. *)
+let still start u =
+  match start with
+  | None -> None
+  | Some s ->
+      let m = Option.value (member "_meta" u) ~default:`Null in
+      let n = start_of u in
+      if
+        (member "kind" u <> None && n.kind <> s.kind)
+        || (member "tool_name" m <> None && n.tool_name <> s.tool_name)
+        || (member "effect_kind" m <> None && n.effect_kind <> s.effect_kind)
+      then None
+      else Some s
 
 (* [u]'s fields over [before]'s. *)
 let merge before u =
   {
     title = (if member "title" u = None then before.title else title_of u);
     input = (match member "rawInput" u with None -> before.input | Some j -> input_of j);
+    start = still before.start u;
   }
 
 let note t ~session u =
@@ -64,6 +89,10 @@ let note t ~session u =
       let before =
         match List.assoc_opt key t.calls with
         | Some c when kind = Some "tool_call_update" -> c
+        (* Said again: its title and input anew, but its start only as an
+           update would leave it, never one it had not. *)
+        | Some c -> { nothing with start = c.start }
+        | None when kind = Some "tool_call" -> { nothing with start = Some (start_of u) }
         | _ -> nothing
       in
       let others = List.remove_assoc key t.calls in
@@ -72,6 +101,15 @@ let note t ~session u =
         | Some ("completed" | "failed") -> others
         | _ -> (key, merge before u) :: List.filteri (fun i _ -> i < max_calls - 1) others)
   | _ -> ()
+
+let known t ~session call = Option.value (List.assoc_opt (session, call) t.calls) ~default:nothing
+
+let started t ~session request =
+  let request = Option.value request ~default:`Null in
+  match text "toolCallId" request with
+  | None -> None
+  (* The request's [toolCall] is an update too: it may change the start. *)
+  | Some call -> (merge (known t ~session call) request).start
 
 let what t ~session request =
   let request = Option.value request ~default:`Null in
@@ -82,7 +120,7 @@ let what t ~session request =
   | None, None -> (
       (* The request's [toolCall] is an update too (ACP): an input of its own
          counts. *)
-      let { title; input } = merge (Option.value (List.assoc_opt (session, call) t.calls) ~default:nothing) request in
+      let { title; input; _ } = merge (known t ~session call) request in
       match (input, title) with
       | Command_in c, _ -> Command c
       (* Not its title either, which may have the command's beginning. *)

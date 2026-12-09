@@ -574,6 +574,7 @@ let attach t ((purpose, task) as slot : slot) =
               let link =
                 Sessions.make_link ~conn ~acp ~load_session:info.load_session ~resume_session:info.resume_session ~mcp_mode
                   ~root:(Some task) ~confined:(Control_plane.Egress.confined r.egress)
+                  ~own_tools:(if r.agent = Some "vibe" then By_start else By_title)
               in
               Eio.Fiber.fork_daemon ~sw:ctx.sw (fun () ->
                   let (ended : Sessions.ending), why =

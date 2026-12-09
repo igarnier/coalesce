@@ -29,6 +29,14 @@ val item : ?acks:string list -> ?feedback:Shown.t -> ?close:bool -> ?lead:lead -
     run, in its turn (fgrk1yre). *)
 type ending = Exited | Gone | Lost
 
+(** How the host knows a permission request for one of its own tools (SPEC
+    §10.4, Permissions), by the agent at the link's end, as the host knows it
+    (ye1r8bv2), never by what the request looks like: [By_title], the
+    request's own title and kind (Claude's); [By_start], the start of the
+    call it names ({!Acp.permission}'s [start]: Vibe's, whose requests name
+    only the call). *)
+type own_tools = By_title | By_start
+
 (* A connection to an agent process: the one local agent (shared by every
    session), or a task's agent in its sandbox (one per task). *)
 type link = private {
@@ -49,6 +57,10 @@ type link = private {
       (** in a sandbox whose egress is an allow-list (abscind's
           "allowlist"): nothing leaves it but through the host, so its tool
           calls need no approval under [`Auto] *)
+  own_tools : own_tools;
+      (** [By_start] for a sandbox whose control plane says it runs Vibe;
+          [By_title] otherwise, a local agent's included: its command says
+          nothing the host can trust of which agent it is *)
 }
 
 (** A session on one of its own tasks; reviewing someone else's (SPEC
@@ -140,6 +152,7 @@ val make_link :
   mcp_mode:[ `Acp | `Http of string | `None ] ->
   root:Id.t option ->
   confined:bool ->
+  own_tools:own_tools ->
   link
 
 (** The link is over, for good, and how. *)

@@ -129,6 +129,10 @@ type permission = {
   tool_kind : Tool_kind.t;
       (** the tool call's [kind] (ACP: read, edit, execute, fetch, …,
           other), as the adapter reports it *)
+  start : Tool_calls.start option;
+      (** the start of the call it names, if the host saw it and nothing
+          changed it since ({!Tool_calls.started}): by which the host knows
+          its own tools in a Vibe session (ye1r8bv2) *)
 }
 
 let pick (p : permission) kinds = List.find_map (fun k -> List.find_opt (fun o -> o.kind = k) p.options) kinds
@@ -275,6 +279,7 @@ let handle_permission t id params =
   (* Now, before anything waits: a later update changes nothing in what is
      asked. *)
   let what = Tool_calls.what t.calls ~session (member "toolCall" params) in
+  let start = Tool_calls.started t.calls ~session (member "toolCall" params) in
   let options =
     match member "options" params with
     | Some (`List l) ->
@@ -287,7 +292,7 @@ let handle_permission t id params =
     | _ -> []
   in
   let outcome =
-    match t.on_permission ~session { title; what; options; request_id = Yojson.Safe.to_string id; tool_kind } with
+    match t.on_permission ~session { title; what; options; request_id = Yojson.Safe.to_string id; tool_kind; start } with
     | Some option_id -> `Assoc [ ("outcome", `String "selected"); ("optionId", `String option_id) ]
     | None -> `Assoc [ ("outcome", `String "cancelled") ]
   in
