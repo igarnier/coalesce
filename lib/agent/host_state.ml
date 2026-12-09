@@ -128,7 +128,7 @@ let save t =
       in
       let tmp = file ^ ".tmp" in
       try
-        (try Sys.mkdir (Filename.dirname file) 0o700 with Sys_error _ -> ());
+        (match Coalesce_fsutil.Dirs.make (Filename.dirname file) with Ok () -> () | Error e -> raise (Sys_error e));
         Yojson.Safe.to_file tmp json;
         Sys.rename tmp file
       with Sys_error e -> t.log ("saving the host's state: " ^ e))

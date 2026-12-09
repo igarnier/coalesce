@@ -606,17 +606,20 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
             Shadow.source_of_project
               (Result.map_error (Format.asprintf "%a" C.pp_error) (C.project client config.project))
               ~mirror:(fun (r : V1.Project_info.repository) ->
-                (try Sys.mkdir (Filename.dirname sb.state_file) 0o700 with Sys_error _ -> ());
-                (try Sys.mkdir mirrors 0o700 with Sys_error _ -> ());
-                let first, longest = fetch_retry in
-                let backoff = { Code.now = (fun () -> Eio.Time.now clock); first; longest; log } in
-                match Code.mirror ~isolated:t.git_isolated ~backoff ~git:t.git ~dir ~url:r.url ~branch:r.branch () with
-                | Ok c ->
-                    code := Some c;
-                    Ok c
+                match Coalesce_fsutil.Dirs.make mirrors with
                 | Error e ->
-                    log ("the project's repository: " ^ Log_text.shown ~max:1000 e);
-                    Error e)
+                    log ("the mirrors' directory: " ^ e);
+                    Error ("the mirrors' directory: " ^ e)
+                | Ok () -> (
+                    let first, longest = fetch_retry in
+                    let backoff = { Code.now = (fun () -> Eio.Time.now clock); first; longest; log } in
+                    match Code.mirror ~isolated:t.git_isolated ~backoff ~git:t.git ~dir ~url:r.url ~branch:r.branch () with
+                    | Ok c ->
+                        code := Some c;
+                        Ok c
+                    | Error e ->
+                        log ("the project's repository: " ^ Log_text.shown ~max:1000 e);
+                        Error e))
       in
       let get_code () = Shadow.mirror_of (get_source ()) in
       (has_code := fun () -> Option.is_some (get_code ()));

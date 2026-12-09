@@ -128,9 +128,12 @@ let test_dirs () =
   Unix.symlink (tmp / "a") (tmp / "link");
   Alcotest.(check (result unit string)) "a link to a directory: followed" (Ok ()) (D.make (tmp / "link" / "c"));
   Alcotest.(check bool) "  made through it" true (Sys.is_directory (tmp / "a" / "c"));
-  Unix.chmod (tmp / "a") 0o500;
-  error "a parent not writable: its reason" (D.make (tmp / "a" / "d")) (tmp / "a" / "d" ^ ": Permission denied");
-  Unix.chmod (tmp / "a") 0o700
+  (* Root writes whatever the mode says: not tried as root (a container's). *)
+  if Unix.geteuid () <> 0 then begin
+    Unix.chmod (tmp / "a") 0o500;
+    error "a parent not writable: its reason" (D.make (tmp / "a" / "d")) (tmp / "a" / "d" ^ ": Permission denied");
+    Unix.chmod (tmp / "a") 0o700
+  end
 
 let test_random () =
   List.iter (fun n -> Alcotest.(check int) (Printf.sprintf "%d bytes" n) n (String.length (Datadir.random_bytes n))) [ 0; 1; 16; 32; 300 ];

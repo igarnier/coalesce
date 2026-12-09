@@ -12876,11 +12876,12 @@ let test_host_cut_off_in_turn ?(replaced = false) () =
 
 (* A host's good start, with a sandbox for its one task, then stopped, its agent
    still in a turn there. [gone]: a start answered 401, with what it logs. *)
-let with_stopped_host f =
+let with_stopped_host ?(deep = false) f =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let base, _, has = fake_host ~tmp () in
   with_control ~agent:(base.argv, base.env) @@ fun fake control ->
-  let dir = Filename.concat tmp "coalesce" in
+  (* [deep]: under two directories not made yet (5bmqx0tx). *)
+  let dir = if deep then Filename.concat (Filename.concat (Filename.concat tmp "x") "y") "coalesce" else Filename.concat tmp "coalesce" in
   let state_file = Filename.concat dir "host-state.json" in
   let config = { base with Coalesce_agent.Host.sandboxes = Some { control; forge = None; spec = sandbox_config; state_file; follow = 60. }; repo = None } in
   let server, token = !last_server in
@@ -12985,6 +12986,16 @@ let test_gone_replaced_meanwhile () =
   revoke_token admin "new";
   Alcotest.(check (pair (list string) string)) "the new one, revoked: suspended, its file gone" (forced id, "none")
     (let calls = fst (gone ~token ()) in (calls, file ()))
+
+(* A first start whose state directory's parents don't exist yet (5bmqx0tx):
+   who it is kept all the same (with_stopped_host waits for it), the
+   directories made private. *)
+let test_first_start_deep () =
+  with_stopped_host ~deep:true @@ fun ~tmp ~admin:_ ~fake:_ ~server:_ ~token:_ ~access ~key:_ ~id:_ ~running:_ ~start:_ ~gone:_ ~url:_ ->
+  let ( / ) = Filename.concat in
+  Alcotest.(check bool) "who it is, kept" true (Sys.file_exists access);
+  Alcotest.(check (list int)) "the directories made: 0700" [ 0o700; 0o700; 0o700 ]
+    (List.map (fun d -> (Unix.stat d).st_perm) [ tmp / "x"; tmp / "x" / "y"; tmp / "x" / "y" / "coalesce" ])
 
 (* Where a 401 says nothing, or nothing says whose the sandboxes are. *)
 let test_gone_not_known () =
@@ -18350,6 +18361,7 @@ let () =
           Alcotest.test_case "started without access, twice (pe3bcmze)" `Quick test_gone_unfinished;
           Alcotest.test_case "started with a token replaced since (pe3bcmze)" `Quick test_gone_replaced;
           Alcotest.test_case "a token replaced while its sandboxes are stopped (pe3bcmze)" `Quick test_gone_replaced_meanwhile;
+          Alcotest.test_case "a first start, its state directory's parents missing (5bmqx0tx)" `Quick test_first_start_deep;
           Alcotest.test_case "cut off in a turn, its token replaced meanwhile (pe3bcmze)" `Quick (test_host_cut_off_in_turn ~replaced:true);
           Alcotest.test_case "started, its access not known (pe3bcmze)" `Quick test_gone_not_known;
           Alcotest.test_case "started without access: the command (pe3bcmze)" `Quick test_gone_command;

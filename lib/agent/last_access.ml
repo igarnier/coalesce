@@ -18,7 +18,7 @@ let write ~log ~state_file ~token t =
   let file = state_file ^ suffix in
   let tmp = file ^ ".tmp" in
   try
-    (try Sys.mkdir (Filename.dirname file) 0o700 with Sys_error _ -> ());
+    (match Coalesce_fsutil.Dirs.make (Filename.dirname file) with Ok () -> () | Error e -> raise (Sys_error e));
     Out_channel.with_open_gen [ Open_wronly; Open_creat; Open_trunc; Open_binary ] 0o600 tmp (fun oc -> Out_channel.output_string oc (Yojson.Safe.to_string json));
     Sys.rename tmp file
   with Sys_error e -> log ("saving who this host is: " ^ e ^ ": if its access is gone when it is next started, it can't stop its sandboxes")
