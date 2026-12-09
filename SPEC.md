@@ -188,11 +188,12 @@ Principals belong to the server, not to a project. A principal has:
   - **Once:** when nothing may run any more, the file is removed, by a running
     host's cut-off too. A supervisor that starts the host over and over then
     suspends nothing that another host runs by then. Until then, the next start
-    goes on.
+    goes on. A file that a host with a new token wrote meanwhile is left.
   - **A token replaced:** a good start with the new one replaces the file, so the
     old one's 401, which says nothing of the agent's access, stops nothing. On
-    another machine the file stays: a host started there with the old token ends
-    the turns of the new one's agents, once.
+    another machine, or under another address of the server, the file stays: a
+    host started there with the old token ends the turns of the new one's
+    agents, once.
   - **Not covered:** a create or a resume that was under way when the last run
     died isn't known to the next one. What it starts after the listing goes on.
 

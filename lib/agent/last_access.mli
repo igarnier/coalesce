@@ -19,8 +19,10 @@ type t = {
 val write : log:(string -> unit) -> state_file:string -> token:string -> t -> unit
 
 (** Its sandboxes all stopped: removed, so that the next start with this token
-    does nothing to those that another host runs by then. *)
-val remove : log:(string -> unit) -> state_file:string -> unit
+    does nothing to those that another host runs by then. Left if it isn't
+    [token]'s any more: stopping them takes minutes, and a host with a new token
+    may have written its own meanwhile. *)
+val remove : log:(string -> unit) -> state_file:string -> token:string -> unit
 
 (** Of the state files in [dir], the one whose last good start was with [token], in
     [project]; with what {!remove} takes. One that can't be read is logged. *)

@@ -188,7 +188,7 @@ let access_gone ?(log = default_log) ?every ?within ~clock ~client ~dir ~token ~
           let t = Cut_off.make ~now:(fun () -> Eio.Time.now clock) ~control:(control ()) ~server:(Some a.server) ~project ~me:a.me ~log () in
           let left = Cut_off.stop ?every ?within ~clock t in
           Cut_off.say_left log left;
-          if Cut_off.settled left then Last_access.remove ~log ~state_file
+          if Cut_off.settled left then Last_access.remove ~log ~state_file ~token
       | Ok _ -> log "the server that refused this host isn't the one it last ran for: its sandboxes are left as they are"
       | Error e -> log (Format.asprintf "the server's identity: %a: its sandboxes are left as they are" C.pp_error e))
 
@@ -1088,7 +1088,9 @@ let run ?(log = default_log) ?(lease_ttl = 60) ?(local_sweep = 60.) ?legacy_stat
           let left = Cut_off.now cut_off in
           Cut_off.say_left log left;
           (* Not again at the next start. *)
-          match config.sandboxes with Some sb when Cut_off.settled left -> Last_access.remove ~log ~state_file:sb.state_file | _ -> ()
+          match (config.sandboxes, token) with
+          | Some sb, Some token when Cut_off.settled left -> Last_access.remove ~log ~state_file:sb.state_file ~token
+          | _ -> ()
         end;
         failwith "this host's principal is no longer authorised (token revoked, or disabled)"
     | Error e ->

@@ -12831,7 +12831,7 @@ let sandboxed_config ~tmp base control =
 (* A whole host whose agent is disabled in the middle of a turn (pxeh5qns): the
    turn ended, its sandbox suspended, and the host stops only then, whatever
    the suspend takes. *)
-let test_host_cut_off_in_turn () =
+let test_host_cut_off_in_turn ?(replaced = false) () =
   with_server @@ fun ~tmp ~admin ~bob:bob_c ->
   let base, _, has = fake_host ~tmp () in
   with_control ~agent:(base.argv, ("FAKE_ACP_SLOW", "120") :: base.env) @@ fun fake control ->
@@ -12859,7 +12859,9 @@ let test_host_cut_off_in_turn () =
   let done_at = ref 0. in
   fake.on_suspend <-
     (fun _ ->
-      Eio.Time.sleep (clock ()) 12.;
+      Eio.Time.sleep (clock ()) (if replaced then 1. else 12.);
+      if replaced then
+        Coalesce_agent.Last_access.write ~log:ignore ~state_file:(Filename.chop_suffix access ".access") ~token:"new" { me = bob; server = "s"; project = "demo" };
       done_at := Unix.gettimeofday ());
   fake.calls <- [];
   ignore (ok (C.set_disabled ~reassign_to:(Handle.of_string_exn "ilias") admin bob true));
@@ -12868,7 +12870,7 @@ let test_host_cut_off_in_turn () =
   Alcotest.(check bool) "its suspend done by then" true (!done_at > 0. && is_suspended fake key);
   Alcotest.(check bool) "forced" true (List.mem ("SUSPEND abscind-demo-" ^ Id.to_string a ^ " forced") fake.calls);
   Alcotest.(check bool) "said in its log" true (List.exists (fun l -> contains l "every sandbox is suspended") !said);
-  Alcotest.(check bool) "not to be done again at the next start" false (Sys.file_exists access)
+  Alcotest.(check bool) "not to be done again at the next start, a new token's file left" replaced (Sys.file_exists access)
 
 (* ---------- A host started with its access gone (pe3bcmze) ---------- *)
 
@@ -12961,6 +12963,28 @@ let test_gone_replaced () =
   Alcotest.(check (pair (list string) string)) "the old token: nothing" ([], "") (gone ());
   revoke_token admin "new";
   Alcotest.(check (list string)) "the new one, revoked: suspended" (forced id) (fst (gone ~token ()))
+
+(* A host with a new token started while the old one's suspend is held: what it
+   kept is left, for when its own access goes (coalesce-04's point on 275d6f7). *)
+let test_gone_replaced_meanwhile () =
+  with_stopped_host @@ fun ~tmp:_ ~admin ~fake ~server:_ ~token:_ ~access ~key:_ ~id ~running ~start:_ ~gone ~url:_ ->
+  let _, token = ok (C.create_token admin bob ~name:"new" ()) in
+  let file () = if Sys.file_exists access then In_channel.with_open_bin access In_channel.input_all else "none" in
+  let written = ref "" in
+  let meanwhile _ =
+    let server = Option.get (ok (C.server_id admin)) in
+    Coalesce_agent.Last_access.write ~log:ignore ~state_file:(Filename.chop_suffix access ".access") ~token { me = bob; server; project = "demo" };
+    written := file ()
+  in
+  revoke_token admin "test";
+  fake.on_suspend <- meanwhile;
+  Alcotest.(check (list string)) "the old token: suspended" (forced id) (fst (gone ()));
+  Alcotest.(check string) "the new one's file left" !written (file ());
+  fake.on_suspend <- ignore;
+  running ();
+  revoke_token admin "new";
+  Alcotest.(check (pair (list string) string)) "the new one, revoked: suspended, its file gone" (forced id, "none")
+    (let calls = fst (gone ~token ()) in (calls, file ()))
 
 (* Where a 401 says nothing, or nothing says whose the sandboxes are. *)
 let test_gone_not_known () =
@@ -18325,6 +18349,8 @@ let () =
           Alcotest.test_case "started, its agent disabled (pe3bcmze)" `Quick (test_gone_at_start `Disabled);
           Alcotest.test_case "started without access, twice (pe3bcmze)" `Quick test_gone_unfinished;
           Alcotest.test_case "started with a token replaced since (pe3bcmze)" `Quick test_gone_replaced;
+          Alcotest.test_case "a token replaced while its sandboxes are stopped (pe3bcmze)" `Quick test_gone_replaced_meanwhile;
+          Alcotest.test_case "cut off in a turn, its token replaced meanwhile (pe3bcmze)" `Quick (test_host_cut_off_in_turn ~replaced:true);
           Alcotest.test_case "started, its access not known (pe3bcmze)" `Quick test_gone_not_known;
           Alcotest.test_case "started without access: the command (pe3bcmze)" `Quick test_gone_command;
         ] );
