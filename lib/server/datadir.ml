@@ -13,11 +13,7 @@ let project_dir t id = path t (Filename.concat "projects" id)
 let store_dir t id = Filename.concat (project_dir t id) "store.git"
 let cursor_file t id = Filename.concat (project_dir t id) "cursor"
 
-let rec mkdir_p dir =
-  if not (Sys.file_exists dir) then begin
-    mkdir_p (Filename.dirname dir);
-    try Unix.mkdir dir 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ()
-  end
+let mkdir_p dir = match Coalesce_fsutil.Dirs.make dir with Ok () -> () | Error e -> raise (Sys_error e)
 
 let read_file path =
   match In_channel.with_open_bin path In_channel.input_all with

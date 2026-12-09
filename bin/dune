@@ -6,6 +6,7 @@
   coalesce.format
   coalesce.api
   coalesce.store
+  coalesce.fsutil
   coalesce.server
   coalesce.client
   coalesce.agent

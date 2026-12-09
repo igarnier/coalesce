@@ -9,6 +9,7 @@
   coalesce.format
   coalesce.store
   coalesce.api
+  coalesce.fsutil
   eio
   eio.unix
   mirage-crypto-rng.unix

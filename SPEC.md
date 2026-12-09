@@ -3698,6 +3698,7 @@ validation exactly like the server does.
 | `coalesce.client` | Typed HTTP client for the API, over cohttp-eio (the CLI, the agent host, the tests). The web UI has its own transport over `fetch()` (`web/transport.ml`), sharing the API's types and codecs | Eio | native |
 | `coalesce.request` | The shared request layer of the host's clients (the coalesce client, the control plane's, GitHub's): `Deadline`, deadlines on waits for a peer (pgp27de4) and the bounds of §10.4 | Eio | native |
 | `coalesce.mcp` | MCP server and the coalesce toolset (§10.5), its per-session limits | Eio | native |
+| `coalesce.fsutil` | Small helpers on the file system, one copy for the server, the CLI and the agent host: `Dirs`, directories made with their missing parents, each 0700, and why one can't be (5bmqx0tx) | Unix | native |
 | `coalesce.forge` | The forge interface for the agent host (pull requests on GitHub): HTTPS in process through tls-eio | Eio, TLS | native |
 | `coalesce.agent` | The agent host (§10.4): sessions locally or in sandboxes, attach, code, exports, the forge loop | Eio, processes | native |
 | `bin/coalesce` | CLI and `serve` | Eio | native |

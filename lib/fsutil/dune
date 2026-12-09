@@ -1,0 +1,7 @@
+; Small helpers on the file system, shared by the server, the CLI and the
+; agent host (5bmqx0tx), so that each doesn't keep its own copy.
+
+(library
+ (name coalesce_fsutil)
+ (public_name coalesce.fsutil)
+ (libraries unix))

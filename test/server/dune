@@ -9,6 +9,7 @@
   coalesce.store
   coalesce.api
   coalesce.server
+  coalesce.fsutil
   coalesce.client
   cohttp-eio
   http

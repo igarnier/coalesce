@@ -170,7 +170,9 @@ one interface, {!Coalesce_agent.Agents}:
 <path d="M670 220L670 440L332 440" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#a2)"/>
 <path d="M95 300L198 428" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#a2)"/>
 <path d="M265 380L265 418" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#a2)"/>
+<path d="M150 100L112 62" fill="none" stroke="currentColor" stroke-opacity=".65" marker-end="url(#a2)"/>
 <a href="#cli"><rect x="290" y="20" width="130" height="40" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="355" y="45" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">coalesce</text></a>
+<a href="Coalesce_fsutil/index.html"><rect x="20" y="20" width="130" height="40" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="85" y="45" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">fsutil</text></a>
 <a href="#web"><rect x="215" y="180" width="130" height="40" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="280" y="205" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">web</text></a>
 <a href="Coalesce_server/index.html"><rect x="110" y="100" width="130" height="40" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="175" y="125" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">server</text></a>
 <a href="Coalesce_agent/index.html"><rect x="470" y="100" width="130" height="40" rx="5" style="fill:var(--main-background);stroke:var(--link-color)" stroke-width="1.5"/><text x="535" y="125" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--link-color)">agent</text></a>
@@ -186,7 +188,8 @@ one interface, {!Coalesce_agent.Agents}:
 %}
 
 An arrow goes from a library to one it depends on. Those that follow from other
-arrows are left out: everything depends on [core] but [request]. The [libraries]
+arrows are left out: everything depends on [core] but [request] and [fsutil],
+which needs only [unix] (at the top left, as those that use it are higher up). The [libraries]
 fields of the [dune] files are the source. What each library holds, and the rule
 that [core], [format] and [api] do no input or output (so that the browser runs
 them too), are in {{!page-spec.s12_2}§12.2}.
@@ -200,6 +203,7 @@ Where to start reading each:
 - {!Coalesce_store}: {!Coalesce_store.Store}
 - {!Coalesce_server}: {!Coalesce_server.App}, {!Coalesce_server.Server_state}
 - {!Coalesce_request}: {!Coalesce_request.Deadline}
+- {!Coalesce_fsutil}: {!Coalesce_fsutil.Dirs}
 - {!Coalesce_client}: {!Coalesce_client.Client}
 - {!Coalesce_mcp}: {!Coalesce_mcp.Tools}
 - {!Coalesce_forge}: {!Coalesce_forge.Forge}

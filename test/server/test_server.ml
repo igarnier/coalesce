@@ -99,6 +99,39 @@ let setup ~sw ~server ~token =
 
 (* The server's random bytes and hex (xwsxs2c6: getrandom and Ohex): all
    [n] bytes, hex in lowercase pairs, a known answer. *)
+(* Coalesce_fsutil.Dirs.make: missing levels made 0700, what exists left as it
+   is, what isn't a directory refused, naming it. *)
+let test_dirs () =
+  let module D = Coalesce_fsutil.Dirs in
+  let tmp = Filename.temp_dir "dirs" "" in
+  let ( / ) = Filename.concat in
+  let mode p = (Unix.stat p).st_perm in
+  let error what r expected_sub =
+    match r with
+    | Ok () -> Alcotest.failf "%s: made" what
+    | Error e ->
+        let rec has i = i + String.length expected_sub <= String.length e && (String.sub e i (String.length expected_sub) = expected_sub || has (i + 1)) in
+        Alcotest.(check bool) (what ^ ": " ^ e) true (has 0)
+  in
+  let old = Unix.umask 0o022 in
+  Fun.protect ~finally:(fun () -> ignore (Unix.umask old)) @@ fun () ->
+  Unix.chmod tmp 0o755;
+  Alcotest.(check (result unit string)) "two missing levels" (Ok ()) (D.make (tmp / "a" / "b"));
+  Alcotest.(check (pair int int)) "  each 0700" (0o700, 0o700) (mode (tmp / "a"), mode (tmp / "a" / "b"));
+  Alcotest.(check int) "  the existing one kept with its mode" 0o755 (mode tmp);
+  Alcotest.(check (result unit string)) "  again: nothing to do" (Ok ()) (D.make (tmp / "a" / "b"));
+  Out_channel.with_open_bin (tmp / "file") ignore;
+  error "a file in the way" (D.make (tmp / "file")) (tmp / "file" ^ ": exists and is not a directory");
+  error "a file in the way, deeper" (D.make (tmp / "file" / "c")) (tmp / "file");
+  Unix.symlink (tmp / "nowhere") (tmp / "dangling");
+  error "a link to nothing" (D.make (tmp / "dangling" / "c")) (tmp / "dangling" ^ ": a link to nothing");
+  Unix.symlink (tmp / "a") (tmp / "link");
+  Alcotest.(check (result unit string)) "a link to a directory: followed" (Ok ()) (D.make (tmp / "link" / "c"));
+  Alcotest.(check bool) "  made through it" true (Sys.is_directory (tmp / "a" / "c"));
+  Unix.chmod (tmp / "a") 0o500;
+  error "a parent not writable: its reason" (D.make (tmp / "a" / "d")) (tmp / "a" / "d" ^ ": Permission denied");
+  Unix.chmod (tmp / "a") 0o700
+
 let test_random () =
   List.iter (fun n -> Alcotest.(check int) (Printf.sprintf "%d bytes" n) n (String.length (Datadir.random_bytes n))) [ 0; 1; 16; 32; 300 ];
   Alcotest.(check bool) "two draws differ" true (Datadir.random_bytes 32 <> Datadir.random_bytes 32);
@@ -2815,6 +2848,7 @@ let () =
     [
       ( "server",
         [
+          Alcotest.test_case "directories made as a path needs them (5bmqx0tx)" `Quick test_dirs;
           Alcotest.test_case "basics and auth" `Quick test_basics;
           Alcotest.test_case "random bytes and hex" `Quick test_random;
           Alcotest.test_case "the registry's integrity rules" `Quick test_registry_rules;

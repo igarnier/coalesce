@@ -28,14 +28,8 @@ let save c =
   (* A link (a dotfiles manager's) is written through, as before: its
      target is replaced, not the link. *)
   let p = match Unix.realpath (path ()) with r -> r | exception Unix.Unix_error _ -> path () in
-  let rec mkdir d =
-    if not (Sys.file_exists d) then begin
-      mkdir (Filename.dirname d);
-      Sys.mkdir d 0o700
-    end
-  in
   let dir = Filename.dirname p in
-  mkdir dir;
+  (match Coalesce_fsutil.Dirs.make dir with Ok () -> () | Error e -> raise (Sys_error e));
   (* TOML strings (xwsxs2c6): OCaml's %S wrote a non-ASCII byte as \ddd,
      which TOML cannot read, so the CLI could not read its own file back. *)
   let line k = function
