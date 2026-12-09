@@ -17,6 +17,7 @@ module Problem_kind = struct
     | Egress_refused
     | Egress_refused_more
     | Proxy_down
+    | Proxy_detached
     | Proxy_dns
     | Proxy_token_lost
     | Ca_replaced
@@ -33,6 +34,7 @@ module Problem_kind = struct
     | "egress-refused" -> Egress_refused
     | "egress-refused-more" -> Egress_refused_more
     | "proxy-down" -> Proxy_down
+    | "proxy-detached" -> Proxy_detached
     | "proxy-dns" -> Proxy_dns
     | "proxy-token-lost" -> Proxy_token_lost
     | "ca-replaced" -> Ca_replaced
@@ -49,6 +51,7 @@ module Problem_kind = struct
     | Egress_refused -> "egress-refused"
     | Egress_refused_more -> "egress-refused-more"
     | Proxy_down -> "proxy-down"
+    | Proxy_detached -> "proxy-detached"
     | Proxy_dns -> "proxy-dns"
     | Proxy_token_lost -> "proxy-token-lost"
     | Ca_replaced -> "ca-replaced"
@@ -85,7 +88,7 @@ module Problem_kind = struct
      stale policy (raised on every sandbox at once, most unaffected; it
      heals by itself), a kind not known yet. *)
   let handling : t -> handling = function
-    | Proxy_down | Proxy_dns | Egress_policy_unread | Model_credential_rejected | Model_quota | Not_seeded -> Needs_person
+    | Proxy_down | Proxy_detached | Proxy_dns | Egress_policy_unread | Model_credential_rejected | Model_quota | Not_seeded -> Needs_person
     | Proxy_token_lost -> Recreate Token_lost
     | Ca_replaced -> Recreate Ca_replaced
     | Egress_policy_invalid -> Recreate Policy_invalid
@@ -99,6 +102,9 @@ end
     - "egress-refused", "egress-refused-more": a host the agent tried,
       refused (the allow-list);
     - "proxy-down": the egress proxy is not running;
+    - "proxy-detached" (its main 8e6ca41): it runs, but is not attached to
+      the sandbox's network, so the sandbox reaches no host; control tries
+      again every minute, and clears it once attached;
     - "proxy-dns": it runs but cannot resolve names, so the sandbox can
       probably reach no host; cleared by the first lookup that succeeds;
     - "proxy-token-lost": control's copy of the sandbox's proxy token is

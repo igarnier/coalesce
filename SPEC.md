@@ -2751,7 +2751,9 @@ relay-mode sandbox on the control plane (`--control`, with the options of
     record's 15, the first of them: its code could not be given for 10
     minutes, so no session can start in it, 53fz0s4n; once said it stands
     until the code is in, a restart or a suspension clearing nothing),
-    `proxy-down`, `proxy-dns` (the proxy runs but cannot resolve names:
+    `proxy-down`, `proxy-detached` (the proxy runs but is not attached to
+    the sandbox's network, so the agent reaches no host; control tries again
+    every minute), `proxy-dns` (the proxy runs but cannot resolve names:
     this machine is offline, or Podman's DNS does not work; said only once
     it has lasted some four minutes, by the problem's `count`, 5 or more,
     and then it stands until control clears it),

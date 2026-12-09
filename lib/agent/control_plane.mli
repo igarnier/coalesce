@@ -46,6 +46,7 @@ module Problem_kind : sig
     | Egress_refused
     | Egress_refused_more
     | Proxy_down
+    | Proxy_detached
     | Proxy_dns
     | Proxy_token_lost
     | Ca_replaced

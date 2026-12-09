@@ -946,7 +946,7 @@ let test_plan_problems () =
   List.iter
     (fun (k, h) -> Alcotest.(check bool) ("handling " ^ k) true (K.handling (K.of_string k) = h))
     [
-      ("proxy-down", K.Needs_person); ("proxy-dns", K.Needs_person); ("ca-replaced", K.Recreate K.Ca_replaced); ("egress-policy-unread", K.Needs_person); ("model-credential-rejected", K.Needs_person); ("model-quota", K.Needs_person);
+      ("proxy-down", K.Needs_person); ("proxy-detached", K.Needs_person); ("proxy-dns", K.Needs_person); ("ca-replaced", K.Recreate K.Ca_replaced); ("egress-policy-unread", K.Needs_person); ("model-credential-rejected", K.Needs_person); ("model-quota", K.Needs_person);
       ("proxy-token-lost", K.Recreate K.Token_lost); ("egress-policy-invalid", K.Recreate K.Policy_invalid); ("log-unbounded", K.Recreate K.Log_unbounded);
       ("egress-policy-stale", K.Note_only); ("egress-refused", K.Note_only); ("egress-refused-more", K.Note_only); ("disk-full", K.Note_only);
     ]
@@ -1076,18 +1076,18 @@ let test_host_fields () =
   (* Hand edits it does not know: absent. *)
   Alcotest.(check bool) "sandbox: unknown" true (H.Sandbox_state.get (with_ Task.Host.sandbox "Running") = None);
   Alcotest.(check bool) "sandbox: unknown, still replaced" false (H.Sandbox_state.is (with_ Task.Host.sandbox "Running") None);
-  (* A problem's kind (rgt4g15b, step 7; w22czbnj): abscind's twelve by name,
+  (* A problem's kind (rgt4g15b, step 7; w22czbnj): abscind's thirteen by name,
      from a kind or a key; another kept. *)
   let module K = CP.Problem_kind in
   List.iter
     (fun s -> Alcotest.(check string) ("kind " ^ s) s (K.to_string (K.of_string s)))
     [
       "egress-refused"; "egress-refused-more"; "proxy-down"; "proxy-token-lost"; "egress-policy-invalid"; "egress-policy-unread";
-      "egress-policy-stale"; "log-unbounded"; "model-credential-rejected"; "model-quota"; "proxy-dns"; "ca-replaced"; "disk-full";
+      "egress-policy-stale"; "log-unbounded"; "model-credential-rejected"; "model-quota"; "proxy-detached"; "proxy-dns"; "ca-replaced"; "disk-full";
     ];
   List.iter
     (fun s -> Alcotest.(check bool) ("named: " ^ s) false (match K.of_string s with K.Unknown _ -> true | _ -> false))
-    [ "proxy-token-lost"; "egress-policy-invalid"; "egress-policy-unread"; "egress-policy-stale"; "log-unbounded"; "proxy-dns"; "ca-replaced" ];
+    [ "proxy-token-lost"; "egress-policy-invalid"; "egress-policy-unread"; "egress-policy-stale"; "log-unbounded"; "proxy-detached"; "proxy-dns"; "ca-replaced" ];
   Alcotest.(check bool) "a newer kind: unknown" true (K.of_string "disk-full" = K.Unknown "disk-full");
   Alcotest.(check bool) "from a key with a subject" true (K.of_key "egress-refused:example.com:443" = K.Egress_refused);
   Alcotest.(check bool) "from a key without one" true (K.of_key "proxy-down" = K.Proxy_down)
