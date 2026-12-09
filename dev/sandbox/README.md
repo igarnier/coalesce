@@ -72,12 +72,13 @@ Whoever rebuilds the image bumps what has moved:
 - **after a new abscind image:** rebuild, with `APT_SNAPSHOT` at the time
   the base's packages were last installed, since mixing two archives' states
   is what to avoid (`apt` then refuses the build tools, whose `libc6` differs
-  from the base's). abscind upgrades its base from the live archive, so the
-  snapshot named in its `/etc/apt/sources.list.d/debian.sources` may be older
-  than its packages. The time is the last `Start-Date` in the base's
-  `/var/log/apt/history.log`. Take the last snapshot of `debian-security` up
-  to it (`https://snapshot.debian.org/archive/debian-security/?year=…&month=…`):
-  the main archive's is found from the same timestamp. The versions to match
+  from the base's). abscind upgrades its base from the live archive, and
+  records what it read in `/opt/agent/apt-updated`: per suite, its Release's
+  `Date:`. Take a timestamp at which snapshot.debian.org has those dates
+  (the line's clock is a good first try), and check each suite:
+  `curl -sL https://snapshot.debian.org/archive/ARCHIVE/TIMESTAMP/dists/SUITE/InRelease | grep -m1 '^Date:'`,
+  for `debian` with `bookworm` and `bookworm-updates`, and `debian-security`
+  with `bookworm-security`. The versions to match
   are the base's own: abscind records them in `/opt/agent/apt-versions`, as
   `dpkg-query -W` gives them. The build's last step checks that it changed
   none of them, and fails naming those it did, or if the base has no such

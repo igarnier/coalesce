@@ -15,7 +15,7 @@ cd "$(dirname "$0")/../.."
 # Debian's archive at this date (snapshot.debian.org): when the base's
 # packages were last installed, when last bumped (README.md says how to
 # find it).
-APT_SNAPSHOT=20261208T200320Z
+APT_SNAPSHOT=20261209T200726Z
 # opam-repository at this commit, and its GitHub tarball's sha256.
 OPAM_REPO_COMMIT=d7820b76e9e4359f87fecaf673192ee4da296b54
 OPAM_REPO_SHA256=75e03fbf4213bb5b7c348bf5142525249d6119481aae34e38bead7b669eff58a
